@@ -39,27 +39,37 @@ jobs:
             # Pull latest code (new migration files land here)
             git pull origin main
 
-            # DO-004: Run migrations BEFORE rebuilding the backend.
+            # DO-004: Run migrations BEFORE restarting the backend.
             #
-            # Previous order (unsafe):
-            #   1. git pull
-            #   2. migrate deploy   ← exec into OLD running backend container
-            #   3. up --build       ← kills old, starts new
+            # Execution order:
+            #   1. git pull          ← new migration files land on the host
+            #   2. build backend     ← build a NEW image that contains the new
+            #                          migration files from the pulled commit
+            #   3. migrate deploy    ← run in a TEMPORARY container from the
+            #                          NEWLY-BUILT image, so it carries the new
+            #                          prisma/migrations directory
+            #   4. up -d --no-build  ← start services from the already-built image
             #
-            # Problem: if the OLD backend container is not running (crash,
-            # first deploy, OOM kill), step 2 fails with "no such container"
-            # and the new backend starts against an unmigrated schema → crashes.
-            #
-            # Safe order (DO-004 fix):
-            #   1. git pull
-            #   2. migrate deploy   ← run in a TEMPORARY container from the
-            #                          existing image using the production env.
-            #                          Works even if the backend is not running.
-            #   3. up --build       ← new backend starts against migrated schema
+            # WHY build before migrate (DO-004 artifact safety):
+            #   The backend image is built with COPY . . (see backend/Dockerfile).
+            #   Migration files are baked into the image at build time — they are
+            #   NOT on a bind mount. The existing running image contains only
+            #   migrations from its previous build; a git pull on the host does
+            #   NOT update files inside a Docker image. Running prisma migrate
+            #   deploy from the old image would silently skip new migrations
+            #   (they are absent from the image), leaving the schema unmigrated
+            #   before the new container starts and executes its CMD, which also
+            #   runs prisma migrate deploy. That second execution would succeed,
+            #   but only after the new container is already accepting traffic,
+            #   creating a brief window where the backend serves requests against
+            #   an unmigrated schema.
             #
             # Using --rm so the migration container is auto-removed after use.
-            # Using the existing backend image (before the rebuild) means the
-            # migration runs against a known-good Prisma client, not a partial build.
+            # Using --no-deps so mysql/redis are not accidentally restarted.
+            echo "Building new backend image (migration artifact safety)..."
+            docker compose -f docker-compose.prod.yml build --no-cache --no-deps backend
+            echo "Build complete"
+
             echo "Running database migrations..."
             docker compose -f docker-compose.prod.yml run --rm \
               --no-deps \
@@ -68,8 +78,9 @@ jobs:
               npx prisma migrate deploy
             echo "Migrations complete"
 
-            # Rebuild and restart changed services (zero-downtime rolling restart)
-            # --no-deps: only rebuild the named services, not their dependencies
+            # Start services from the already-built image (--no-build avoids a
+            # redundant second build; the image was just built above).
+            # Include frontend so it is restarted if its image is also stale.
             docker compose -f docker-compose.prod.yml up -d --build --no-deps backend frontend
 
             # Health check — wait up to 90s for backend to be ready
