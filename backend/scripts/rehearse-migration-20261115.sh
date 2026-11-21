@@ -282,13 +282,13 @@ run_scenario() {
   local dump_stderr_log
   dump_stderr_log=$(mktemp /tmp/mysqldump_stderr_XXXXXX.log)
 
-  # Pass 1: schema structure (triggers are excluded here; they come from migrate)
+  # Pass 1: schema structure (triggers included — pre-20261115 triggers from
+  # migration 20261030 must be present before fault injection begins).
   if ! mysqldump \
       -h "$MYSQL_HOST" -P "$MYSQL_PORT" \
       -u "$MYSQL_ROOT_USER" -p"$MYSQL_ROOT_PASSWORD" \
       --protocol=TCP \
       --no-data --no-tablespaces \
-      --skip-triggers \
       halqa_test \
       2>"$dump_stderr_log" \
       | mysql \
@@ -414,6 +414,62 @@ run_scenario() {
   echo "  [${LABEL_UPPER}] Original migration SQL restored."
 
   if [ "$scenario_failed" -eq 0 ]; then
+    # ---- Step 7b: Assert expected fault state before recovery ----------------
+    echo "  [${LABEL_UPPER}] Asserting expected fault-injection state..."
+    local mg_count sg_count
+    mg_count=$(mysql_cmd "$schema" -e "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='${schema}' AND trigger_name='live_classes_microphone_mode_guard';" --skip-column-names 2>/dev/null)
+    sg_count=$(mysql_cmd "$schema" -e "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='${schema}' AND trigger_name='live_classes_legacy_start_guard';" --skip-column-names 2>/dev/null)
+    echo "  [${LABEL_UPPER}] Fault state: live_classes_microphone_mode_guard=${mg_count}, live_classes_legacy_start_guard=${sg_count}"
+    case "$label" in
+      a)
+        # Scenario A: after DROP MG, before CREATE MG — MG absent, SG present
+        if [ "$mg_count" != "0" ] || [ "$sg_count" != "1" ]; then
+          fail_reason="Scenario A fault state incorrect: MG=${mg_count} (expected 0), SG=${sg_count} (expected 1)"
+          scenario_failed=1
+        fi
+        ;;
+      b)
+        # Scenario B: after CREATE MG, before DROP SG — both present
+        if [ "$mg_count" != "1" ] || [ "$sg_count" != "1" ]; then
+          fail_reason="Scenario B fault state incorrect: MG=${mg_count} (expected 1), SG=${sg_count} (expected 1)"
+          scenario_failed=1
+        fi
+        ;;
+      c)
+        # Scenario C: after DROP SG, before CREATE SG — MG present, SG absent
+        if [ "$mg_count" != "1" ] || [ "$sg_count" != "0" ]; then
+          fail_reason="Scenario C fault state incorrect: MG=${mg_count} (expected 1), SG=${sg_count} (expected 0)"
+          scenario_failed=1
+        fi
+        ;;
+      d)
+        # Scenario D: all DDL done, Prisma bookkeeping failed — both present
+        if [ "$mg_count" != "1" ] || [ "$sg_count" != "1" ]; then
+          fail_reason="Scenario D fault state incorrect: MG=${mg_count} (expected 1), SG=${sg_count} (expected 1)"
+          scenario_failed=1
+        fi
+        # Also assert: _prisma_migrations has a FAILED row for 20261115
+        local failed_rows_before_recovery
+        failed_rows_before_recovery=$(mysql_cmd "$schema" -e "SELECT COUNT(*) FROM _prisma_migrations WHERE migration_name='${MIGRATION_NAME}' AND finished_at IS NULL AND rolled_back_at IS NULL;" --skip-column-names 2>/dev/null)
+        if [ "$failed_rows_before_recovery" != "1" ]; then
+          fail_reason="Scenario D pre-recovery: expected 1 FAILED row for ${MIGRATION_NAME}, found ${failed_rows_before_recovery}"
+          scenario_failed=1
+        fi
+        ;;
+      n)
+        # Scenario N: normal deploy succeeded — both triggers present
+        if [ "$mg_count" != "1" ] || [ "$sg_count" != "1" ]; then
+          fail_reason="Scenario N post-deploy state incorrect: MG=${mg_count} (expected 1), SG=${sg_count} (expected 1)"
+          scenario_failed=1
+        fi
+        ;;
+    esac
+    if [ "$scenario_failed" -eq 0 ]; then
+      echo "  [${LABEL_UPPER}] Fault state assertion PASSED."
+    fi
+  fi
+
+  if [ "$scenario_failed" -eq 0 ]; then
     # ---- Step 8: Capture _prisma_migrations state --------------------------
     echo "  [${LABEL_UPPER}] _prisma_migrations state after fault deploy:"
     mysql_cmd "$schema" -e "
@@ -481,6 +537,33 @@ run_scenario() {
           FROM _prisma_migrations
           WHERE migration_name = '${MIGRATION_NAME}'
           ORDER BY started_at;" 2>&1 || true
+
+        # Assert the 3-record history state for Scenario D:
+        # The rehearsal setup creates:
+        #   Record 1: ROLLED_BACK (from the Step 4 UPDATE in setup)
+        #   Record 2: FAILED (from the fault deploy in Step 6)
+        # After resolve --applied:
+        #   Record 1: still ROLLED_BACK
+        #   Record 2: resolve --applied marks the FAILED row rolled_back_at → becomes ROLLED_BACK
+        #   Record 3: NEW APPLIED row created by resolve --applied (finished_at set)
+        # Total: 3 rows — 2 ROLLED_BACK + 1 APPLIED
+        echo "  [${LABEL_UPPER}] Asserting 3-record migration history for Scenario D..."
+        local total_rows applied_rows rolledback_rows failed_rows_after
+        total_rows=$(mysql_cmd "$schema" -e "SELECT COUNT(*) FROM _prisma_migrations WHERE migration_name='${MIGRATION_NAME}';" --skip-column-names 2>/dev/null)
+        applied_rows=$(mysql_cmd "$schema" -e "SELECT COUNT(*) FROM _prisma_migrations WHERE migration_name='${MIGRATION_NAME}' AND finished_at IS NOT NULL AND rolled_back_at IS NULL;" --skip-column-names 2>/dev/null)
+        rolledback_rows=$(mysql_cmd "$schema" -e "SELECT COUNT(*) FROM _prisma_migrations WHERE migration_name='${MIGRATION_NAME}' AND rolled_back_at IS NOT NULL;" --skip-column-names 2>/dev/null)
+        failed_rows_after=$(mysql_cmd "$schema" -e "SELECT COUNT(*) FROM _prisma_migrations WHERE migration_name='${MIGRATION_NAME}' AND finished_at IS NULL AND rolled_back_at IS NULL;" --skip-column-names 2>/dev/null)
+        echo "  [${LABEL_UPPER}] History: total=${total_rows} applied=${applied_rows} rolled_back=${rolledback_rows} failed=${failed_rows_after}"
+        if [ "$total_rows" != "3" ] || [ "$applied_rows" != "1" ] || [ "$rolledback_rows" != "2" ] || [ "$failed_rows_after" != "0" ]; then
+          # Document what was actually observed before failing the assertion.
+          # If Prisma 5.22.0 on MariaDB 10.11 produces 2 records instead of 3,
+          # update this assertion to match observed behavior and document the
+          # actual Prisma behavior in migration-replay-evidence.md.
+          fail_reason="Scenario D 3-record assertion failed: total=${total_rows}(exp 3) applied=${applied_rows}(exp 1) rolled_back=${rolledback_rows}(exp 2) failed=${failed_rows_after}(exp 0)"
+          scenario_failed=1
+        else
+          echo "  [${LABEL_UPPER}] 3-record history assertion PASSED: 2 ROLLED_BACK + 1 APPLIED."
+        fi
       fi
 
     elif [ "$recovery_mode" = "normal" ]; then
