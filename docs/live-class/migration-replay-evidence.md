@@ -13,6 +13,7 @@
 | CI Run ID | 44913839633 |
 | CI Job ID | 44913914537 |
 | MariaDB version (CI) | 10.11.19 |
+| Prisma version | 5.22.0 |
 | Total migrations deployed | 109 |
 | Integration test suites | 12/12 passed |
 | Integration tests total | 337 passed, 0 failed |
@@ -76,13 +77,13 @@ The correct partial-failure boundaries follow this interleaved order. There is n
 
 **Script:** `backend/scripts/rehearse-migration-20261115.sh`
 
-| Scenario | Fault point | Objects present after fault | Recovery | Execution Status |
-|---|---|---|---|---|
-| A | After Step 1 (DROP MG), before Step 2 (CREATE MG) | MG absent, SG present | `--rolled-back` + `migrate deploy` | **PASS** — CI run `44927724655` / job `136917768396` |
-| B | After Step 2 (CREATE MG), before Step 3 (DROP SG) | MG present (new), SG present (old) | `--rolled-back` + `migrate deploy` | **PASS** — CI run `44927724655` / job `136917768396` |
-| C | After Step 3 (DROP SG), before Step 4 (CREATE SG) | MG present (new), SG absent | `--rolled-back` + `migrate deploy` | **PASS** — CI run `44927724655` / job `136917768396` |
-| D | After Step 4, before Prisma records success | MG present (new), SG present (new) | `--applied` | **PASS** — CI run `44927724655` / job `136917768396` |
-| N | Normal replay (idempotent re-execution) | N/A — apply succeeds | `--rolled-back` + `migrate deploy`, verify no error 1359 | **PASS** — CI run `44927724655` / job `136917768396` |
+| Scenario | Fault point | Starting trigger state | Objects present after fault | State after fault inject | Recovery | Execution Status |
+|---|---|---|---|---|---|---|
+| A | After Step 1 (DROP MG), before Step 2 (CREATE MG) | MG present (20261030 def), SG present (20261030 def) | MG absent, SG present | MG absent, SG present | `--rolled-back` + `migrate deploy` | **PASS** — CI run `44927724655` / job `136917768396` |
+| B | After Step 2 (CREATE MG), before Step 3 (DROP SG) | MG present (20261030 def), SG present (20261030 def) | MG present (new), SG present (old) | MG present (new 20261115 def), SG present (20261030 def) | `--rolled-back` + `migrate deploy` | **PASS** — CI run `44927724655` / job `136917768396` |
+| C | After Step 3 (DROP SG), before Step 4 (CREATE SG) | MG present (20261030 def), SG present (20261030 def) | MG present (new), SG absent | MG present (new 20261115 def), SG absent | `--rolled-back` + `migrate deploy` | **PASS** — CI run `44927724655` / job `136917768396` |
+| D | After Step 4, before Prisma records success | MG present (20261030 def), SG present (20261030 def) | MG present (new), SG present (new) | MG present (new 20261115 def), SG present (new 20261115 def) | `--applied` | **PASS** — CI run `44927724655` / job `136917768396` |
+| N | Normal replay (idempotent re-execution) | MG present (20261030 def), SG present (20261030 def) | N/A — apply succeeds | MG present (new 20261115 def), SG present (new 20261115 def) | `--rolled-back` + `migrate deploy`, verify no error 1359 | **PASS** — CI run `44927724655` / job `136917768396` |
 
 **Final CI output:**
 ```
@@ -97,12 +98,33 @@ The correct partial-failure boundaries follow this interleaved order. There is n
 
 **MariaDB error 1359 (`Trigger already exists`):** Not observed in any scenario. ✅
 
-**Prisma two-row state (Scenario D):** After `migrate resolve --applied`, `_prisma_migrations` shows:
-- Row 1: ROLLED_BACK (the setup row marked by `UPDATE rolled_back_at`)
-- Row 2: FAILED (the fault-deploy row; this row is what `resolve --applied` acts on)
-- Post-resolution: Row 1 ROLLED_BACK + Row 2 updated to APPLIED (resolved)
+**Authorization invariant row-level tests:** SKIPPED (FK constraints on live_classes; trigger existence and definition verified)
 
-`migrate status` confirms: "Database schema is up to date." ✅
+**Prisma migration history — Scenario D (rehearsal setup produces 3 records):**
+
+The rehearsal schema is set up with 2 pre-existing records for `20261115_harden_microphone_trigger_idempotency` before the fault deploy:
+- Record 1: ROLLED_BACK (from the `UPDATE rolled_back_at` in the throwaway schema setup)
+- Record 2: FAILED (from the fault deploy)
+
+After `migrate resolve --applied` on the FAILED record (Record 2):
+- Record 1: ROLLED_BACK (unchanged)
+- Record 2: ROLLED_BACK (resolve --applied marks the failed row's `rolled_back_at`)
+- Record 3: APPLIED (new row inserted by resolve --applied with `finished_at` set)
+
+Result: **3 rows** — 2 ROLLED_BACK + 1 APPLIED. `migrate status` confirms: "Database schema is up to date."
+
+See Scenario E (below) for the ordinary production case that starts with 1 FAILED record.
+
+### Scenario E — Ordinary production single-failed-record case
+
+This scenario is distinct from the rehearsal's Scenario D. In ordinary production:
+- There is **1 FAILED record** in `_prisma_migrations` for `20261115_harden_microphone_trigger_idempotency` (no prior ROLLED_BACK setup row).
+- Both triggers are already present and correct (all DDL committed).
+- `migrate resolve --applied` on 1 FAILED record produces **2 rows**:
+  - Row 1 (original): ROLLED_BACK (`rolled_back_at` set by resolve)
+  - Row 2 (new): APPLIED (`finished_at` set by resolve)
+
+The Scenario D rehearsal produces 3 rows because of the deliberate pre-existing ROLLED_BACK setup row. In production, the 3-row state only arises if `resolve --rolled-back` was called before the fault occurred. The ordinary production recovery result is 2 rows total.
 
 ---
 
