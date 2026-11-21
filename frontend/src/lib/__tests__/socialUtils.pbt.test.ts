@@ -285,7 +285,8 @@ describe('P5 — filterMentionCandidates: at most 5, case-insensitive', () => {
         fc.array(fcUser, { minLength: 0, maxLength: 20 }),
         fcNonEmptyString,
         (users, query) => {
-          const q = query.toLowerCase()
+          const q = query.trim().toLowerCase()
+          if (!q) return  // whitespace-only query returns top-5 users; containment assertion not applicable
           const results = filterMentionCandidates(query, users)
           for (const r of results) {
             const fullName = `${r.firstName} ${r.lastName}`.toLowerCase()
