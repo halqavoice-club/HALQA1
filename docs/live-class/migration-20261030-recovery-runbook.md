@@ -91,7 +91,11 @@ SELECT migration_name, started_at, finished_at, rolled_back_at,
          ELSE 'UNKNOWN'
        END AS state
 FROM _prisma_migrations
-WHERE migration_name LIKE '2026103%'
+WHERE migration_name IN (
+  '20261030_fix_live_class_microphone_triggers',
+  '20261115_harden_microphone_trigger_idempotency',
+  '20261116_reconcile_microphone_authorization_default'
+)
 ORDER BY started_at DESC;
 
 -- 2. Trigger inventory (must return both rows in a healthy state)
@@ -130,6 +134,8 @@ SELECT trigger_name, action_statement
 FROM information_schema.triggers
 WHERE trigger_schema = DATABASE() AND event_object_table = 'live_classes';
 ```
+
+**Healthy post-deploy state (normal case):** After a successful first-time `migrate deploy` with no failures, `_prisma_migrations` contains exactly **1 row** for `20261030_fix_live_class_microphone_triggers` with `finished_at IS NOT NULL AND rolled_back_at IS NULL` (state: APPLIED).
 
 ---
 
@@ -241,6 +247,16 @@ Result: **two rows** in `_prisma_migrations` for `20261030_fix_live_class_microp
 - Row 2 (new): `finished_at IS NOT NULL, rolled_back_at IS NULL` → state: APPLIED
 
 This matters for diagnostic queries: when checking if a migration is applied, the operator must look for a row with `finished_at IS NOT NULL AND rolled_back_at IS NULL`, not just any row.
+
+**Row count summary for _prisma_migrations after each state:**
+
+| Initial state | Recovery action | Result rows |
+|---|---|---|
+| 0 rows (normal clean apply) | `migrate deploy` | 1 APPLIED |
+| 1 FAILED row | `resolve --applied` + no redeploy | 1 ROLLED_BACK + 1 APPLIED (2 total) |
+| 1 ROLLED_BACK + 1 FAILED row (rehearsal Scenario D setup) | `resolve --applied` on FAILED | 2 ROLLED_BACK + 1 APPLIED (3 total) |
+
+**The 3-row state (2 ROLLED_BACK + 1 APPLIED) does NOT arise from a normal production failure.** It only occurs when a ROLLED_BACK row already existed before the fault deploy — specifically the rehearsal's deliberate setup step. In production, a first-time failure leaves exactly 1 FAILED row; `resolve --applied` on that row produces exactly 2 rows.
 
 **Prerequisite diagnostic (read-only) — MUST all be true before recovery:**
 - Both `live_classes_microphone_mode_guard` AND `live_classes_legacy_start_guard` exist in `information_schema.triggers`.
@@ -388,6 +404,18 @@ npx prisma migrate resolve --applied 20261115_harden_microphone_trigger_idempote
 ```
 
 Both triggers are already present and correct. `--applied` marks the failed row as rolled-back and creates a new applied row. No SQL re-execution.
+
+**Migration history row count — `20261115_harden_microphone_trigger_idempotency`:**
+
+| Row count | States present | Action |
+|---|---|---|
+| 0 | (none) | Never applied — `migrate deploy` will apply it |
+| 1 | APPLIED | Migration complete — no action needed |
+| 1 | FAILED | Failed during deployment — classify scenario (A–D), then resolve |
+| 1 | ROLLED_BACK | Marked for re-deploy — check for orphaned triggers, then `migrate deploy` |
+| 1 ROLLED_BACK + 1 APPLIED | After `resolve --applied` on a single failed attempt (ordinary Scenario E) | Verify APPLIED row; no further action |
+| 2 ROLLED_BACK + 1 APPLIED | After rehearsal-style Scenario D setup (not expected in normal production) | Verify APPLIED row; no further action |
+| 2+ rows with no APPLIED | Multiple failed/rolled-back attempts without resolution | Escalate; do not retry without DBA review |
 
 **Verification after recovery (run against the target database):**
 
