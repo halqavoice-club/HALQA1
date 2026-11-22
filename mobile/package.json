@@ -92,6 +92,7 @@
   },
   "private": true,
   "overrides": {
-    "decode-uri-component": "^0.5.1"
+    "decode-uri-component": "^0.5.1",
+    "stream-json": "^3.6.0"
   }
 }
