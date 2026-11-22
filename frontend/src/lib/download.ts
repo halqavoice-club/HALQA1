@@ -18,7 +18,7 @@ export async function downloadFile(
     })
 
     const blob = new Blob([response.data], {
-      type: response.headers['content-type'] || 'application/octet-stream'
+      type: (response.headers['content-type'] as string) || 'application/octet-stream'
     })
 
     const url = URL.createObjectURL(blob)
