@@ -203,10 +203,10 @@ jobs:
           E2E_TEST_EMAIL: 'student1@halqa.com'
           E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: playwright-consent-report, path: frontend/playwright-report, if-no-files-found: ignore }
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: playwright-consent-failures, path: frontend/test-results, if-no-files-found: ignore }
 
   mobile-android-consent:
@@ -225,7 +225,7 @@ jobs:
           profile: pixel_5
           script: cd mobile && npx detox build --configuration android.emu.debug && npx detox test --configuration android.emu.debug e2e/voice-consent.android.e2e.ts
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: detox-android-consent, path: mobile/e2e/artifacts, if-no-files-found: ignore }
 
   mobile-ios-consent:
@@ -243,6 +243,6 @@ jobs:
       - run: npx detox test --configuration ios.sim.debug e2e/voice-consent.e2e.ts
         working-directory: mobile
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: detox-ios-consent, path: mobile/e2e/artifacts, if-no-files-found: ignore }
 
