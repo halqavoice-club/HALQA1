@@ -14,6 +14,10 @@ concurrency:
   group: consent-e2e-${{ github.ref }}
   cancel-in-progress: true
 
+# Minimum token permissions — E2E reads code and uploads artifacts, no repo writes
+permissions:
+  contents: read
+
 jobs:
   check-secrets:
     name: Validate E2E Secrets
