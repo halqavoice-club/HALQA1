@@ -1,0 +1,9 @@
+{
+  "workspaceId": "<INFISICAL_PROJECT_ID>",
+  "defaultEnvironment": "dev",
+  "gitBranchToEnvironmentMapping": {
+    "main": "prod",
+    "staging": "staging",
+    "develop": "dev"
+  }
+}

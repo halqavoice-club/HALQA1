@@ -1,5 +1,16 @@
 require('dotenv').config();
 
+// ─── Optional Infisical integration — only active when INFISICAL_CLIENT_ID is set ──
+// Non-breaking: existing process.env usage continues unchanged.
+// In production with INFISICAL_CLIENT_ID set, missing critical secrets cause exit(1).
+if (process.env.INFISICAL_CLIENT_ID) {
+  const { initializeInfisical, validateCriticalSecrets } = require('./utils/infisical');
+  initializeInfisical().then(() => validateCriticalSecrets()).catch(err => {
+    console.error('[Infisical] Startup error:', err.message);
+    if (process.env.NODE_ENV === 'production') process.exit(1);
+  });
+}
+
 // ─── Environment validation — must run before any service connections ─────────
 // Exits immediately with a clear error message if required vars are missing.
 const { validateEnv } = require('./utils/validateEnv');
