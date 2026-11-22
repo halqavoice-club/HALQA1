@@ -1,4 +1,4 @@
-﻿name: HALQA CI
+name: HALQA CI
 
 on:
   push:
@@ -592,7 +592,7 @@ jobs:
           E2E_TEACHER_PASSWORD: 'Teacher@2024'
 
       - name: Upload Playwright report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-report
