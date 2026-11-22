@@ -74,6 +74,10 @@ jobs:
             docker compose -f docker-compose.prod.yml build --no-cache --no-deps backend
             echo "Build complete"
 
+            echo "Building new frontend image..."
+            docker compose -f docker-compose.prod.yml build --no-cache --no-deps frontend
+            echo "Frontend build complete"
+
             echo "Running database migrations..."
             docker compose -f docker-compose.prod.yml run --rm \
               --no-deps \
@@ -85,7 +89,7 @@ jobs:
             # Start services from the already-built image (--no-build avoids a
             # redundant second build; the image was just built above).
             # Include frontend so it is restarted if its image is also stale.
-            docker compose -f docker-compose.prod.yml up -d --build --no-deps backend frontend
+            docker compose -f docker-compose.prod.yml up -d --no-build --no-deps backend frontend
 
             # Health check — wait up to 90s for backend to be ready
             # (longer than before because image rebuild takes time)
