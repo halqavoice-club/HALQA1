@@ -1,4 +1,4 @@
-import { test as base, expect, request as apiRequest } from '@playwright/test';
+import { test as base, expect } from '@playwright/test';
 import { test as authTest } from './fixtures/consent-setup';
 
 /**
@@ -19,7 +19,7 @@ const API_BASE = process.env.PLAYWRIGHT_API_URL || 'http://localhost:5000/api/v1
 // ─── Registration (API-level) ────────────────────────────────────────────────
 
 base.describe('Authentication — Registration', () => {
-  test('@v1 registers a new user via API', async ({ request }) => {
+  base('@v1 registers a new user via API', async ({ request }) => {
     const uniqueEmail = `e2e_reg_${Date.now()}@example.com`;
     const res = await request.post(`${API_BASE}/auth/register`, {
       data: { name: 'E2E Reg User', email: uniqueEmail, password: 'SecurePass@2024' },
@@ -28,7 +28,7 @@ base.describe('Authentication — Registration', () => {
     expect([200, 201]).toContain(res.status());
   });
 
-  test('@v1 registration rejects duplicate email', async ({ request }) => {
+  base('@v1 registration rejects duplicate email', async ({ request }) => {
     // student1@halqa.com is a seeded account — re-registering must fail
     const res = await request.post(`${API_BASE}/auth/register`, {
       data: { name: 'Dup User', email: 'student1@halqa.com', password: 'Student@2024' },
@@ -36,7 +36,7 @@ base.describe('Authentication — Registration', () => {
     expect(res.status()).toBe(409);
   });
 
-  test('@v1 registration rejects weak password', async ({ request }) => {
+  base('@v1 registration rejects weak password', async ({ request }) => {
     const res = await request.post(`${API_BASE}/auth/register`, {
       data: { name: 'Weak User', email: `e2e_weak_${Date.now()}@example.com`, password: '123' },
     });
