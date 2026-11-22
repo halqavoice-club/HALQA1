@@ -37,6 +37,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/graphql-super-admin-boundary.test.js',
   'src/tests/health.test.js',
   'src/tests/idempotency.test.js',
+  'src/tests/infisical-integration.test.js',
   'src/tests/internal-provisioning.test.js',
   'src/tests/live-class-delegated-host.test.js',
   'src/tests/live-class-fullscreen-layout.test.js',
