@@ -1,5 +1,15 @@
 version: 2
 updates:
+  # GitHub Actions — monitor all workflow action versions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "github-actions"
+
   # Root-level dependencies
   - package-ecosystem: "npm"
     directory: "/"
@@ -8,6 +18,10 @@ updates:
     open-pull-requests-limit: 5
     groups:
       npm-and-yarn:
+        patterns:
+          - "*"
+      security-updates:
+        applies-to: security-updates
         patterns:
           - "*"
 
@@ -21,11 +35,15 @@ updates:
       npm-and-yarn:
         patterns:
           - "*"
+      security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
     ignore:
       # uuid v12+ is ESM-only — breaks all require() calls
       - dependency-name: "uuid"
         update-types: ["version-update:semver-major"]
-      # multer 2.x has breaking API changes
+      # multer 3.x has breaking API changes (minor/patch security updates still allowed)
       - dependency-name: "multer"
         update-types: ["version-update:semver-major"]
       # nodemailer 10.x requires migration of email flows
@@ -35,7 +53,7 @@ updates:
       - dependency-name: "@graphql-tools/schema"
         update-types: ["version-update:semver-major"]
 
-  # Frontend — ignore next major (14->16 requires App Router migration + React 19)
+  # Frontend — ignore next major (requires App Router migration + React 19)
   - package-ecosystem: "npm"
     directory: "/frontend"
     schedule:
@@ -43,6 +61,10 @@ updates:
     open-pull-requests-limit: 5
     groups:
       npm-and-yarn:
+        patterns:
+          - "*"
+      security-updates:
+        applies-to: security-updates
         patterns:
           - "*"
     ignore:
@@ -61,5 +83,9 @@ updates:
     open-pull-requests-limit: 5
     groups:
       npm-and-yarn:
+        patterns:
+          - "*"
+      security-updates:
+        applies-to: security-updates
         patterns:
           - "*"
