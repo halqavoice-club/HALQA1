@@ -33,32 +33,104 @@ const SECURITY_HEADERS: Record<string, string> = {
   // Browsers take the intersection of duplicate headers — camera=() would have
   // won over camera=*, breaking LiveKit camera access.
   'Permissions-Policy': 'camera=*, microphone=*, display-capture=*, geolocation=()',
-  // Step 9 — CSP (Report-Only mode): collects violations without blocking anything.
-  // This allows us to discover any sources we need to allow before switching to
-  // enforcing mode. Review the report-uri endpoint and gradually tighten the policy.
-  // Switch to Content-Security-Policy (enforcing) once no violations are reported.
+  // RB-013: Content Security Policy (enforcing).
   //
-  // Current policy:
-  //   default-src 'self'       — block unknown sources by default
-  //   script-src  'self' + unsafe-inline/eval — required by Next.js (move to nonce later)
-  //   style-src   'self' + unsafe-inline — required by Tailwind/styled-jsx
-  //   img-src     'self' data: blob: https: — allow images from any https source
-  //   font-src    'self' data:             — allow embedded fonts
-  //   connect-src 'self' wss: ws:          — allow WebSocket connections
-  //   media-src   'self' blob: https:      — allow audio/video
-  //   frame-src   'none'                   — no iframes
-  'Content-Security-Policy-Report-Only': [
+  // Promoted from Content-Security-Policy-Report-Only to enforcing. Policy was
+  // designed by auditing actual browser resource usage across the HALQA codebase:
+  //
+  //   default-src 'self'
+  //     Catch-all for any directive not listed below.
+  //
+  //   script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client
+  //     'unsafe-inline' is required: layout.tsx injects an inline <script> for
+  //     service worker registration via dangerouslySetInnerHTML, and Next.js App
+  //     Router emits inline hydration chunks at build time. Removing 'unsafe-inline'
+  //     requires a per-request nonce threaded from Next.js server → all layout
+  //     components — a separate infrastructure change (see Future Work below).
+  //     'unsafe-eval' has been REMOVED from the original Report-Only policy: Next.js
+  //     production builds (output: 'standalone') do not use eval(); it was an
+  //     overly broad allowance. Keep watch for violations in production logs.
+  //     accounts.google.com/gsi/client — Google Sign-In library (@react-oauth/google).
+  //
+  //   style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style
+  //     Tailwind and Radix UI inject styles via <style> tags at runtime; removing
+  //     'unsafe-inline' requires CSS-in-JS nonce support (future work).
+  //     accounts.google.com/gsi/style — Google Sign-In button stylesheet.
+  //
+  //   img-src 'self' data: blob: https:
+  //     Remains broad because next.config.js allows hostname: '**' for Image
+  //     optimization. Cloudflare R2 (*.r2.cloudflarestorage.com), user avatars
+  //     from arbitrary HTTPS CDNs, and data-URI thumbnails all require this.
+  //     Acceptable risk: images cannot exfiltrate credentials or execute code.
+  //
+  //   font-src 'self' data:
+  //     next/font/google self-hosts Inter and Noto_Sans_Arabic at build time;
+  //     no browser requests to fonts.googleapis.com or fonts.gstatic.com are
+  //     made at runtime. data: covers any inline font embeddings.
+  //
+  //   connect-src 'self' wss: ws:
+  //              https://accounts.google.com/gsi/
+  //              https://halqa-web-app-v1rlzxh0.livekit.cloud
+  //              wss://halqa-web-app-v1rlzxh0.livekit.cloud
+  //              https://api.aladhan.com
+  //     'self' — Next.js API proxy (/api/v1/*) and Socket.IO (/socket.io/) are
+  //             same-origin (proxied through Next.js at port 3000).
+  //     wss: ws: — Socket.IO upgrade from polling to WebSocket (same origin);
+  //             kept as scheme-only because LiveKit signaling URL is injected at
+  //             runtime from env (NEXT_PUBLIC_LIVEKIT_URL), and self-hosted
+  //             LiveKit deployments use the specific hostname below.
+  //             NOTE: WebRTC ICE/TURN/media channels are NOT controlled by CSP
+  //             connect-src; they are controlled by browser WebRTC permissions
+  //             and firewall policy. CSP only governs XHR/fetch/WebSocket.
+  //     accounts.google.com/gsi/ — Google OAuth token exchange.
+  //     halqa-web-app-v1rlzxh0.livekit.cloud — LiveKit Cloud signaling (HTTPS + WSS).
+  //             If you migrate to self-hosted LiveKit, replace this with your
+  //             own hostname and add the HTTPS API origin.
+  //     api.aladhan.com — Prayer times API called directly from the browser
+  //             by PrayerTimesWidget (frontend/src/components/islamic/prayer-times.tsx).
+  //
+  //   media-src 'self' blob: https:
+  //     blob: — required for LiveKit WebRTC local audio/video preview.
+  //     https: — user-uploaded audio lessons and video content served from R2.
+  //
+  //   frame-src 'none' https://accounts.google.com/gsi/
+  //     Google Sign-In renders a one-tap iframe from accounts.google.com/gsi/.
+  //     All other embedding is denied.
+  //
+  //   frame-ancestors 'self'
+  //     ADDED (was missing in Report-Only policy). Prevents HALQA pages from
+  //     being embedded in third-party iframes (clickjacking defence). 'self'
+  //     permits same-origin embedding (e.g. admin preview iframes). This
+  //     supersedes the X-Frame-Options: SAMEORIGIN header for CSP-aware browsers;
+  //     both are retained for older browser compatibility.
+  //
+  //   object-src 'none'    — no Flash/plugins.
+  //   base-uri 'self'      — prevents base-tag hijacking.
+  //   form-action 'self'   — prevents form submissions to third-party origins.
+  //
+  // report-uri: No /csp-report endpoint exists in backend/src/routes/.
+  // Add one before enabling; then append: report-uri /api/v1/csp-report
+  // See Future Work in RB-013-CSP-HARDENING-REPORT.md.
+  'Content-Security-Policy': [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://accounts.google.com/gsi/client",
+    // 'unsafe-inline' required (Next.js hydration + service-worker inline script);
+    // 'unsafe-eval' removed — Next.js production builds do not need eval
+    "script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client",
     "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
+    // img-src: broad https: retained — Next.js Image serves from arbitrary HTTPS CDNs
     "img-src 'self' data: blob: https:",
+    // font-src: next/font/google self-hosts at build time; no runtime google font requests
     "font-src 'self' data:",
-    "connect-src 'self' wss: ws: https: https://accounts.google.com/gsi/",
+    // connect-src: removed bare https: wildcard; explicit domains only
+    "connect-src 'self' wss: ws: https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com",
     "media-src 'self' blob: https:",
     "frame-src 'none' https://accounts.google.com/gsi/",
+    // frame-ancestors: ADDED — missing from Report-Only policy
+    "frame-ancestors 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
+    // report-uri /api/v1/csp-report  ← uncomment once endpoint is deployed (RB-013 future work)
   ].join('; '),
 }
 
