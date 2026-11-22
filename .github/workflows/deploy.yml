@@ -15,6 +15,10 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+# Minimum token permissions — deploy reads code and SSHs to server, no repo writes
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Deploy to Production

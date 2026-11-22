@@ -19,6 +19,10 @@ on:
         required: false
         default: 'Manual CI run'
 
+# Minimum token permissions — no write access needed for CI
+permissions:
+  contents: read
+
 jobs:
   # --- Backend Unit Tests ---------------------------------------------------
   # DO-003: Run the financial unit tests (auth/stripe/gift/wallet) on every PR.
