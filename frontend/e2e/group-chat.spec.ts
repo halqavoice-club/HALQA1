@@ -75,4 +75,31 @@ test.describe('Group Chat', () => {
 
     expect([200, 201]).toContain(msgRes.status());
   });
+
+  test('@v1 IDOR: non-member cannot send message to group', async () => {
+    // User A creates a group — they become the sole OWNER member.
+    const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+    const ctxA = await apiRequest.newContext({ baseURL: API_BASE });
+
+    const createRes = await ctxA.post('/group-chat/conversations', {
+      headers: getAuthHeaders(tokenA),
+      data: { name: `E2E IDOR Group ${Date.now()}` },
+    });
+    expect([200, 201]).toContain(createRes.status());
+    const groupId: string = (await createRes.json()).data?.id;
+    expect(groupId).toBeTruthy();
+    await ctxA.dispose();
+
+    // User C (never added as a member) attempts to POST a message.
+    // groupChat.controller.js enforces membership via groupMember lookup → 403.
+    const tokenC = await getApiToken(TEST_USER_3_EMAIL, TEST_USER_3_PASSWORD);
+    const ctxC = await apiRequest.newContext({ baseURL: API_BASE });
+    const msgRes = await ctxC.post(`/group-chat/conversations/${groupId}/messages`, {
+      headers: getAuthHeaders(tokenC),
+      data: { body: 'IDOR intruder message' },
+    });
+    await ctxC.dispose();
+
+    expect([401, 403]).toContain(msgRes.status());
+  });
 });

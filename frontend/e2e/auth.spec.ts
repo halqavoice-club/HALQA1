@@ -129,20 +129,25 @@ authTest.describe('Authentication — Login and Session', () => {
     //   2. authenticate: requires Authorization: Bearer <token>
     //   3. logout handler: reads req.cookies.refreshToken to revoke it
     //
-    // page.request shares the browser context's cookie jar, so the httpOnly
-    // refreshToken cookie set during fixture login is included automatically.
-    // Using page.request (through the Next.js /api/v1 proxy) is the correct
-    // approach — it forwards both the Bearer header and the cookie.
+    // page.request shares the browser context's cookie jar AND routes relative
+    // paths through Playwright's baseURL (localhost:3000, the Next.js proxy).
+    // The Next.js proxy forwards both the Bearer header AND the httpOnly cookie
+    // to the backend, so refresh token revocation is actually exercised.
+    //
+    // IMPORTANT: use relative /api/v1/... paths (not API_BASE which points
+    // directly to localhost:5000). A direct request to localhost:5000 is a
+    // different origin from where the cookie was set (localhost:3000), so the
+    // browser would not include the httpOnly refreshToken cookie.
     const token = await getApiToken(E2E_STUDENT_EMAIL, E2E_STUDENT_PASSWORD);
 
-    // Confirm the token is valid before logout
-    const meRes = await page.request.get(`${API_BASE}/auth/me`, {
+    // Confirm the token is valid before logout — through the proxy
+    const meRes = await page.request.get('/api/v1/auth/me', {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(meRes.status()).toBe(200);
 
-    // Trigger logout via page.request so the browser cookie is forwarded
-    const logoutRes = await page.request.post(`${API_BASE}/auth/logout`, {
+    // Trigger logout through the Next.js proxy so the browser cookie is forwarded
+    const logoutRes = await page.request.post('/api/v1/auth/logout', {
       headers: { Authorization: `Bearer ${token}` },
     });
     // 200 or 204 — both mean the endpoint accepted the logout

@@ -132,4 +132,29 @@ authTest.describe('Feed', () => {
     });
     expect([401, 403]).toContain(editRes.status());
   });
+
+  authTest('@v1 IDOR: cannot delete another user\'s post', async ({ page }) => {
+    // User A (student1) creates a real post
+    const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+    const createRes = await page.request.post(`${API_BASE}/posts`, {
+      headers: getAuthHeaders(tokenA),
+      data: { body: `IDOR delete test ${Date.now()}`, visibility: 'PUBLIC' },
+    });
+    expect(createRes.status()).toBe(201);
+    const postId: string = (await createRes.json()).data?.id;
+    expect(postId).toBeTruthy();
+
+    // User B (teacher) attempts DELETE on User A's post.
+    // post.controller.js enforces: post.authorId !== req.user.id → 403
+    const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
+    const deleteRes = await page.request.delete(`${API_BASE}/posts/${postId}`, {
+      headers: getAuthHeaders(tokenB),
+    });
+    expect([401, 403]).toContain(deleteRes.status());
+
+    // Cleanup: author deletes the post so the DB stays clean
+    await page.request.delete(`${API_BASE}/posts/${postId}`, {
+      headers: getAuthHeaders(tokenA),
+    });
+  });
 });

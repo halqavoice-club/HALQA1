@@ -1,4 +1,10 @@
 import { test, expect } from './fixtures/consent-setup';
+import {
+  getApiToken,
+  API_BASE,
+  TEST_USER_1_EMAIL,
+  TEST_USER_1_PASSWORD,
+} from './helpers/auth-helper';
 
 /**
  * E2E — Voice Club flows
@@ -95,31 +101,22 @@ test.describe('Voice', () => {
 
   test('@v1 Voice Club one-active-room rule — joining room B while in room A is rejected', async ({ page }) => {
     // CI-SAFE: does not require LiveKit secrets — tests the one-room enforcement
-    // at the API level (expects 409 Conflict or similar) using page.request
-    const baseUrl = process.env.PLAYWRIGHT_API_URL || 'http://localhost:5000/api/v1';
-
-    // First get a token
-    const loginRes = await page.request.post(`${baseUrl}/auth/login`, {
-      data: { email: 'student1@halqa.com', password: 'Student@2024' },
-    });
-    const loginBody = await loginRes.json();
-    const token = loginBody.accessToken || loginBody.token || loginBody.data?.accessToken || '';
-
-    if (!token) {
-      test.skip();
-      return;
-    }
+    // at the API level (expects 409 Conflict or similar) using page.request.
+    // Uses getApiToken from auth-helper (throws with diagnostic on failure —
+    // no silent skip on empty token).
+    const token = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
 
     // Get room list
-    const roomsRes = await page.request.get(`${baseUrl}/voice-rooms`, {
+    const roomsRes = await page.request.get(`${API_BASE}/voice-rooms`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     const roomsBody = await roomsRes.json();
     const rooms = roomsBody.rooms || roomsBody.data?.rooms || roomsBody.data || [];
 
     if (rooms.length < 2) {
-      // Cannot test without two rooms — skip
-      test.skip();
+      // Cannot test without two active rooms — skip with an explicit diagnostic
+      // so CI logs show why this test was skipped, not a silent omission.
+      test.skip('Skipping: fewer than 2 active voice rooms in test environment');
       return;
     }
 
@@ -127,14 +124,14 @@ test.describe('Voice', () => {
     const roomB = rooms[1];
 
     // Join room A
-    const joinARes = await page.request.post(`${baseUrl}/voice-rooms/${roomA.id}/join`, {
+    const joinARes = await page.request.post(`${API_BASE}/voice-rooms/${roomA.id}/join`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     // Accept 200 or 201 for first join
     expect([200, 201]).toContain(joinARes.status());
 
     // Attempt to join room B while still in room A — must be rejected
-    const joinBRes = await page.request.post(`${baseUrl}/voice-rooms/${roomB.id}/join`, {
+    const joinBRes = await page.request.post(`${API_BASE}/voice-rooms/${roomB.id}/join`, {
       headers: { Authorization: `Bearer ${token}` },
     });
 
@@ -145,7 +142,7 @@ test.describe('Voice', () => {
     expect(joinBRes.status()).toBeLessThan(500);
 
     // Clean up: leave room A
-    await page.request.post(`${baseUrl}/voice-rooms/${roomA.id}/leave`, {
+    await page.request.post(`${API_BASE}/voice-rooms/${roomA.id}/leave`, {
       headers: { Authorization: `Bearer ${token}` },
     });
   });
