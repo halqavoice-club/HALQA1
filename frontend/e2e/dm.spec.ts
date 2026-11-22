@@ -1,107 +1,115 @@
 import { test as authTest, expect } from './fixtures/consent-setup';
 import { request as apiRequest } from '@playwright/test';
+import {
+  getApiToken,
+  getAuthHeaders,
+  getMyUserId,
+  API_BASE,
+  TEST_USER_1_EMAIL,
+  TEST_USER_1_PASSWORD,
+  TEST_USER_2_EMAIL,
+  TEST_USER_2_PASSWORD,
+  TEST_USER_3_EMAIL,
+  TEST_USER_3_PASSWORD,
+} from './helpers/auth-helper';
 
 /**
  * E2E — Direct Messaging (DM) flows
  * @v1 — approved V1 feature tests
  *
- * All tests use API calls directly — the DM UI uses dynamic selectors
- * that vary by conversation state. API-level tests provide stronger
- * authorization guarantees.
+ * API contract (dm.controller.js / dm.routes.js):
+ *   GET  /api/v1/dm/conversations/:userId/with     → 200, data.id (conversation ID)
+ *   POST /api/v1/dm/conversations/:convId/messages  body: { body } → 201
+ *   GET  /api/v1/dm/conversations/:convId/messages               → 200 (members only)
+ *
+ * IMPORTANT: There is NO POST /api/v1/dm/conversations endpoint.
+ * Conversations are created on demand via GET .../with.
+ * The message text field is `body`, NOT `content`.
+ *
+ * FRIENDSHIP REQUIREMENT: By default only friends (or school staff ↔ student)
+ * can DM each other. Set ALLOW_DM_NON_FRIENDS=true in backend .env to allow
+ * all pairs. If the test users are not friends and this flag is off, the
+ * GET .../with call returns 403 — tests will fail with a clear error from
+ * getApiToken (not a silent 401 chain).
  */
 
-const API_BASE = process.env.PLAYWRIGHT_API_URL || 'http://localhost:5000/api/v1';
-
-async function getApiToken(email: string, password: string): Promise<string> {
-  const ctx = await apiRequest.newContext({ baseURL: API_BASE });
-  const res = await ctx.post('/auth/login', { data: { email, password } });
-  const body = await res.json();
-  await ctx.dispose();
-  return body.accessToken || body.token || body.data?.accessToken || '';
-}
-
-async function getMyUserId(token: string, page: any): Promise<string> {
-  const res = await page.request.get(`${API_BASE}/auth/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  const body = await res.json();
-  return body.id || body.data?.id || body.user?.id || '';
-}
-
 authTest.describe('Direct Messaging', () => {
-  authTest('@v1 starts a DM conversation via API', async ({ page }) => {
-    // Get teacher user ID to DM
-    const token1 = await getApiToken('student1@halqa.com', 'Student@2024');
-    const token2 = await getApiToken('teacher@halqa-academy.com', 'Teacher@2024');
-    const teacherId = await getMyUserId(token2, page);
-    expect(teacherId).toBeTruthy();
+  authTest('@v1 create DM conversation', async ({ page }) => {
+    // Get User B's ID so we can open a conversation with them
+    const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
+    const ctxB = await apiRequest.newContext({ baseURL: API_BASE });
+    const userBId = await getMyUserId(ctxB, tokenB);
+    await ctxB.dispose();
+    expect(userBId).toBeTruthy();
 
-    // Start conversation — try common endpoint patterns
-    const res = await page.request.post(`${API_BASE}/dm/conversations`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { recipientId: teacherId },
-    }).catch(() => page.request.post(`${API_BASE}/dms`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { userId: teacherId },
-    }));
-    expect([200, 201]).toContain(res.status());
+    // User A opens (or gets) a conversation with User B
+    const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+    const res = await page.request.get(`${API_BASE}/dm/conversations/${userBId}/with`, {
+      headers: getAuthHeaders(tokenA),
+    });
+    expect(res.status()).toBe(200);
+    const json = await res.json();
+    const convId: string = json.data?.id;
+    expect(convId).toBeTruthy();
   });
 
-  authTest('@v1 sends a DM message via API', async ({ page }) => {
-    const token1 = await getApiToken('student1@halqa.com', 'Student@2024');
-    const token2 = await getApiToken('teacher@halqa-academy.com', 'Teacher@2024');
-    const teacherId = await getMyUserId(token2, page);
+  authTest('@v1 send DM message', async ({ page }) => {
+    // Open conversation (GET .../with returns existing or creates new)
+    const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
+    const ctxB = await apiRequest.newContext({ baseURL: API_BASE });
+    const userBId = await getMyUserId(ctxB, tokenB);
+    await ctxB.dispose();
 
-    // Create or get conversation
-    const convRes = await page.request.post(`${API_BASE}/dm/conversations`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { recipientId: teacherId },
-    }).catch(() => page.request.post(`${API_BASE}/dms`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { userId: teacherId },
-    }));
-    expect([200, 201]).toContain(convRes.status());
-    const convBody = await convRes.json();
-    const convId = convBody.id || convBody.data?.id || convBody.conversation?.id;
+    const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+    const convRes = await page.request.get(`${API_BASE}/dm/conversations/${userBId}/with`, {
+      headers: getAuthHeaders(tokenA),
+    });
+    expect(convRes.status()).toBe(200);
+    const convId: string = (await convRes.json()).data?.id;
+    expect(convId).toBeTruthy();
 
-    // Send a message
-    const msgRes = await page.request.post(`${API_BASE}/dm/conversations/${convId}/messages`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { content: `E2E DM ${Date.now()}` },
-    }).catch(() => page.request.post(`${API_BASE}/dms/${convId}/messages`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { content: `E2E DM ${Date.now()}` },
-    }));
+    // Send a message — field name is `body`, not `content`
+    const msgRes = await page.request.post(
+      `${API_BASE}/dm/conversations/${convId}/messages`,
+      {
+        headers: getAuthHeaders(tokenA),
+        data: { body: `E2E DM ${Date.now()}` },
+      },
+    );
     expect([200, 201]).toContain(msgRes.status());
   });
 
-  authTest('@v1 IDOR — cannot read another user\'s DM conversation', async ({ page }) => {
-    const token1 = await getApiToken('student1@halqa.com', 'Student@2024');
-    const token2 = await getApiToken('teacher@halqa-academy.com', 'Teacher@2024');
-    const teacherId = await getMyUserId(token2, page);
+  authTest('@v1 IDOR: cannot access another user\'s DM', async ({ page }) => {
+    // Step 1 — User A opens a real conversation with User B
+    const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
+    const ctxB = await apiRequest.newContext({ baseURL: API_BASE });
+    const userBId = await getMyUserId(ctxB, tokenB);
+    await ctxB.dispose();
 
-    // Create a conversation between student1 and teacher
-    const convRes = await page.request.post(`${API_BASE}/dm/conversations`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { recipientId: teacherId },
-    }).catch(() => page.request.post(`${API_BASE}/dms`, {
-      headers: { Authorization: `Bearer ${token1}` },
-      data: { userId: teacherId },
-    }));
-    const convBody = await convRes.json();
-    const convId = convBody.id || convBody.data?.id || convBody.conversation?.id;
+    const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+    const convRes = await page.request.get(`${API_BASE}/dm/conversations/${userBId}/with`, {
+      headers: getAuthHeaders(tokenA),
+    });
+    expect(convRes.status()).toBe(200);
+    const convId: string = (await convRes.json()).data?.id;
+    expect(convId).toBeTruthy();
 
-    // Try to read it as a third party (using student1's token to access a
-    // hypothetical other conversation that doesn't belong to them)
-    // Create a fresh conversation between teacher and student1 to get a valid ID,
-    // then try to read it with a completely fresh token that shouldn't have access
-    const fakeConvId = 'nonexistent-conv-id-99999';
-    const readRes = await page.request.get(`${API_BASE}/dm/conversations/${fakeConvId}`, {
-      headers: { Authorization: `Bearer ${token1}` },
-    }).catch(() => page.request.get(`${API_BASE}/dms/${fakeConvId}`, {
-      headers: { Authorization: `Bearer ${token1}` },
-    }));
-    // 404 (not found) or 403 (forbidden) are both correct — not 200
-    expect([403, 404]).toContain(readRes.status());
+    // Step 2 — User C (no relationship to either party) attempts to read the
+    // messages of the A↔B conversation. The backend checks conversation
+    // membership: conv.userAId !== C.id && conv.userBId !== C.id → 404.
+    // A real resource ID is used — this tests the authorization guard, not
+    // a 404-from-nonexistence (which would be a false positive).
+    const tokenC = await getApiToken(TEST_USER_3_EMAIL, TEST_USER_3_PASSWORD);
+    const ctxC = await apiRequest.newContext({ baseURL: API_BASE });
+    const readRes = await ctxC.get(`/dm/conversations/${convId}/messages`, {
+      headers: getAuthHeaders(tokenC),
+    });
+    await ctxC.dispose();
+
+    // 404 is the backend's response when membership check fails (not 403),
+    // per dm.controller.js getMessages: "Conversation not found" → 404.
+    expect([401, 403, 404]).toContain(readRes.status());
+    // Must NOT be 200 — that would mean User C can read A↔B messages
+    expect(readRes.status()).not.toBe(200);
   });
 });
