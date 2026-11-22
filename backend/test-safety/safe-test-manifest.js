@@ -12,6 +12,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/bug-005-voice-feed-share.test.js',
   'src/tests/cache.test.js',
   'src/tests/circuitBreaker.test.js',
+  'src/tests/csrf.security.test.js',
   'src/tests/community-socket.test.js',
   'src/tests/creator.test.js',
   'src/tests/db-hardening.test.js',
