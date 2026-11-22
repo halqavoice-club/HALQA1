@@ -4,7 +4,10 @@
 /**
  * security-headers.test.ts
  * ─────────────────────────────────────────────────────────────────────────────
- * AUDIT-043-SEC regression tests — frontend security-header configuration.
+ * Security-header regression tests — frontend security-header configuration.
+ *
+ * Originally written as AUDIT-043-SEC regression tests (Report-Only stage).
+ * Updated by RB-013 (CSP Hardening) to reflect promotion to enforcing CSP.
  *
  * Verifies:
  *   • Permissions-Policy is set exclusively in proxy.ts (single source).
@@ -14,9 +17,11 @@
  *     values in production; browsers take the intersection, so camera=() would
  *     win over camera=*, breaking LiveKit camera access).
  *   • nginx.conf does NOT set Permissions-Policy (same conflict reason).
- *   • CSP is present in Report-Only mode in proxy.ts (not yet enforcing).
- *   • No enforcing Content-Security-Policy header is emitted (expected — staged
- *     rollout: Report-Only first, then promote after reviewing violations).
+ *   • CSP is present as enforcing Content-Security-Policy (RB-013 promotion).
+ *   • No Report-Only CSP header remains (it has been replaced by enforcing).
+ *   • CSP connect-src includes LiveKit, Google OAuth, and Aladhan API domains.
+ *   • CSP does NOT contain 'unsafe-eval' (removed in RB-013).
+ *   • CSP includes frame-ancestors 'self' (added in RB-013).
  *   • Other required security headers are present (X-Frame-Options,
  *     X-Content-Type-Options, Referrer-Policy, HSTS).
  *
@@ -125,28 +130,53 @@ describe('AUDIT-043-SEC: Frontend security header configuration', () => {
     expect(activeDirectives).toHaveLength(0)
   })
 
-  // ── 4. CSP: Report-Only mode preserved ───────────────────────────────────
+  // ── 4. CSP: RB-013 enforcing policy ──────────────────────────────────────
+  //
+  // Promoted from Content-Security-Policy-Report-Only to enforcing in RB-013.
+  // Tests updated accordingly: we now require the enforcing header and forbid
+  // the Report-Only one (which was the pre-enforcement staging header).
 
-  test('4a. proxy.ts sets Content-Security-Policy-Report-Only (monitoring mode)', () => {
-    expect(proxySrc).toContain('Content-Security-Policy-Report-Only')
-  })
-
-  test('4b. proxy.ts does NOT set enforcing Content-Security-Policy yet', () => {
-    // Only executable code (not comments) — strip comments first
+  test('4a. proxy.ts sets enforcing Content-Security-Policy (RB-013 promotion)', () => {
+    // Strip comments then check that the enforcing header key is present as a
+    // quoted string in executable code.
     const codeOnly = proxySrc.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-    // The key must not appear as a quoted string (header name) in non-comment code
-    // Allow 'Content-Security-Policy-Report-Only' but not plain 'Content-Security-Policy'
-    // Match the standalone enforcing CSP key specifically
-    const enforcingCsp = codeOnly.match(/'Content-Security-Policy'(?!-Report-Only)/)
-    expect(enforcingCsp).toBeNull()
+    expect(codeOnly).toMatch(/'Content-Security-Policy'(?!-Report-Only)/)
   })
 
-  test('4c. Report-Only CSP includes connect-src with wss: (WebSocket/Socket.IO/LiveKit)', () => {
+  test('4b. proxy.ts does NOT set Content-Security-Policy-Report-Only (staging header removed)', () => {
+    // The Report-Only header was the pre-enforcement staging mechanism.
+    // After RB-013 it must no longer appear in executable code (comments are fine).
+    const codeOnly = proxySrc.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(codeOnly).not.toContain('Content-Security-Policy-Report-Only')
+  })
+
+  test('4c. CSP connect-src includes wss: (WebSocket / Socket.IO / LiveKit signaling)', () => {
     expect(proxySrc).toMatch(/connect-src[\s\S]*?wss:/)
   })
 
-  test('4d. Report-Only CSP includes script-src with accounts.google.com (Google OAuth)', () => {
+  test('4d. CSP script-src includes accounts.google.com (Google OAuth GSI)', () => {
     expect(proxySrc).toMatch(/script-src[\s\S]*?accounts\.google\.com/)
+  })
+
+  test('4e. CSP connect-src includes api.aladhan.com (prayer times widget)', () => {
+    // PrayerTimesWidget calls https://api.aladhan.com directly from the browser.
+    // Verified in frontend/src/components/islamic/prayer-times.tsx.
+    expect(proxySrc).toContain('https://api.aladhan.com')
+  })
+
+  test('4f. CSP connect-src includes LiveKit cloud hostname (signaling)', () => {
+    expect(proxySrc).toContain('livekit.cloud')
+  })
+
+  test('4g. CSP does NOT contain unsafe-eval (removed in RB-013)', () => {
+    // Next.js production standalone builds do not require eval().
+    // 'unsafe-eval' was present in the Report-Only policy as an over-allowance.
+    const codeOnly = proxySrc.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(codeOnly).not.toContain("'unsafe-eval'")
+  })
+
+  test('4h. CSP includes frame-ancestors (clickjacking defence added in RB-013)', () => {
+    expect(proxySrc).toContain("frame-ancestors")
   })
 
   // ── 5. Other required security headers are present in proxy.ts ────────
