@@ -230,10 +230,7 @@ test.describe('Voice', () => {
     const joinBtn = page.locator('button:has-text("Join"), button:has-text("Enter"), [data-testid="join-room-btn"]').first();
     const joinVisible = await joinBtn.isVisible({ timeout: 10000 }).catch(() => false);
     if (!joinVisible) {
-      // No rooms available in CI — no live LiveKit server configured for this workflow.
-      // This test requires real rooms to be present. It runs in e2e-consent.yml where
-      // a LiveKit server is available. Skipping in ci.yml (no LiveKit) is expected.
-      test.skip();
+      test.skip('No rooms available in CI — no live LiveKit server configured for this workflow. This test runs in e2e-consent.yml where a LiveKit server is available.');
       return;
     }
 
@@ -266,10 +263,7 @@ test.describe('Voice', () => {
     const joinBtn = page.locator('button:has-text("Join"), button:has-text("Enter")').first();
     const joinVisible = await joinBtn.isVisible().catch(() => false);
     if (!joinVisible) {
-      // No rooms available in CI — no live LiveKit server configured for this workflow.
-      // This test is tagged 'Voice Club' and runs only in e2e-consent.yml where a real
-      // LiveKit server is available. Skipping here (ci.yml) is expected behavior.
-      test.skip();
+      test.skip('No rooms available in CI — no live LiveKit server configured for this workflow. Tagged Voice Club; runs in e2e-consent.yml only where a real LiveKit server is available.');
       return;
     }
 

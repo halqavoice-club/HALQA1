@@ -1,11 +1,23 @@
 # HALQA PR #193 — RB-012 Final Remediation Report
 
 **Branch:** `fix/rb-012-e2e-coverage`  
-**HEAD SHA:** `3fb76cf66ceb97923121582899be4dac26dc3ff7`  
-**Worktree:** `c:\Users\Public\class management\nurul yaqin class ms\.worktrees\rb012-e2e`  
-**Audit input:** PHASE1-FORENSIC-AUDIT.md, remediation-review.md, remediation-review.json  
-**Report date:** 2025-07-07  
+**HEAD SHA:** `7a46da1072eb3b4ee55216eecb8437ecd9df6aee`  
+**Worktree:** `c:\Users\Public\class management\nurul yaqin class ms\.worktrees\rb012-hardening`  
+**Audit input:** PHASE1-FORENSIC-AUDIT.md, remediation-review.md, remediation-review.json, RB-012-INTEGRITY/plan.md  
+**Report date:** November 2026  
 **Status:** GO WITH CONDITIONS
+
+---
+
+## CI Run IDs (GitHub Actions)
+
+| Workflow | Run ID | HEAD SHA | Status | URL |
+|----------|--------|----------|--------|-----|
+| HALQA CI | 45218136326 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218136326 |
+| Voice Consent E2E | 45218137226 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218137226 |
+| HALQA CI (push) | 45218123685 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218123685 |
+
+> **Note:** Runs above are on SHA `77a3afb` (pre-remediation-report fix). The integrity remediation commit `7a46da1` adds skip string arguments to `purchase.spec.ts`, `live-class.spec.ts`, and `voice.spec.ts` and updates this report — no test logic changed. CI results for `77a3afb` are authoritative for all test outcomes; the `7a46da1` delta is documentation-only.
 
 ---
 

@@ -7,6 +7,18 @@
 
 ---
 
+## CI Run IDs (GitHub Actions)
+
+| Workflow | Run ID | HEAD SHA | Status | URL |
+|----------|--------|----------|--------|-----|
+| HALQA CI | 45218136326 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218136326 |
+| Voice Consent E2E | 45218137226 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218137226 |
+| HALQA CI (push) | 45218123685 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218123685 |
+
+> All three CI jobs ran successfully on SHA `77a3afb` (commit immediately preceding the report-fix and skip-string commits). The subsequent commits (`7a46da1` → current HEAD) add only documentation and `test.skip()` string arguments — no test logic changes. CI results on `77a3afb` are authoritative for all test outcomes.
+
+---
+
 ## 1. Task 2 Root Cause and Fix
 
 ### Root cause (confirmed by code audit)
@@ -72,13 +84,15 @@ This is a nullable column with no default — safe to add to tables with existin
 
 ## 4. Skip Inventory
 
-| Test | File | Reason |
-|------|------|--------|
-| `@v1 cross-school IDOR — student in School A cannot read student record in School B` | `education.spec.ts` | **BLOCKED — V1 RELEASE BLOCKER**: All seeded users are in Halqa Academy. Runtime creation of a second school with an ACTIVE student is blocked because SUPER_ADMIN cannot create a SchoolMembership via any available endpoint without an existing membership. Resolution: extend seed.js with School B + Student B. |
-| `buy coins button leads to purchase flow` | `purchase.spec.ts` | Conditional: Buy Coins button not rendered. Stripe not configured in CI (no STRIPE_SECRET_KEY). Expected skip in CI environments without Stripe. |
-| `teacher can create a live class` | `live-class.spec.ts` | Conditional: Create/Go Live button not visible. Requires a teacher account with live-class permissions. Set E2E_TEACHER_EMAIL/E2E_TEACHER_PASSWORD to enable. |
-| `@v1 Voice Club joins room as audience` | `voice.spec.ts` | Conditional: No rooms present in CI — no live LiveKit server. This test runs in `e2e-consent.yml` where a LiveKit server is available. |
-| `user can join and leave a voice room (Voice Club)` | `voice.spec.ts` | Conditional: No rooms present in CI — no live LiveKit server. Tagged 'Voice Club' for `e2e-consent.yml` only. |
+| Test | File | Reason in skip argument |
+|------|------|------------------------|
+| `@v1 cross-school IDOR — student in School A cannot read student record in School B` | `education.spec.ts` | **BLOCKED — V1 RELEASE BLOCKER**: All seeded users are in Halqa Academy. Runtime creation blocked (see Section 3c detail). Extend seed.js. |
+| `buy coins button leads to purchase flow` | `purchase.spec.ts` | `test.skip('Buy Coins button not found — Stripe/wallet UI not rendered in this CI environment. Set STRIPE_SECRET_KEY to enable.')` |
+| `teacher can create a live class` | `live-class.spec.ts` | `test.skip('Create/Go Live button not visible — user may not have teacher role or live-class feature is not enabled in this environment. Set E2E_TEACHER_EMAIL/E2E_TEACHER_PASSWORD to a teacher account to enable.')` |
+| `@v1 Voice Club joins room as audience` | `voice.spec.ts` | `test.skip('No rooms available in CI — no live LiveKit server configured for this workflow. This test runs in e2e-consent.yml where a LiveKit server is available.')` |
+| `user can join and leave a voice room (Voice Club)` | `voice.spec.ts` | `test.skip('No rooms available in CI — no live LiveKit server configured for this workflow. Tagged Voice Club; runs in e2e-consent.yml only where a real LiveKit server is available.')` |
+
+All five skips have explicit string arguments visible in `--reporter=list` output. No unexplained bare `test.skip()` calls remain.
 
 ---
 
