@@ -94,10 +94,11 @@ authTest.describe('Direct Messaging', () => {
     // Messages are returned as an array; the sent message should appear
     const messages: any[] = listJson.data ?? listJson.messages ?? [];
     expect(Array.isArray(messages)).toBe(true);
-    // The message list may be paginated — confirm the endpoint returns messages
-    // (the array can be non-empty; we sent at least one message just now)
-    // Note: if DM non-friends policy blocks sending, messages.length may be 0
-    // and msgRes will have been 403 — that failure is caught above.
+    // REQ-9: verify the specific sent message appears in the stored list
+    expect(
+      messages.some((m: any) => m.body === msgBody || m.content === msgBody),
+      `Sent message "${msgBody}" not found in conversation messages after send`,
+    ).toBe(true);
   });
 
   authTest('@v1 IDOR: cannot access another user\'s DM', async ({ page }) => {

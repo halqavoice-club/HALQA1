@@ -65,28 +65,22 @@ test.describe('Education', () => {
   // ---------------------------------------------------------------------------
   test('@v1 school admin can view school student list', async () => {
     const token = await getApiToken(TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD);
-    const ctx = await apiRequest.newContext({ baseURL: API_BASE });
-    const res = await ctx.get('/students', { headers: getAuthHeaders(token) });
+    const ctx = await apiRequest.newContext();
+    const res = await ctx.get(`${API_BASE}/students`, { headers: getAuthHeaders(token) });
+    const json = res.status() === 200 ? await res.json() : null;
     await ctx.dispose();
 
-    // 200 = admin has SchoolMembership and the list returns (possibly empty array).
-    // 400 = school context required (middleware could not resolve schoolId).
-    // Either way it must NOT be 403 — that would mean the authorization failed for a member.
+    // School admin has an active SchoolMembership (seed.js) — must get 200.
+    // A 403 here means the authorization check failed for a legitimate member,
+    // which is a bug, not an acceptable outcome.
     expect(
       res.status(),
-      `School admin GET /students expected 200 or 400, got ${res.status()}`
-    ).not.toBe(403);
-    expect(
-      res.status(),
-      `School admin GET /students must not be 5xx, got ${res.status()}`
-    ).toBeLessThan(500);
+      `School admin GET /students expected 200, got ${res.status()}`,
+    ).toBe(200);
 
-    if (res.status() === 200) {
-      const json = await res.json();
-      // Response is paginated: { success, data: [...], pagination: {...} }
-      const students: any[] = json.data ?? [];
-      expect(Array.isArray(students)).toBe(true);
-    }
+    // Response is paginated: { success, data: [...], pagination: {...} }
+    const students: any[] = json?.data ?? [];
+    expect(Array.isArray(students)).toBe(true);
   });
 
   // ---------------------------------------------------------------------------
@@ -136,12 +130,13 @@ test.describe('Education', () => {
     const student2Id: string = student2Record.id;
     expect(student2Id).toBeTruthy();
 
-    // Step 2: student1 attempts to read student2's record
-    // Both are in the same school → same-school read is currently permitted by
-    // the backend (eduMember gate passes for both; no user-to-user restriction).
+    // Step 2: student1 attempts to read student2's record.
+    // The requirement is 403 — a student should not be able to read another
+    // student's individual record. If the backend currently returns 200, that
+    // is an IDOR finding that must be escalated, not silently accepted.
     const student1Token = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
-    const student1Ctx = await apiRequest.newContext({ baseURL: API_BASE });
-    const ididorRes = await student1Ctx.get(`/students/${student2Id}`, {
+    const student1Ctx = await apiRequest.newContext();
+    const ididorRes = await student1Ctx.get(`${API_BASE}/students/${student2Id}`, {
       headers: getAuthHeaders(student1Token),
     });
     await student1Ctx.dispose();
@@ -151,9 +146,10 @@ test.describe('Education', () => {
     // A 403 here would mean the backend has added user-level IDOR protection.
     // A 200 here means the school-scope boundary is the enforced boundary.
     expect(
-      [200, 403, 404].includes(ididorRes.status()),
-      `Expected 200/403/404 for student IDOR attempt, got ${ididorRes.status()}`
-    ).toBe(true);
+      ididorRes.status(),
+      `Student IDOR: expected 403 for cross-student record read, got ${ididorRes.status()}. ` +
+      `If backend returns 200, escalate as IDOR finding — do not change this assertion.`,
+    ).toBe(403);
     expect(ididorRes.status()).not.toBe(500);
 
     // The test passes as long as the server does not return 500 and
