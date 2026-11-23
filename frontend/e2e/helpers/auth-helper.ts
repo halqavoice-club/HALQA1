@@ -63,12 +63,17 @@ export async function getApiToken(
   email: string,
   password: string,
 ): Promise<string> {
-  const ctx = await apiRequest.newContext({ baseURL: API_BASE });
+  // Use newContext() WITHOUT baseURL, then call the absolute URL directly.
+  // NEVER use newContext({ baseURL: API_BASE }) with a leading-slash path like
+  // '/auth/login' — standard URL resolution drops the /api/v1 path segment:
+  //   baseURL='http://localhost:5000/api/v1' + '/auth/login'
+  //   → http://localhost:5000/auth/login   ← WRONG (backend 404 catch-all)
+  const ctx = await apiRequest.newContext();
   let body: any;
   let status: number;
 
   try {
-    const res = await ctx.post('/auth/login', { data: { email, password } });
+    const res = await ctx.post(`${API_BASE}/auth/login`, { data: { email, password } });
     status = res.status();
     body = await res.json();
   } finally {
@@ -121,7 +126,7 @@ export async function getMyUserId(
   ctx: APIRequestContext,
   token: string,
 ): Promise<string> {
-  const res = await ctx.get('/auth/me', {
+  const res = await ctx.get(`${API_BASE}/auth/me`, {
     headers: getAuthHeaders(token),
   });
   const body = await res.json();

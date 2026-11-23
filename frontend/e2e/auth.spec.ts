@@ -184,12 +184,20 @@ authTest.describe('Authentication — Login and Session', () => {
     });
 
     // Step 1: Confirm /auth/me returns 200 (session active)
-    const meRes = await page.request.get('/api/v1/auth/me');
+    // page.request does NOT auto-add Authorization header — only cookies.
+    // Get a fresh token explicitly and add it to the request.
+    const token = await getApiToken(E2E_STUDENT_EMAIL, E2E_STUDENT_PASSWORD);
+    const meRes = await page.request.get('/api/v1/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     expect(meRes.status()).toBe(200);
 
-    // Step 2: Logout via the Next.js proxy — cookie is forwarded so refresh token
-    // is revoked in the DB and the cookie is cleared from the browser jar.
-    const logoutRes = await page.request.post('/api/v1/auth/logout');
+    // Step 2: Logout via the Next.js proxy with Bearer token.
+    // authenticate middleware requires the Bearer token; csrfProtect passes
+    // when Origin header is absent (Playwright doesn't set it on page.request).
+    const logoutRes = await page.request.post('/api/v1/auth/logout', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     expect([200, 204]).toContain(logoutRes.status());
 
     // Step 3: Attempt to refresh — the refreshToken cookie was cleared by logout
