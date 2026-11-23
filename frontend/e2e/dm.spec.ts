@@ -41,7 +41,7 @@ authTest.describe('Direct Messaging', () => {
   authTest('@v1 create DM conversation', async ({ page }) => {
     // Get User B's ID so we can open a conversation with them
     const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
-    const ctxB = await apiRequest.newContext({ baseURL: API_BASE });
+    const ctxB = await apiRequest.newContext();
     const userBId = await getMyUserId(ctxB, tokenB);
     await ctxB.dispose();
     expect(userBId).toBeTruthy();
@@ -60,7 +60,7 @@ authTest.describe('Direct Messaging', () => {
   authTest('@v1 send DM message', async ({ page }) => {
     // Open conversation (GET .../with returns existing or creates new)
     const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
-    const ctxB = await apiRequest.newContext({ baseURL: API_BASE });
+    const ctxB = await apiRequest.newContext();
     const userBId = await getMyUserId(ctxB, tokenB);
     await ctxB.dispose();
 
@@ -104,7 +104,7 @@ authTest.describe('Direct Messaging', () => {
   authTest('@v1 IDOR: cannot access another user\'s DM', async ({ page }) => {
     // Step 1 — User A opens a real conversation with User B
     const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
-    const ctxB = await apiRequest.newContext({ baseURL: API_BASE });
+    const ctxB = await apiRequest.newContext();
     const userBId = await getMyUserId(ctxB, tokenB);
     await ctxB.dispose();
 
@@ -121,18 +121,41 @@ authTest.describe('Direct Messaging', () => {
     // membership: conv.userAId !== C.id && conv.userBId !== C.id → 404.
     // A real resource ID is used — this tests the authorization guard, not
     // a 404-from-nonexistence (which would be a false positive).
+    //
+    // IMPORTANT: Use newContext() WITHOUT baseURL and an absolute URL.
+    // Using newContext({ baseURL: API_BASE }) with a leading-slash path
+    // drops the /api/v1 segment: baseURL='http://localhost:5000/api/v1' + '/dm/...'
+    // resolves to 'http://localhost:5000/dm/...' (backend 404 catch-all, not auth guard).
     const tokenC = await getApiToken(TEST_USER_3_EMAIL, TEST_USER_3_PASSWORD);
-    const ctxC = await apiRequest.newContext({ baseURL: API_BASE });
-    const readRes = await ctxC.get(`/dm/conversations/${convId}/messages`, {
+    const ctxC = await apiRequest.newContext();
+    const readRes = await ctxC.get(`${API_BASE}/dm/conversations/${convId}/messages`, {
       headers: getAuthHeaders(tokenC),
     });
-    await ctxC.dispose();
 
     // 404 is the backend's response when membership check fails (not 403),
     // per dm.controller.js getMessages: "Conversation not found" → 404.
-    expect([401, 403, 404]).toContain(readRes.status());
-    // Must NOT be 200 — that would mean User C can read A↔B messages
-    expect(readRes.status()).not.toBe(200);
+    // This 404 must come from the auth guard on a real convId, not from a
+    // nonexistent endpoint or malformed URL.
+    expect(
+      readRes.status(),
+      `User C GET /dm/conversations/${convId}/messages: expected 404 (membership rejected), ` +
+      `got ${readRes.status()}. If 200, User C can read A\u2194B messages (IDOR). ` +
+      `If 401, authentication failed. The URL used was ${API_BASE}/dm/conversations/${convId}/messages.`,
+    ).toBe(404);
+
+    // User C also must not be able to send messages to the A↔B conversation
+    const writeRes = await ctxC.post(`${API_BASE}/dm/conversations/${convId}/messages`, {
+      headers: getAuthHeaders(tokenC),
+      data: { body: 'IDOR injection attempt' },
+    });
+    // sendMessage has the same membership check → 404
+    expect(
+      writeRes.status(),
+      `User C POST /dm/conversations/${convId}/messages: expected 404 (membership rejected), ` +
+      `got ${writeRes.status()}. If 201/200, User C can send messages to A\u2194B (IDOR).`,
+    ).toBe(404);
+
+    await ctxC.dispose();
 
     // Task 4: Verify the conversation still exists and A can still access it
     // (the failed intrusion attempt must not corrupt or delete the conversation)

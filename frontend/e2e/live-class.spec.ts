@@ -50,7 +50,10 @@ test.describe('Live Class', () => {
 
     const createVisible = await createBtn.isVisible({ timeout: 8000 }).catch(() => false);
     if (!createVisible) {
-      // Role may not be teacher -- skip
+      // Create/Go Live button not visible — user may not have teacher role, or the
+      // live-class feature is not enabled in this environment, or the page structure
+      // has changed. This test requires a teacher account with live-class permissions.
+      // Set E2E_TEACHER_EMAIL / E2E_TEACHER_PASSWORD to a teacher account to enable.
       test.skip();
       return;
     }

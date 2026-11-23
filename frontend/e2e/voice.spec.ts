@@ -4,6 +4,8 @@ import {
   API_BASE,
   TEST_USER_1_EMAIL,
   TEST_USER_1_PASSWORD,
+  TEST_USER_2_EMAIL,
+  TEST_USER_2_PASSWORD,
 } from './helpers/auth-helper';
 
 /**
@@ -80,16 +82,22 @@ test.describe('Voice', () => {
 
   test('@v1 one-active-room rule — joining a second room while in the first is rejected', async ({ page }) => {
     // CI-SAFE: API-level only — does not require LiveKit secrets.
-    // Backend returns 409 VOICE_ROOM_ALREADY_ACTIVE when user attempts to create
-    // or join a second room while already an active participant in another room.
-    const token = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+    // Backend returns 409 VOICE_ROOM_ALREADY_ACTIVE when user attempts to join
+    // a second room while already an active participant in another room.
+    //
+    // Scenario (Task 5):
+    //   User A creates room A → joins room A (reconnect, 200)
+    //   User B creates room B
+    //   User A attempts to JOIN room B while still in room A → 409
+    //   Assert User A is still in room A, not in room B
+    const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+    const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
 
-    // --- Step 1: Create room A ---
+    // --- Step 1: User A creates room A ---
     const createARes = await page.request.post(`${API_BASE}/voice`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${tokenA}` },
       data: { title: `E2E Room A ${Date.now()}`, privacy: 'PUBLIC' },
     });
-    // SUPER_ADMIN cannot create rooms (403); student1 is a regular user → 201
     expect(
       createARes.status(),
       `Expected 201 creating room A, got ${createARes.status()}: ${await createARes.text()}`
@@ -97,63 +105,96 @@ test.describe('Voice', () => {
     const roomA = (await createARes.json()).data;
     expect(roomA?.id).toBeTruthy();
 
+    // --- Step 2: User B creates room B ---
+    const createBRes = await page.request.post(`${API_BASE}/voice`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { title: `E2E Room B ${Date.now()}`, privacy: 'PUBLIC' },
+    });
+    expect(
+      createBRes.status(),
+      `Expected 201 creating room B, got ${createBRes.status()}: ${await createBRes.text()}`
+    ).toBe(201);
+    const roomB = (await createBRes.json()).data;
+    expect(roomB?.id).toBeTruthy();
+
     try {
-      // --- Step 2: Join room A (host is already a participant via createRoom) ---
-      // createRoom() inserts a HOST VoiceParticipant — joinRoom() on the same room
-      // is a same-room reconnect (allowed). We use this to confirm the join API path.
+      // --- Step 3: User A joins room A (host reconnect — expected 200) ---
+      // createRoom() inserts a HOST VoiceParticipant with isActive=true.
+      // joinRoom() on the same room finds the existing participant and runs
+      // the reconnect path → 200. 400 must NOT be accepted (would indicate
+      // the room is in a bad state).
       const joinARes = await page.request.post(`${API_BASE}/voice/${roomA.id}/join`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${tokenA}` },
       });
-      // 200 (reconnect) or 201 (new join) or 400 (room already ENDED — transient CI state)
       expect(
-        [200, 201, 400].includes(joinARes.status()),
-        `Unexpected status joining room A: ${joinARes.status()}`
+        [200, 201].includes(joinARes.status()),
+        `Joining room A as host should be 200 (reconnect) or 201, got ${joinARes.status()}. ` +
+        `A 400 means the room is in a bad state — investigate voice.controller.js joinRoom().`
       ).toBe(true);
 
-      // --- Step 3: Attempt to create room B while in room A ---
-      // The controller's one-room invariant fires before the room is created.
-      // Expected: 409 VOICE_ROOM_ALREADY_ACTIVE
-      const createBRes = await page.request.post(`${API_BASE}/voice`, {
-        headers: { Authorization: `Bearer ${token}` },
-        data: { title: `E2E Room B ${Date.now()}`, privacy: 'PUBLIC' },
+      // --- Step 4: User A attempts to JOIN room B while still active in room A ---
+      // The backend's one-room invariant fires: User A is already an active
+      // participant in room A, so joining room B must return 409.
+      const joinBRes = await page.request.post(`${API_BASE}/voice/${roomB.id}/join`, {
+        headers: { Authorization: `Bearer ${tokenA}` },
       });
-
       expect(
-        createBRes.status(),
-        `Expected 409 when creating room B while in room A, got ${createBRes.status()}`
+        joinBRes.status(),
+        `Expected 409 when User A tries to join room B while in room A, got ${joinBRes.status()}`
       ).toBe(409);
 
-      const createBBody = await createBRes.json();
-      // errorResponse() puts extra fields under response.errors, not response.data
-      // See backend/src/utils/response.js: response.errors = errors
-      expect(createBBody.errors?.code).toBe('VOICE_ROOM_ALREADY_ACTIVE');
-      // Backend returns activeRoomId pointing back to room A
-      const activeRoomId: string = createBBody.errors?.activeRoomId;
+      const joinBBody = await joinBRes.json();
+      expect(joinBBody.errors?.code).toBe('VOICE_ROOM_ALREADY_ACTIVE');
+      const activeRoomId: string = joinBBody.errors?.activeRoomId;
       expect(activeRoomId).toBe(roomA.id);
 
-      // --- Step 4: Verify user remains in room A (not auto-transferred) ---
+      // --- Step 5: Verify User A is still an active participant in room A ---
       const roomARes = await page.request.get(`${API_BASE}/voice/${roomA.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${tokenA}` },
       });
       expect(roomARes.status()).toBe(200);
-      const roomAData = (await roomARes.json()).data ?? (await roomARes.json());
-      // At least one active participant (the host) must still be listed
-      const participants: any[] = roomAData?.participants ?? [];
-      const stillInA = participants.some((p: any) => p.isActive);
+      const roomAData = (await roomARes.json()).data;
+      const participantsA: any[] = roomAData?.participants ?? [];
+      const userAStillInA = participantsA.some((p: any) => p.isActive === true);
       expect(
-        stillInA,
-        'Expected at least one active participant in room A — user should not have been auto-transferred'
+        userAStillInA,
+        'Expected at least one active participant in room A — User A must not have been auto-transferred'
       ).toBe(true);
 
-    } finally {
-      // --- Step 5: Leave room A ---
-      await page.request.post(`${API_BASE}/voice/${roomA.id}/leave`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
+      // --- Step 6: Verify User A is NOT a participant in room B ---
+      const roomBRes = await page.request.get(`${API_BASE}/voice/${roomB.id}`, {
+        headers: { Authorization: `Bearer ${tokenB}` },
+      });
+      expect(roomBRes.status()).toBe(200);
+      const roomBData = (await roomBRes.json()).data;
+      const participantsB: any[] = roomBData?.participants ?? [];
+      // Get User A's userId to check room B participant list
+      const meRes = await page.request.get(`${API_BASE}/auth/me`, {
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      const meBody = await meRes.json();
+      const userAId: string | undefined = meBody.data?.id ?? meBody.data?.user?.id;
+      if (userAId) {
+        const userAInB = participantsB.some((p: any) => p.userId === userAId && p.isActive === true);
+        expect(
+          userAInB,
+          'User A must NOT be an active participant in room B after the 409 rejection'
+        ).toBe(false);
+      }
 
-      // --- Step 6: Clean up — delete room A (host = test user) ---
+    } finally {
+      // --- Cleanup: leave and delete both rooms ---
+      await page.request.post(`${API_BASE}/voice/${roomA.id}/leave`, {
+        headers: { Authorization: `Bearer ${tokenA}` },
+      }).catch(() => {});
       await page.request.delete(`${API_BASE}/voice/${roomA.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${tokenA}` },
+      }).catch(() => {});
+      await page.request.post(`${API_BASE}/voice/${roomB.id}/leave`, {
+        headers: { Authorization: `Bearer ${tokenB}` },
+      }).catch(() => {});
+      await page.request.delete(`${API_BASE}/voice/${roomB.id}`, {
+        headers: { Authorization: `Bearer ${tokenB}` },
       }).catch(() => {});
     }
   });
@@ -189,7 +230,9 @@ test.describe('Voice', () => {
     const joinBtn = page.locator('button:has-text("Join"), button:has-text("Enter"), [data-testid="join-room-btn"]').first();
     const joinVisible = await joinBtn.isVisible({ timeout: 10000 }).catch(() => false);
     if (!joinVisible) {
-      // No rooms available — skip the join step, test passes as N/A
+      // No rooms available in CI — no live LiveKit server configured for this workflow.
+      // This test requires real rooms to be present. It runs in e2e-consent.yml where
+      // a LiveKit server is available. Skipping in ci.yml (no LiveKit) is expected.
       test.skip();
       return;
     }
@@ -223,6 +266,9 @@ test.describe('Voice', () => {
     const joinBtn = page.locator('button:has-text("Join"), button:has-text("Enter")').first();
     const joinVisible = await joinBtn.isVisible().catch(() => false);
     if (!joinVisible) {
+      // No rooms available in CI — no live LiveKit server configured for this workflow.
+      // This test is tagged 'Voice Club' and runs only in e2e-consent.yml where a real
+      // LiveKit server is available. Skipping here (ci.yml) is expected behavior.
       test.skip();
       return;
     }

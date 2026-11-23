@@ -31,7 +31,10 @@ test.describe('Coin Purchase', () => {
 
     const buyVisible = await buyBtn.isVisible({ timeout: 8000 }).catch(() => false);
     if (!buyVisible) {
-      // Wallet page might not be accessible or layout differs -- skip
+      // Wallet page not accessible or Buy Coins button not rendered.
+      // Stripe/wallet UI may not be enabled in this CI environment (no STRIPE_SECRET_KEY).
+      // This test requires Stripe to be configured — it passes in environments where
+      // Stripe checkout is active. Skipping here is expected in CI without Stripe.
       test.skip();
       return;
     }

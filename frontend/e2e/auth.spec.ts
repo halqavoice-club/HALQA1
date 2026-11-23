@@ -205,13 +205,17 @@ authTest.describe('Authentication — Login and Session', () => {
     // Backend response: 401 "Refresh token required" (no cookie present).
     // If the cookie somehow survived clearing, the DB revocation returns
     // 401 "Invalid refresh token" (isRevoked = true).
-    // Either way, any 4xx response proves revocation is enforced.
+    // Only 401 proves the refresh token is revoked or absent — 403, 404, 500
+    // do NOT prove revocation and must NOT be accepted here.
     const refreshRes = await page.request.post('/api/v1/auth/refresh');
     expect(
       refreshRes.status(),
-      `Expected 4xx after logout refresh attempt, got ${refreshRes.status()}. ` +
-      'Revocation may not be enforced — check auth.controller.js logout() and refreshToken().'
-    ).toBeGreaterThanOrEqual(400);
-    expect(refreshRes.status()).toBeLessThan(500);
+      `Expected 401 after logout refresh attempt, got ${refreshRes.status()}. ` +
+      'Only 401 proves the refresh token is rejected. ' +
+      'If 403: the CSRF check is blocking — verify the proxy forwards Origin correctly. ' +
+      'If 404: the refresh endpoint URL is wrong. ' +
+      'Revocation is DB-backed: auth.controller.js logout() sets isRevoked=true; ' +
+      'refreshToken() returns 401 for revoked or missing tokens.'
+    ).toBe(401);
   });
 });

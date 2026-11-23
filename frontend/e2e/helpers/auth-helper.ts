@@ -139,3 +139,28 @@ export async function getMyUserId(
   }
   return id;
 }
+
+/**
+ * Asserts that an API path is absolute (starts with the full API base URL)
+ * or starts with /api/v1. Throws if a bare leading-slash path is passed,
+ * which silently drops the /api/v1 segment when used with
+ * newContext({ baseURL: API_BASE }).
+ *
+ * Usage:
+ *   assertApiPath(`${API_BASE}/students`) // passes — absolute URL
+ *   assertApiPath('/api/v1/students')     // passes — explicit /api/v1 prefix
+ *   assertApiPath('/students')            // throws — missing /api/v1 segment
+ */
+export function assertApiPath(path: string): void {
+  if (
+    !path.startsWith('http://') &&
+    !path.startsWith('https://') &&
+    !path.startsWith('/api/v1')
+  ) {
+    throw new Error(
+      `[auth-helper] assertApiPath: "${path}" does not start with an absolute URL ` +
+        `or /api/v1. Use absolute \${API_BASE}/... URLs to avoid /api/v1 segment ` +
+        `loss when used with a baseURL APIRequestContext.`,
+    );
+  }
+}
