@@ -109,43 +109,34 @@ authTest.describe('Authentication — Login and Session', () => {
   });
 
   authTest('@v1 session persistence — authenticated page navigation', async ({ page }) => {
-    // After fixture login, navigate to multiple protected routes in sequence.
-    // The in-memory access token survives SPA navigation without page.reload().
-    // Note: page.reload() is intentionally NOT tested here — HALQA's access
-    // token is memory-only (FE-001); reload clears it and relies on a background
-    // token refresh via the httpOnly cookie, which requires the app's client-side
-    // refresh logic to run. The fixture does not wait for that cycle to complete
-    // so reload tests are non-deterministic in CI.
-    await page.goto('/feed');
-    await page.waitForLoadState('networkidle');
+    // After fixture login, wait for the dashboard shell to confirm session is live.
+    // The consent-setup fixture navigates away from /login, but the app store
+    // may still be hydrating. Waiting for the dashboard shell ensures the access
+    // token is in memory before we navigate.
+    await page.waitForSelector('[data-testid="dashboard-shell"], .sidebar, nav, header', {
+      state: 'visible',
+      timeout: 20000,
+    });
     expect(page.url()).not.toContain('/login');
 
-    // Navigate to another auth-protected route — still authenticated
-    await page.goto('/');
+    // Navigate to feed — still authenticated
+    await page.goto('/feed');
     await page.waitForLoadState('networkidle');
     expect(page.url()).not.toContain('/login');
   });
 
   authTest('@v1 logout endpoint responds', async ({ page }) => {
-    // Verify the logout API endpoint is reachable and processing requests.
-    // We use page.request with the fixture's cookie jar so the httpOnly
-    // refreshToken cookie is included in the request to localhost:3000.
-    // Next.js rewrites /api/v1/* → localhost:5000, forwarding the cookie.
-    //
-    // Note: page.request uses Playwright's baseURL (localhost:3000) for
-    // relative paths. The Next.js rewrite proxies /api/v1/* to the backend.
-    // This means the httpOnly cookie (set on localhost:3000) IS forwarded.
-    //
-    // The fixture already has a valid session. We call /auth/me first to
-    // confirm the session is valid, then call logout.
+    // Wait for the dashboard shell to confirm the fixture's session is active
+    await page.waitForSelector('[data-testid="dashboard-shell"], .sidebar, nav, header', {
+      state: 'visible',
+      timeout: 20000,
+    });
+
+    // /auth/me via the Next.js proxy — uses the fixture's cookie jar
     const meRes = await page.request.get('/api/v1/auth/me');
-    // If /auth/me returns 200, our session is live; if 401, the fixture
-    // didn't set up the session correctly (test infrastructure issue)
     expect(meRes.status()).toBe(200);
 
     // Logout via the proxy — cookie is forwarded so refresh token is revoked
-    // The CSRF check passes because Playwright doesn't set Origin header by
-    // default on page.request calls (same as a direct API client)
     const logoutRes = await page.request.post('/api/v1/auth/logout');
     expect([200, 204]).toContain(logoutRes.status());
   });
