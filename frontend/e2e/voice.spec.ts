@@ -124,9 +124,11 @@ test.describe('Voice', () => {
       ).toBe(409);
 
       const createBBody = await createBRes.json();
-      expect(createBBody.data?.code ?? createBBody.code).toBe('VOICE_ROOM_ALREADY_ACTIVE');
+      // errorResponse() puts extra fields under response.errors, not response.data
+      // See backend/src/utils/response.js: response.errors = errors
+      expect(createBBody.errors?.code).toBe('VOICE_ROOM_ALREADY_ACTIVE');
       // Backend returns activeRoomId pointing back to room A
-      const activeRoomId: string = createBBody.data?.activeRoomId ?? createBBody.activeRoomId;
+      const activeRoomId: string = createBBody.errors?.activeRoomId;
       expect(activeRoomId).toBe(roomA.id);
 
       // --- Step 4: Verify user remains in room A (not auto-transferred) ---
