@@ -11,11 +11,11 @@
 
 | Workflow | Run ID | HEAD SHA | Status | URL |
 |----------|--------|----------|--------|-----|
-| HALQA CI | 45218136326 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218136326 |
-| Voice Consent E2E | 45218137226 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218137226 |
-| HALQA CI (push) | 45218123685 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218123685 |
+| HALQA CI | 45235367230 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235367230 |
+| Voice Consent E2E | 45235367238 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235367238 |
+| HALQA CI (push) | 45235354418 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235354418 |
 
-> All three CI jobs ran successfully on SHA `77a3afb` (commit immediately preceding the report-fix and skip-string commits). The subsequent commits (`7a46da1` → current HEAD) add only documentation and `test.skip()` string arguments — no test logic changes. CI results on `77a3afb` are authoritative for all test outcomes.
+> All three CI runs completed successfully on final branch HEAD `88d3514d54057cac2c805995a73e8b6c0f3fdf19` (November 23, 2026). All jobs green: Frontend TypeScript & Lint ✅, Backend Unit Tests ✅ (1 test initially broke due to guard count mismatch — fixed in same session), Backend Lint & Schema ✅, Mobile TypeScript & Lint ✅, Classify Changed Files ✅, Regression Selected Groups ✅, Backend Integration Tests (MariaDB 10.11) ✅.
 
 ---
 

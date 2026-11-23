@@ -13,11 +13,11 @@
 
 | Workflow | Run ID | HEAD SHA | Status | URL |
 |----------|--------|----------|--------|-----|
-| HALQA CI | 45218136326 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218136326 |
-| Voice Consent E2E | 45218137226 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218137226 |
-| HALQA CI (push) | 45218123685 | 77a3afb | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45218123685 |
+| HALQA CI | 45235367230 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235367230 |
+| Voice Consent E2E | 45235367238 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235367238 |
+| HALQA CI (push) | 45235354418 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235354418 |
 
-> **Note:** Runs above are on SHA `77a3afb` (pre-remediation-report fix). The integrity remediation commit `7a46da1` adds skip string arguments to `purchase.spec.ts`, `live-class.spec.ts`, and `voice.spec.ts` and updates this report — no test logic changed. CI results for `77a3afb` are authoritative for all test outcomes; the `7a46da1` delta is documentation-only.
+> All three CI runs completed successfully on final branch HEAD `88d3514` (November 23, 2026). All jobs green: Frontend TypeScript & Lint, Backend Unit Tests, Backend Lint & Schema, Mobile TypeScript & Lint, Classify Changed Files, Regression Selected Groups, Backend Integration Tests (MariaDB 10.11).
 
 ---
 
