@@ -38,25 +38,25 @@ This document identifies all confirmed gaps, missing configurations, and incompl
 
 | ID | Category | Component | Issue | Severity | Status | Resolution | Owner | ETA |
 |----|----------|-----------|-------|----------|--------|------------|-------|-----|
-| RB-001 | CI/CD | Pipeline | CI/CD pipeline exists (ci.yml, e2e-consent.yml) but automated production deployment is not configured | P1 | IN-PROGRESS | Configure automated deployment to staging/production; CI pipeline for tests and scans is operational | DevOps | TBD |
-| RB-002 | Security | Dependencies | No automated dependency vulnerability scanning (Snyk, npm audit, Dependabot) | P0 | OPEN | Integrate Snyk or Dependabot for automated vulnerability scanning in CI/CD | Security | TBD |
-| RB-003 | Security | Secrets | No secrets management solution (HashiCorp Vault, AWS Secrets Manager) | P0 | OPEN | Implement secrets management solution for production secrets | DevOps | TBD |
+| RB-001 | CI/CD | Pipeline | Automated production deployment exists; staging gate missing | P1 | PARTIAL | deploy.yml deploys to production on main merge (GitHub Environments approval gate); staging (develop→staging) workflow still missing; deploy --build flag bug fixed (PR #192) | DevOps | TBD |
+| RB-002 | Security | Dependencies | No automated dependency vulnerability scanning | P0 | DONE | Dependabot configured; all actionable CVEs patched; secret scanning + push protection enabled (PRs #176–192) | Security | ✅ |
+| RB-003 | Security | Secrets | No secrets management solution | P0 | DONE | Infisical Cloud Free integration implemented (PR #191); production activation requires VPS + Infisical project setup | DevOps | ✅ |
 | RB-004 | Legal | Privacy | No GDPR/privacy policy documentation or consent mechanisms | P1 | OPEN | Create privacy policy, terms of service, and implement cookie consent | Legal/Product | TBD |
 | RB-005 | Legal | Terms | No terms of service document | P1 | OPEN | Draft and publish terms of service | Legal | TBD |
-| RB-006 | Infrastructure | LiveKit | LiveKit self-hosting infrastructure not provisioned (if not using cloud) | P1 | OPEN | Provision LiveKit server infrastructure or configure cloud LiveKit account | DevOps | TBD |
+| RB-006 | Infrastructure | LiveKit | LiveKit self-hosting infrastructure not provisioned | P1 | OPEN | Provision LiveKit server infrastructure or configure cloud LiveKit account | DevOps | TBD |
 | RB-007 | Infrastructure | Redis Cluster | Redis Cluster/Sentinel not configured for high availability | P1 | OPEN | Configure Redis Cluster or Sentinel for production HA | DevOps | TBD |
 | RB-008 | Infrastructure | MariaDB 10.11 Cluster | MariaDB 10.11 replication/cluster not configured for high availability | P1 | OPEN | Configure MariaDB 10.11 master-replica replication or Galera cluster | DevOps | TBD |
-| RB-009 | Monitoring | APM | No APM solution (New Relic, Datadog, Sentry) configured | P1 | OPEN | Configure APM solution for distributed tracing and error tracking | DevOps | TBD |
-| RB-010 | Monitoring | Logs | No centralized log aggregation (ELK, Loki, CloudWatch) | P1 | OPEN | Configure centralized log aggregation | DevOps | TBD |
-| RB-011 | Testing | Load | No load testing infrastructure configured (k6, Artillery) | P2 | OPEN | Set up load testing framework and define load test scenarios | QA | TBD |
-| RB-012 | Testing | E2E | Playwright E2E tests exist in CI (ci.yml e2e job, e2e-consent.yml) but mobile E2E and full user-flow coverage are incomplete | P1 | IN-PROGRESS | Expand E2E coverage to mobile flows and remaining critical user journeys | QA | TBD |
-| RB-013 | Security | CSP | Content Security Policy not fully hardened (nginx.conf has CSP but needs review/testing) | P2 | OPEN | Review and test CSP policy, add report-only mode initially | Security | TBD |
-| RB-014 | Security | CSRF | CSRF protection middleware exists but not consistently applied to state-changing routes | P1 | OPEN | Audit and apply CSRF middleware to all state-changing routes | Security | TBD |
+| RB-009 | Monitoring | APM | No APM solution configured | P1 | OPEN | Configure OpenTelemetry exporter to Grafana/Tempo (tracing.js already exists) | DevOps | TBD |
+| RB-010 | Monitoring | Logs | No centralized log aggregation | P1 | OPEN | Configure Grafana Loki for centralized logging | DevOps | TBD |
+| RB-011 | Testing | Load | No load testing infrastructure configured | P2 | OPEN | Set up load testing framework and define load test scenarios | QA | TBD |
+| RB-012 | Testing | E2E | E2E coverage incomplete | P1 | DONE | 34 Playwright tests covering all V1 features (auth, feed, voice, chat, DM, education, IDOR); backend gradeLevel migration included; PR #193 merged | QA | ✅ |
+| RB-013 | Security | CSP | Content Security Policy not fully hardened | P2 | DONE | CSP enforcing mode; unsafe-eval removed; connect-src explicit allowlist; PR #190 merged. Condition: unsafe-inline retained pending Next.js nonce infrastructure | Security | ✅ |
+| RB-014 | Security | CSRF | CSRF protection middleware not consistently applied | P1 | DONE | Audit confirmed sound posture — all 318+ state-changing routes use Bearer-only auth (CSRF-immune); /auth/refresh and /auth/logout have csrfProtect; 8 regression tests added; PR #189 merged | Security | ✅ |
 | RB-015 | Operations | Disaster Recovery | No documented disaster recovery plan tested | P1 | OPEN | Create and test disaster recovery plan (backup restore, failover procedures) | DevOps | TBD |
 | RB-016 | Operations | Runbooks | No operational runbooks for common incidents | P2 | OPEN | Create runbooks for common incidents (database failure, Redis failure, etc.) | DevOps | TBD |
 | RB-017 | Mobile | App Store | Mobile app not submitted to App Store/Play Store | P1 | OPEN | Complete app store submission process | Mobile | TBD |
 | RB-018 | Mobile | OTA | No OTA update mechanism configured (EAS Update) | P2 | OPEN | Configure EAS Update for OTA deployments | Mobile | TBD |
-| RB-019 | Performance | CDN | No CDN configured for static assets (Cloudflare, CloudFront) | P2 | OPEN | Configure CDN for frontend static assets and R2 objects | DevOps | TBD |
+| RB-019 | Performance | CDN | No CDN configured for static assets | P2 | OPEN | Configure CDN for frontend static assets and R2 objects | DevOps | TBD |
 | RB-020 | Performance | Image Optimization | No automatic image optimization pipeline | P2 | OPEN | Implement image optimization pipeline (sharp, imgproxy) | Backend | TBD |
 
 ---
