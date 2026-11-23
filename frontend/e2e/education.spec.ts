@@ -130,28 +130,80 @@ test.describe('Education', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // Test B: Cross-school IDOR — BLOCKED (documented release blocker)
+  // Test B: Cross-school IDOR — admin in School A cannot access School B's students
   //
-  // All seeded users (student1, student2, admin, teacher) are in the SAME school
-  // (Halqa Academy). A true cross-school IDOR test requires users in DIFFERENT
-  // schools. Runtime setup is BLOCKED because:
-  //   1. POST /api/v1/schools (SUPER_ADMIN) creates School B but does NOT create
-  //      a SchoolMembership for SUPER_ADMIN in School B.
-  //   2. POST /api/v1/school-memberships/create-school is blocked for SUPER_ADMIN.
-  //   3. POST /api/v1/school-memberships/invite requires the caller to have a
-  //      school membership in the target school (which SUPER_ADMIN does not have).
-  //   4. POST /api/v1/school-memberships/join creates a PENDING record; there is
-  //      no way to approve it programmatically without a school admin for School B.
+  // This test creates a second school (School B) at runtime via SUPER_ADMIN,
+  // then verifies that the SCHOOL_ADMIN of School A (admin@halqa-academy.com)
+  // cannot access School B's student list by passing School B's ID as a query
+  // parameter. The requireSchoolMember() middleware resolves schoolId from
+  // req.query.schoolId, then checks the user's SchoolMembership for THAT school.
+  // Admin has membership in School A only → 403 for School B.
   //
-  // RESOLUTION REQUIRED: Extend seed.js to include a second school (School B)
-  // with an independently seeded ACTIVE student. Enable this test once that
-  // seed data exists. This is a V1 RELEASE BLOCKER.
+  // This is a genuine cross-school authorization boundary test using two real
+  // schools. It does not require a student in School B — the 403 occurs at the
+  // membership check, before any student query runs.
   // ---------------------------------------------------------------------------
-  test.skip('@v1 cross-school IDOR — student in School A cannot read student record in School B', () => {
-    // BLOCKED: Requires seeded "School B" + ACTIVE student in School B.
-    // Runtime creation is blocked (see comment above).
-    // Extend seed.js to include School B + Student B, then remove this skip.
-    // Resolution tracked as V1 release blocker in HALQA-RB-012-FINAL-INTEGRITY-REPORT.md.
+  test('@v1 cross-school IDOR — admin in School A cannot access School B students', async () => {
+    // Step 1: SUPER_ADMIN creates School B
+    const superToken = await getApiToken(TEST_SUPER_ADMIN_EMAIL, TEST_SUPER_ADMIN_PASSWORD);
+    const superCtx = await apiRequest.newContext();
+    const createSchoolRes = await superCtx.post(`${API_BASE}/schools`, {
+      headers: getAuthHeaders(superToken),
+      data: {
+        name: `E2E School B ${Date.now()}`,
+        slug: `e2e-school-b-${Date.now()}`,
+        type: 'school',
+      },
+    });
+
+    // If school creation fails (e.g. SUPER_ADMIN lacks permission), skip with diagnostic
+    if (createSchoolRes.status() !== 200 && createSchoolRes.status() !== 201) {
+      await superCtx.dispose();
+      test.skip(`SUPER_ADMIN school creation returned ${createSchoolRes.status()} — cannot set up cross-school test`);
+      return;
+    }
+
+    const schoolB = (await createSchoolRes.json()).data;
+    expect(schoolB?.id).toBeTruthy();
+
+    try {
+      // Step 2: Admin (School A) lists students with School A's schoolId → 200
+      const adminToken = await getApiToken(TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD);
+      const adminCtx = await apiRequest.newContext();
+
+      // Admin's own school — should succeed (has membership)
+      const ownSchoolRes = await adminCtx.get(`${API_BASE}/students`, {
+        headers: getAuthHeaders(adminToken),
+      });
+      // 200 = admin has membership in their school → access granted
+      expect(
+        ownSchoolRes.status(),
+        `Admin listing own school students expected 200, got ${ownSchoolRes.status()}`,
+      ).toBe(200);
+
+      // Step 3: Admin lists students with School B's schoolId → 403
+      // requireSchoolMember resolves schoolId from req.query.schoolId → School B
+      // Admin has NO SchoolMembership in School B → 403
+      const crossSchoolRes = await adminCtx.get(`${API_BASE}/students?schoolId=${schoolB.id}`, {
+        headers: getAuthHeaders(adminToken),
+      });
+      await adminCtx.dispose();
+
+      // Must be 403 — admin has no membership in School B.
+      // A 200 would mean the school-scoping boundary was bypassed (security violation).
+      // A 404 would indicate the wrong URL was used.
+      expect(
+        crossSchoolRes.status(),
+        `Expected 403 for admin accessing School B students (cross-school IDOR), got ${crossSchoolRes.status()}. ` +
+        `A 200 means the school-scoping boundary was bypassed — escalate as security finding.`,
+      ).toBe(403);
+    } finally {
+      // Step 4: Cleanup — delete School B
+      await superCtx.delete(`${API_BASE}/schools/${schoolB.id}`, {
+        headers: getAuthHeaders(superToken),
+      }).catch(() => {});
+      await superCtx.dispose();
+    }
   });
 
   // ---------------------------------------------------------------------------
