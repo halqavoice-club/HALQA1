@@ -114,8 +114,9 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy': [
     "default-src 'self'",
     // 'unsafe-inline' required (Next.js hydration + service-worker inline script);
-    // 'unsafe-eval' removed — Next.js production builds do not need eval
-    "script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client",
+    // 'unsafe-eval' required in development (React dev mode uses eval() for
+    // stack trace reconstruction and hot reload). Removed in production.
+    `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV !== 'production' ? " 'unsafe-eval'" : ''} https://accounts.google.com/gsi/client`,
     "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
     // img-src: broad https: retained — Next.js Image serves from arbitrary HTTPS CDNs
     "img-src 'self' data: blob: https:",
