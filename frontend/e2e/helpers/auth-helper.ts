@@ -38,6 +38,17 @@ export const TEST_USER_3_EMAIL =
 export const TEST_USER_3_PASSWORD =
   process.env.E2E_TEST_PASSWORD_3 || 'Student@2024';
 
+// Task 2b — Education test users (seeded in seed.js)
+export const TEST_ADMIN_EMAIL =
+  process.env.E2E_TEST_ADMIN_EMAIL || 'admin@halqa-academy.com';
+export const TEST_ADMIN_PASSWORD =
+  process.env.E2E_TEST_ADMIN_PASSWORD || 'Admin@2024';
+
+export const TEST_SUPER_ADMIN_EMAIL =
+  process.env.E2E_TEST_SUPER_ADMIN_EMAIL || 'superadmin@halqa.com';
+export const TEST_SUPER_ADMIN_PASSWORD =
+  process.env.E2E_TEST_SUPER_ADMIN_PASSWORD || 'Admin@2024';
+
 // ─── Core helpers ─────────────────────────────────────────────────────────────
 
 /**
