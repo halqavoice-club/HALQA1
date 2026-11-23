@@ -196,6 +196,7 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   'src/tests/integration/liveclass-microphone-default.integration.test.js',
   'src/tests/integration/liveclass-microphone-triggers.integration.test.js',
   'src/tests/integration/school-membership.integration.test.js',
+  'src/tests/integration/student-list.integration.test.js',
   'src/tests/integration/voice.integration.test.js',
   'src/tests/integration/wallet.integration.test.js',
   'src/tests/voice-mute-integration.test.js',

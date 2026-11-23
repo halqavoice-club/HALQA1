@@ -75,8 +75,8 @@ describe('approved unit-mode PrismaClient construction guard', () => {
 
     expect(() => auditClassification(discovered)).not.toThrow();
     expect(SAFE_UNIT_TESTS).toHaveLength(177); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003)
-    expect(DESTRUCTIVE_TESTS).toHaveLength(19); // +1: liveclass-microphone-default (Issue 4)
-    expect(discovered).toHaveLength(196); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003)
+    expect(DESTRUCTIVE_TESTS).toHaveLength(20); // +1: liveclass-microphone-default (Issue 4), +1: student-list.integration.test.js (RB-012)
+    expect(discovered).toHaveLength(197); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003), +1: student-list.integration.test.js (RB-012)
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

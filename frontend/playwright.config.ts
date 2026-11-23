@@ -1,6 +1,21 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
+ * CI TEST GROUP ROUTING
+ * =====================
+ * ci.yml e2e job: runs all Playwright tests EXCEPT those tagged "Voice Club"
+ *   Command: npm run test:e2e -- --grep-invert "Voice Club"
+ *   Safe for ci.yml because it does not require LiveKit credentials.
+ *   Includes: auth.spec.ts, feed.spec.ts, group-chat.spec.ts, dm.spec.ts,
+ *             education.spec.ts, security.spec.ts, and Voice Club CI-safe tests.
+ *
+ * e2e-consent.yml: runs voice.spec.ts only (npx playwright test e2e/voice.spec.ts)
+ *   Requires GitHub Actions env vars for LiveKit URL, API key, API signing credential and E2E user creds.
+ *   See e2e-consent.yml for the full list of required environment variable names.
+ *   Contains: Voice Club realtime tests that need a live LiveKit server.
+ */
+
+/**
  * HALQA E2E Test Configuration
  * Requirements: 20.6
  *
