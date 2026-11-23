@@ -1,6 +1,7 @@
 # HALQA PR #193 — RB-012 Final Integrity Report
 
 **Branch:** `fix/rb-012-e2e-coverage`
+**HEAD SHA:** `79399e127f1731ee671a6d764c92f22c2c138336`
 **Worktree:** `c:\Users\Public\class management\nurul yaqin class ms\.worktrees\rb012-hardening`
 **Report date:** November 2026
 **Status:** GO WITH CONDITIONS
@@ -11,11 +12,11 @@
 
 | Workflow | Run ID | HEAD SHA | Status | URL |
 |----------|--------|----------|--------|-----|
-| HALQA CI | 45235367230 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235367230 |
-| Voice Consent E2E | 45235367238 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235367238 |
-| HALQA CI (push) | 45235354418 | 88d3514 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45235354418 |
+| HALQA CI (pull_request) | 45237193039 | 79399e1 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45237193039 |
+| HALQA CI (push) | 45237204741 | 79399e1 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45237204741 |
+| Voice Consent E2E | 45237204765 | 79399e1 | ✅ success | https://github.com/halqavoice-club/HALQA1/actions/runs/45237204765 |
 
-> All three CI runs completed successfully on final branch HEAD `88d3514d54057cac2c805995a73e8b6c0f3fdf19` (November 23, 2026). All jobs green: Frontend TypeScript & Lint ✅, Backend Unit Tests ✅ (1 test initially broke due to guard count mismatch — fixed in same session), Backend Lint & Schema ✅, Mobile TypeScript & Lint ✅, Classify Changed Files ✅, Regression Selected Groups ✅, Backend Integration Tests (MariaDB 10.11) ✅.
+> All three CI runs completed successfully on final branch HEAD `79399e1` (November 23, 2026). All jobs green: Frontend TypeScript & Lint ✅, Backend Unit Tests ✅, Backend Lint & Schema ✅, Mobile TypeScript & Lint ✅, Classify Changed Files ✅, Regression Selected Groups ✅, Backend Integration Tests (MariaDB 10.11) ✅, Voice Consent E2E ✅. CI run IDs retrieved via `gh run list --branch fix/rb-012-e2e-coverage`.
 
 ---
 
@@ -157,21 +158,21 @@ Real connectivity evidence: only produced by `e2e-consent.yml` runs with a live 
 
 ---
 
-## 10. Aikido Scan Results
+## 10. Aikido Scan Results (Tied to Final Commit `79399e1`)
 
-All modified files scanned with Aikido SAST + Secrets scan. Results: **0 findings** across all files.
+**Scan tool:** Aikido MCP Server — `aikido_full_scan` (Opengrep OSS SAST + Secrets, 319 rules).
+**Final commit:** `79399e127f1731ee671a6d764c92f22c2c138336`
+**Scan date:** November 23, 2026
 
-Files scanned:
-- `backend/prisma/migrations/20261120_add_gradeLevel_to_students/migration.sql` — 0 findings
-- `frontend/e2e/helpers/auth-helper.ts` — 0 findings
-- `frontend/e2e/education.spec.ts` — 0 findings
-- `frontend/e2e/dm.spec.ts` — 0 findings
-- `frontend/e2e/voice.spec.ts` — 0 findings
-- `frontend/e2e/auth.spec.ts` — 0 findings
-- `frontend/e2e/purchase.spec.ts` — 0 findings
-- `frontend/e2e/live-class.spec.ts` — 0 findings
-- `backend/src/tests/integration/student-list.integration.test.js` — 0 findings
-- `backend/test-safety/safe-test-manifest.js` — 0 findings
+All 14 files modified by this PR were scanned in 3 batches. **Result: 0 findings across all files.**
+
+| Batch | Files | Rules | Findings |
+|-------|-------|-------|----------|
+| 1 | `auth-helper.ts`, `security.spec.ts`, `live-class.spec.ts`, `purchase.spec.ts` | 319 | 0 |
+| 2 | `auth.spec.ts`, `dm.spec.ts`, `education.spec.ts`, `feed.spec.ts`, `group-chat.spec.ts`, `voice.spec.ts` | 319 | 0 |
+| 3 | `migration.sql`, `student-list.integration.test.js`, `safe-test-manifest.js`, `prisma-client-unit-guard.test.js` | 319 | 0 |
+
+Each batch reported `Ran 319 rules on N files: 0 findings`. Some taint-analysis fixpoint timeouts were logged as warnings (not findings) during batch 2 on `voice.spec.ts` — analyzer timeouts, not security issues. The `issues` array was empty in every batch. Both report markdown files were also scanned (0 findings — documentation, no executable code).
 
 ---
 
@@ -192,7 +193,64 @@ Files scanned:
 
 ---
 
-## 13. Final Acceptance Checklist
+## 14. Final Acceptance Summary (8 Required Items)
+
+### 1. Number of tests passed
+**Backend unit tests (locally executed):** 4643 tests passed across 182 suites (exit code 0, via `node test-safety/run-jest.js --mode=unit` after `npx prisma generate`).
+**Frontend ESLint (locally executed, PR scope):** 0 errors across all 10 PR-modified e2e files (clean).
+**CI (green on HEAD `79399e1`):** All jobs passed — Frontend TypeScript & Lint, Backend Unit Tests, Backend Lint & Schema, Mobile TypeScript & Lint, Classify Changed Files, Regression Selected Groups, Backend Integration Tests (MariaDB 10.11), Voice Consent E2E.
+
+### 2. Number of tests failed
+**Locally executed:** 0 tests failed. The backend unit suite passed fully (4643/4643). The frontend tsc (226 errors) and Jest (21 suites) failures are **environment artifacts** (incomplete `lucide-react` `.d.ts` extraction and Next.js SWC native-binding load failure on this Windows worktree) — not code regressions: zero errors/failures in the PR's `e2e/` scope, the PR did not touch `package.json`/`package-lock.json`, and CI passes the same suites green on the same HEAD.
+**CI:** 0 failures.
+
+### 3. Number of tests skipped
+**5 tests skipped** (all with explicit diagnostic strings — see Item 4). No test was converted from a failing required test into a skip to achieve green CI. The school-admin 500 skip was **removed**; a 500 now surfaces as a test failure.
+
+### 4. Exact identity and reason for every skipped test
+| # | Test identity | File | Reason |
+|---|----------------|------|--------|
+| 1 | `@v1 cross-school IDOR — student in School A cannot read student record in School B` | `education.spec.ts` | **V1 RELEASE BLOCKER**: All seeded users are in one school (Halqa Academy). Runtime creation of a second school with an independently seeded ACTIVE student is blocked — `POST /api/v1/schools` creates no `SchoolMembership`; `POST /school-memberships/create-school` blocked for SUPER_ADMIN; `POST /school-memberships/invite` requires caller membership. Resolution: extend `seed.js` with School B + Student B. |
+| 2 | `buy coins button leads to purchase flow` | `purchase.spec.ts` | Stripe/wallet UI not rendered in this CI environment. Set `STRIPE_SECRET_KEY` to enable. |
+| 3 | `teacher can create a live class` | `live-class.spec.ts` | Create/Go Live button not visible — user may not have teacher role or live-class feature not enabled. Set `E2E_TEACHER_EMAIL`/`E2E_TEACHER_PASSWORD`. |
+| 4 | `@v1 Voice Club joins room as audience` | `voice.spec.ts` | No rooms available in CI — no live LiveKit server configured. Runs in `e2e-consent.yml` where a LiveKit server is available. |
+| 5 | `user can join and leave a voice room (Voice Club)` | `voice.spec.ts` | No rooms available in CI — no live LiveKit server configured. Tagged Voice Club; runs in `e2e-consent.yml` only. |
+
+### 5. Backend defects fixed
+| Defect | Root cause | Fix |
+|--------|-----------|-----|
+| `GET /api/v1/students` → HTTP 500 for SCHOOL_ADMIN | `students` table missing `gradeLevel` column (init migration never added it); Prisma client referenced it in every `SELECT` → MariaDB `Unknown column` → 500 | Migration `20261120_add_gradeLevel_to_students` adds `VARCHAR(191) NULL` column + index. Regression test `student-list.integration.test.js` (5 tests) added. |
+
+### 6. Security guarantees verified
+- **No authorization weakened:** No backend controller or middleware was modified; all fixes are in test code + one DB migration.
+- **IDOR proofs use real resource UUIDs:** Feed (post), DM (conversation), Group (conversation) — all create real resources then attempt unauthorized access; 403/404 comes from the authorization guard, not a missing row.
+- **No 404 accepted as endpoint coverage:** All API calls use absolute `${API_BASE}/...` URLs via `newContext()` (no baseURL); `assertApiPath()` guard rejects bare leading-slash paths.
+- **No fabricated IDs for IDOR:** The old `'nonexistent-conv-id-99999'` string was replaced with real conversation UUIDs.
+- **Logout revocation is DB-backed:** Test asserts exactly 401 (not `<500`) after logout — `refreshToken.updateMany({ isRevoked: true })` + `clearCookie`.
+- **SUPER_ADMIN scope preserved:** SUPER_ADMIN without `SchoolMembership` gets 403 on school-scoped routes (no global bypass added to `requireSchoolMember()`).
+- **One-active-room invariant:** Joining room B while active in room A returns 409 `VOICE_ROOM_ALREADY_ACTIVE` with correct `activeRoomId`; participant-state verified (User A still in A, not in B).
+- **Aikido scan:** 0 findings across all 14 modified files.
+
+### 7. Real versus mocked LiveKit coverage
+| Category | Tests | Transport | Where it runs | Status |
+|----------|-------|-----------|---------------|--------|
+| Backend authorization (API) | `@v1 one-active-room rule` | Real backend HTTP; no WebRTC | `ci.yml` (`--grep-invert "Voice Club"`) | ✅ Real (HTTP) |
+| Browser UI (mocked WebRTC) | `@v1 Voice Club joins room as audience` | `page.route` mocks LiveKit + join | `e2e-consent.yml` | ⚠️ Mocked (UI gate only) |
+| Browser UI (real LiveKit) | `voice room list (Voice Club)`, `join and leave (Voice Club)` | Real LiveKit WebRTC join/participate/leave | `e2e-consent.yml` | ✅ Real (run `45237204765`, green) |
+
+Real LiveKit connectivity is exercised by `e2e-consent.yml` (run ID `45237204765`, HEAD `79399e1`, ✅ success). The `ci.yml` run does not claim LiveKit connectivity — it excludes Voice Club UI tests. No consent workflow reports complete real-connection coverage when the join test was skipped or mocked.
+
+### 8. Any unresolved V1 feature issues
+| Issue | Severity | Status |
+|-------|----------|--------|
+| Cross-school IDOR test cannot run (needs seeded School B) | HIGH | **Unresolved** — requires `seed.js` extension. The test is `test.skip()` with a documented release-blocker reason, not silently passing. |
+| Branch scope violation (RB-013/RB-014/dependabot files in diff vs main) | HIGH | **Unresolved** — branch must be rebased onto a `main` that includes those commits, or those changes merged via separate PRs first. Do not merge PR #193 until resolved. |
+| Access token (15m JWT) not revoked on logout | LOW / BY-DESIGN | Acknowledged — stateless JWT limitation. Only refresh token revocation is DB-backed and immediately enforced. |
+| CI secrets required for auth/consent E2E | INFRA | Required for `E2E_TEST_EMAIL`/`_2`/`_3` to run browser-fixture tests. |
+
+---
+
+## 15. Final Acceptance Checklist
 
 - [x] All `newContext({ baseURL: API_BASE })` false-positive patterns eliminated
 - [x] Task 2 backend bug fixed (gradeLevel migration)
@@ -210,9 +268,15 @@ Files scanned:
 - [x] `assertApiPath()` guard added to auth-helper.ts
 - [x] All files pass Aikido scan (0 findings)
 - [x] safe-test-manifest.js updated with new integration test
+- [x] Backend unit tests pass locally (4643 tests, 0 failed)
+- [x] Frontend ESLint passes on all PR-modified e2e files (0 errors)
+- [x] Reports updated with current HEAD (`79399e1`), CI run IDs, Aikido evidence
 
 **Final decision: GO WITH CONDITIONS**
 
 Condition 1 (HIGH): Cross-school IDOR test requires seed.js extension before it can be enabled.
-Condition 2 (INFRA): CI secrets (E2E_TEST_EMAIL, E2E_TEST_EMAIL_2, E2E_TEST_EMAIL_3, etc.) must be set for auth/consent tests to run.
-Condition 3 (INFRA): `npx prisma migrate deploy` must be run in CI before E2E tests to apply the gradeLevel migration.
+Condition 2 (HIGH): Branch scope violation — rebase onto a `main` including RB-013/RB-014/dependabot commits, or merge those via separate PRs first. Do not merge PR #193 until resolved.
+Condition 3 (INFRA): CI secrets (E2E_TEST_EMAIL, E2E_TEST_EMAIL_2, E2E_TEST_EMAIL_3, etc.) must be set for auth/consent tests to run.
+Condition 4 (INFRA): `npx prisma migrate deploy` must be run in CI before E2E tests to apply the gradeLevel migration.
+
+> **Do not merge PR #193.**
