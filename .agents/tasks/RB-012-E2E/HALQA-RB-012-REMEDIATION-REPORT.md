@@ -1,7 +1,7 @@
 # HALQA PR #193 — RB-012 E2E Remediation Final Report
 
 **Branch:** `fix/rb-012-e2e-coverage`
-**Final HEAD:** `3ba3974399bd0c4488c987f74817e555d3e46a36`
+**Final HEAD:** `153a42f99f93e202ca9ac8a0c1cdb0c9b0e60e0e`
 **Report date:** November 23, 2026
 **Status:** GO
 
@@ -11,11 +11,11 @@
 
 | Workflow | Run ID | HEAD SHA | Status |
 |----------|--------|----------|--------|
-| HALQA CI | 45251850041 | 3ba3974 | ✅ success — all 9 jobs green |
-| Voice Consent E2E | 45251850137 | 3ba3974 | ✅ success |
+| HALQA CI | 45254026763 | 153a42f | ✅ success — all 9 jobs green |
+| Voice Consent E2E | 45254026753 | 153a42f | ✅ success |
 
-**Standard Playwright:** 34 passed, 0 failed, 0 skipped (42.6s)
-**Voice Consent E2E:** 3 passed, 0 failed, 0 skipped (1.6m)
+**Standard Playwright:** 34 passed, 0 failed, 0 skipped (37.2s)
+**Voice Consent E2E:** 3 passed, 0 failed, 0 skipped
 
 ---
 
