@@ -13,6 +13,11 @@ import {
  *
  * Covers: unauthenticated redirects, missing-token rejection,
  *         unauthenticated logout attempt.
+ *
+ * URL NOTE: All APIRequestContext calls use newContext() WITHOUT baseURL,
+ * then pass absolute URLs like `${API_BASE}/auth/logout`. This avoids the
+ * URL-resolution bug where leading-slash paths drop the /api/v1 segment
+ * from a baseURL that contains a path component.
  */
 
 test.describe('Security', () => {
@@ -21,12 +26,8 @@ test.describe('Security', () => {
     // Middleware chain: csrfProtect → authenticate → logout handler.
     // - csrfProtect: passes (no Origin header on a raw API call → allowed)
     // - authenticate: no Bearer token → 401
-    // A fresh APIRequestContext has no cookies and sends no Origin, so the
-    // request reaches `authenticate` which rejects it with 401.
-    const ctx = await apiRequest.newContext({ baseURL: API_BASE });
-    const res = await ctx.post('/auth/logout', {
-      // Explicitly omit Authorization; fresh context has no stored cookies
-    });
+    const ctx = await apiRequest.newContext();
+    const res = await ctx.post(`${API_BASE}/auth/logout`);
     await ctx.dispose();
 
     expect(
@@ -38,8 +39,8 @@ test.describe('Security', () => {
   test('@v1 protected route requires auth', async () => {
     // GET /api/v1/posts/feed with no Authorization header must return 401.
     // The authenticate middleware rejects any request missing a valid Bearer token.
-    const ctx = await apiRequest.newContext({ baseURL: API_BASE });
-    const res = await ctx.get('/posts/feed');
+    const ctx = await apiRequest.newContext();
+    const res = await ctx.get(`${API_BASE}/posts/feed`);
     await ctx.dispose();
 
     expect(
