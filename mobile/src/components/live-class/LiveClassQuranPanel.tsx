@@ -93,7 +93,7 @@ function useEnglishAyahs(surahNumber: number | null) {
 }
 
 function cleanTranslation(text: string) {
-  return text.replace(/\s*[\(\[]\d+[\)\]]/g, '').trim();
+  return text.replace(/\s*[([]\d+[)\]]/g, '').trim();
 }
 
 // ─── Surah Picker Modal ───────────────────────────────────────────────────────
