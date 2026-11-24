@@ -329,6 +329,7 @@ async function saveFile(buffer, filename, mimeType, folder = 'uploads') {
       .replace('image/jpg', 'image/jpeg')
       .replace('audio/mp3', 'audio/mpeg')
       .replace('audio/x-wav', 'audio/wav')
+      .replace('audio/wave', 'audio/wav')
       .replace('audio/x-m4a', 'audio/mp4')
   }
   if (!safeMime && filename) {
