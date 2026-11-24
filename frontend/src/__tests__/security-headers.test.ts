@@ -164,6 +164,14 @@ describe('AUDIT-043-SEC: Frontend security header configuration', () => {
     expect(proxySrc).toContain('https://api.aladhan.com')
   })
 
+  test('4e2. CSP connect-src includes api.alquran.cloud (Quran panel)', () => {
+    // LiveClassQuranPanel calls https://api.alquran.cloud/v1 directly from the browser
+    // to fetch surah list, Arabic text, and English translations.
+    // Without this, the CSP blocks all Quran API calls in production (browser silently drops them).
+    // Verified in frontend/src/components/live-class/LiveClassQuranPanel.tsx.
+    expect(proxySrc).toContain('https://api.alquran.cloud')
+  })
+
   test('4f. CSP connect-src includes LiveKit cloud hostname (signaling)', () => {
     expect(proxySrc).toContain('livekit.cloud')
   })

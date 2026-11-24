@@ -123,7 +123,7 @@ const SECURITY_HEADERS: Record<string, string> = {
     // font-src: next/font/google self-hosts at build time; no runtime google font requests
     "font-src 'self' data:",
     // connect-src: removed bare https: wildcard; explicit domains only
-    "connect-src 'self' wss: ws: https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com",
+    "connect-src 'self' wss: ws: https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com https://api.alquran.cloud",
     "media-src 'self' blob: https:",
     "frame-src 'none' https://accounts.google.com/gsi/",
     // frame-ancestors: ADDED — missing from Report-Only policy
