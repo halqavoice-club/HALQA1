@@ -310,8 +310,7 @@ async function uploadLesson(req, res, next) {
     // Verify course belongs to this teacher (or admin)
     const course = await prisma.audioCourse.findUnique({ where: { id: courseId } });
     if (!course) return errorResponse(res, 'Course not found', 404);
-    // F-6 FIX: Use effectiveRole for upload lesson auth.
-    const effectiveRoleUpload = req.schoolMembership?.role || req.user.role;
+    // Admin can upload to any course; teacher can only upload to their own
     if (effectiveRoleUpload === 'TEACHER' && course.teacherId !== teacherId) {
       return errorResponse(res, 'Not authorized to add lessons to this course', 403);
     }
