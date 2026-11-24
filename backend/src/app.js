@@ -134,6 +134,14 @@ const app = express();
 // See: https://expressjs.com/en/guide/behind-proxies.html
 app.set('trust proxy', 1);
 
+// ─── Global BigInt serialization fix ─────────────────────────────────────────
+// MariaDB raw SQL queries (prisma.$queryRawUnsafe) return integer columns as
+// BigInt in Node.js. Express's res.json() uses JSON.stringify which cannot
+// serialize BigInt natively and throws "Do not know how to serialize a BigInt".
+// This global replacer converts all BigInt values to Number before serialization.
+// See: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/BigInt#use_within_json
+app.set('json replacer', (key, value) => typeof value === 'bigint' ? Number(value) : value);
+
 const httpServer = createServer(app);
 
 // ─── Socket.IO setup ──────────────────────────────────────────────────────────

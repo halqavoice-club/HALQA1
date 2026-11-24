@@ -21,7 +21,11 @@ const logger = require('../utils/logger');
  */
 function generateETag(body) {
   if (!body) return null;
-  const hash = crypto.createHash('md5').update(JSON.stringify(body)).digest('hex');
+  // Use a replacer to handle BigInt values — MariaDB raw SQL queries return
+  // BigInt for integer columns; this prevents JSON.stringify from throwing.
+  const hash = crypto.createHash('md5').update(
+    JSON.stringify(body, (_, v) => typeof v === 'bigint' ? Number(v) : v)
+  ).digest('hex');
   return `"${hash}"`;
 }
 
