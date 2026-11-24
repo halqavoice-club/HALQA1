@@ -1172,8 +1172,11 @@ app.use(cors({
 // Use Brotli compression (falls back to gzip)
 app.use(compressionMiddleware.middleware());
 app.use(cookieParser());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// Body parser limits raised to 50mb to match multer's audio upload limit (50mb).
+// JSON/urlencoded don't parse multipart/form-data, but aligning limits avoids
+// any size mismatch across the upload pipeline.
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // ─── Input sanitization (strip HTML from all string inputs) ───────────────────
 app.use(sanitize);
