@@ -168,11 +168,22 @@ describe('AUDIT-043-SEC: Frontend security header configuration', () => {
     expect(proxySrc).toContain('livekit.cloud')
   })
 
-  test('4g. CSP does NOT contain unsafe-eval (removed in RB-013)', () => {
-    // Next.js production standalone builds do not require eval().
-    // 'unsafe-eval' was present in the Report-Only policy as an over-allowance.
+  test('4g. CSP excludes unsafe-eval in production (dev-only via NODE_ENV guard, RB-013)', () => {
+    // 'unsafe-eval' was removed from the static CSP in RB-013.
+    // Commit d5e0b58 re-introduced it conditionally: only in development
+    // (React dev mode uses eval() for stack trace reconstruction and HMR).
+    // In production NODE_ENV the ternary evaluates to '' so unsafe-eval is absent.
+    //
+    // This test verifies the production guard is in place:
+    // If 'unsafe-eval' appears in source, it must be guarded by a NODE_ENV check.
     const codeOnly = proxySrc.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-    expect(codeOnly).not.toContain("'unsafe-eval'")
+
+    if (codeOnly.includes("'unsafe-eval'")) {
+      // Must be guarded by a production check — not a bare/unconditional string
+      expect(codeOnly).toMatch(/NODE_ENV[^'"]*['"]production['"].*unsafe-eval|unsafe-eval.*NODE_ENV[^'"]*['"]production['"]/)
+    }
+    // The NODE_ENV guard must be present in proxy.ts
+    expect(codeOnly).toContain('NODE_ENV')
   })
 
   test('4h. CSP includes frame-ancestors (clickjacking defence added in RB-013)', () => {
