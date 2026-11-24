@@ -1153,8 +1153,8 @@ model AudioCourse {
   schoolId    String?
   categoryId  String
   category    AudioCategory @relation(fields: [categoryId], references: [id])
-  teacherId   String
-  teacher     Teacher  @relation(fields: [teacherId], references: [id])
+  teacherId   String?
+  teacher     Teacher?  @relation(fields: [teacherId], references: [id])
   title       String
   description String?  @db.Text
   coverUrl    String?
@@ -1178,8 +1178,8 @@ model AudioLesson {
   course      AudioCourse @relation(fields: [courseId], references: [id], onDelete: Cascade)
   categoryId  String
   category    AudioCategory @relation(fields: [categoryId], references: [id])
-  teacherId   String
-  teacher     Teacher  @relation(fields: [teacherId], references: [id])
+  teacherId   String?
+  teacher     Teacher?  @relation(fields: [teacherId], references: [id])
   title       String
   description String?  @db.Text
   audioUrl    String   // /uploads/audio/<filename>

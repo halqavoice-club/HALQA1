@@ -452,8 +452,11 @@ export default function AudioScreen() {
   const queryClient = useQueryClient();
   // SA-EDU-04: SUPER_ADMIN is a platform role — not a school-scoped teacher/admin.
   // Audio upload belongs to SCHOOL_ADMIN and TEACHER (school membership roles).
+  // Check both user.role (legacy direct role) and schoolMemberships (new MEMBER+membership pattern).
   // Edit/delete of a lesson is only allowed for the teacher who created it.
-  const canUpload = ['SCHOOL_ADMIN', 'TEACHER'].includes(user?.role ?? '');
+  const uploadRoles = ['SCHOOL_ADMIN', 'TEACHER'];
+  const canUpload = uploadRoles.includes(user?.role ?? '') ||
+    (user?.schoolMemberships?.some(m => uploadRoles.includes(m.role) && m.status === 'ACTIVE') ?? false);
 
   const [activeTab, setActiveTab] = useState<'browse' | 'upload'>('browse');
   const [search, setSearch]         = useState('');

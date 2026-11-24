@@ -167,9 +167,11 @@ async function createCourse(req, res, next) {
       return errorResponse(res, 'Teacher profile not found', 404);
     }
 
-    // Admins can specify teacherId; teachers use their own
-    const teacherId = teacher?.id || req.body.teacherId;
-    if (!teacherId) return errorResponse(res, 'Teacher ID required', 400);
+    // Teachers use their own profile; admins can pass teacherId or leave null
+    const teacherId = teacher?.id || req.body.teacherId || null;
+    if (effectiveRole === 'TEACHER' && !teacherId) {
+      return errorResponse(res, 'Teacher ID required', 400);
+    }
 
     const course = await prisma.audioCourse.create({
       data: {
@@ -294,8 +296,16 @@ async function uploadLesson(req, res, next) {
     const schoolId = (req.schoolId || req.user.schoolId);
 
     const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id } });
-    const teacherId = teacher?.id || req.body.teacherId;
-    if (!teacherId) return errorResponse(res, 'Teacher profile not found', 404);
+    // F-6 FIX: Use effectiveRole for upload lesson auth.
+    const effectiveRoleUpload = req.schoolMembership?.role || req.user.role;
+    if (!teacher && effectiveRoleUpload === 'TEACHER') {
+      return errorResponse(res, 'Teacher profile not found', 404);
+    }
+    // Teachers use their own profile; admins can pass teacherId or leave null
+    const teacherId = teacher?.id || req.body.teacherId || null;
+    if (effectiveRoleUpload === 'TEACHER' && !teacherId) {
+      return errorResponse(res, 'Teacher profile not found', 404);
+    }
 
     // Verify course belongs to this teacher (or admin)
     const course = await prisma.audioCourse.findUnique({ where: { id: courseId } });
