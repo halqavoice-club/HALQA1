@@ -545,6 +545,10 @@ async function upsertProgress(req, res, next) {
     });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
     if (isLimitedRole && !lesson.isPublished) return errorResponse(res, 'Lesson not found', 404);
+    // Cross-school write guard: lesson must belong to the requester's school
+    if (schoolId && lesson.schoolId && lesson.schoolId !== schoolId) {
+      return errorResponse(res, 'Lesson not found', 404);
+    }
 
     const progress = await prisma.audioLessonProgress.upsert({
       where: { userId_lessonId: { userId, lessonId } },
@@ -598,6 +602,10 @@ async function toggleBookmark(req, res, next) {
     });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
     if (isLimitedRole && !lesson.isPublished) return errorResponse(res, 'Lesson not found', 404);
+    // Cross-school write guard: lesson must belong to the requester's school
+    if (schoolId && lesson.schoolId && lesson.schoolId !== schoolId) {
+      return errorResponse(res, 'Lesson not found', 404);
+    }
 
     const existing = await prisma.audioBookmark.findUnique({
       where: { userId_lessonId: { userId, lessonId } },
@@ -647,6 +655,7 @@ async function listBookmarks(req, res, next) {
 async function downloadLesson(req, res, next) {
   try {
     const { id: lessonId } = req.params;
+    const schoolId = (req.schoolId || req.user.schoolId) || '';
 
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
@@ -656,6 +665,10 @@ async function downloadLesson(req, res, next) {
     });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
     if (isLimitedRole && !lesson.isPublished) return errorResponse(res, 'Lesson not found', 404);
+    // Cross-school write guard
+    if (schoolId && lesson.schoolId && lesson.schoolId !== schoolId) {
+      return errorResponse(res, 'Lesson not found', 404);
+    }
 
     // Increment download count (fire-and-forget — don't block the download)
     prisma.audioLesson.update({
@@ -664,11 +677,37 @@ async function downloadLesson(req, res, next) {
     }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
 
     const audioUrl = lesson.audioUrl;
+    const safeFilename = encodeURIComponent(lesson.originalName || lesson.filename || 'audio.mp3');
+    const contentType = lesson.mimeType || 'audio/mpeg';
 
-    // R2 or any external URL — redirect
+    // R2 or external URL — stream through backend to avoid XHR CORS issues.
+    // The browser downloads via an authenticated API request so the Authorization
+    // header is never sent cross-origin and no bucket CORS config is needed.
     if (audioUrl && audioUrl.startsWith('http')) {
-      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(lesson.originalName || lesson.filename)}"`);
-      return res.redirect(302, audioUrl);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      res.setHeader('Content-Type', contentType);
+
+      // Node 18+ has globalThis.fetch; use native https as fallback for older runtimes
+      if (typeof globalThis.fetch === 'function') {
+        const upstream = await globalThis.fetch(audioUrl);
+        if (!upstream.ok) return errorResponse(res, 'Could not fetch audio file', 502);
+        const cl = upstream.headers.get('content-length');
+        if (cl) res.setHeader('Content-Length', cl);
+        const { Readable } = require('stream');
+        Readable.fromWeb(upstream.body).pipe(res);
+      } else {
+        const { get: httpGet } = audioUrl.startsWith('https') ? require('https') : require('http');
+        httpGet(audioUrl, (upstream) => {
+          if (upstream.statusCode && upstream.statusCode >= 400) {
+            return errorResponse(res, 'Could not fetch audio file', 502);
+          }
+          if (upstream.headers['content-length']) {
+            res.setHeader('Content-Length', upstream.headers['content-length']);
+          }
+          upstream.pipe(res);
+        }).on('error', () => errorResponse(res, 'Error streaming audio file', 502));
+      }
+      return;
     }
 
     // Local file — resolve path and stream
@@ -683,8 +722,8 @@ async function downloadLesson(req, res, next) {
       return errorResponse(res, 'Audio file not found on server', 404);
     }
 
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(lesson.originalName || lesson.filename)}"`);
-    res.setHeader('Content-Type', lesson.mimeType || 'audio/mpeg');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('Content-Type', contentType);
     const stream = fs.createReadStream(fullPath);
     stream.on('error', () => errorResponse(res, 'Error reading audio file', 500));
     stream.pipe(res);

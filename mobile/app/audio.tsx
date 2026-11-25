@@ -714,12 +714,13 @@ export default function AudioScreen() {
       clearInterval(progressIntervalRef.current);
       progressIntervalRef.current = null;
     }
+    // Stop first so getStatusAsync in saveProgressMobile still sees a loaded sound
+    if (soundRef.current) {
+      try { await soundRef.current.stopAsync(); } catch {}
+    }
     await saveProgressMobile();
     if (soundRef.current) {
-      try {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
-      } catch {}
+      try { await soundRef.current.unloadAsync(); } catch {}
       soundRef.current = null;
     }
     setNowPlaying(null);
@@ -741,8 +742,10 @@ export default function AudioScreen() {
   useEffect(() => {
     return () => {
       if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
-      saveProgressMobile();
-      soundRef.current?.unloadAsync();
+      // Await save before unload to avoid race where getStatusAsync sees isLoaded=false
+      saveProgressMobile().finally(() => {
+        soundRef.current?.unloadAsync().catch(() => {});
+      });
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

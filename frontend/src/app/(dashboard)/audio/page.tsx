@@ -189,6 +189,7 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
     setCurrentTime(t)
   }
 
+  const { toast } = useToast()
   const handleDownload = useCallback(async () => {
     try {
       const res = await api.get(`/audio/lessons/${lesson.id}/download`, { responseType: 'blob' })
@@ -200,8 +201,10 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
       a.click()
       document.body.removeChild(a)
       window.URL.revokeObjectURL(url)
-    } catch (_) {}
-  }, [lesson.id, lesson.title])
+    } catch (_) {
+      toast({ title: 'Download failed', variant: 'destructive' })
+    }
+  }, [lesson.id, lesson.title, toast])
 
   return (
     <div
@@ -448,6 +451,21 @@ export default function AudioPage() {
   const categories: Category[] = categoriesData || []
   const courses: Course[] = coursesData || []
   const lessons: Lesson[] = lessonsData || []
+
+  // Load progress for all visible courses when lessons load, so the
+  // "completed/total" badge shows for returning users before they play anything
+  useEffect(() => {
+    if (!lessons || lessons.length === 0) return
+    const courseIds = [...new Set(lessons.map((l: Lesson) => l.course?.id).filter(Boolean))]
+    courseIds.forEach(courseId => {
+      if (courseId && !courseProgressMap[courseId]) {
+        api.get(`/audio/progress?courseId=${courseId}`)
+          .then(r => setCourseProgressMap(prev => ({ ...prev, [courseId]: r.data?.data || [] })))
+          .catch(() => {})
+      }
+    })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lessons])
 
   // ─── Mutations ──────────────────────────────────────────────────────────────
   const createCourseMutation = useMutation({

@@ -59,7 +59,15 @@ router.put('/lessons/:id',    ...eduStaff, updateLesson);
 router.delete('/lessons/:id', ...eduStaff, deleteLesson);
 
 // ─── PROGRESS ────────────────────────────────────────────────────────────────
-router.post('/lessons/:id/progress', ...eduMember, upsertProgress);
+router.post('/lessons/:id/progress', ...eduMember,
+  [
+    body('positionSec').optional().isInt({ min: 0, max: 604800 }).withMessage('positionSec must be an integer 0–604800 (seconds)'),
+    body('totalListenSec').optional().isInt({ min: 0, max: 604800 }).withMessage('totalListenSec must be an integer 0–604800 (seconds)'),
+    body('completed').optional().isBoolean().withMessage('completed must be a boolean'),
+  ],
+  validate,
+  upsertProgress
+);
 router.get('/progress', ...eduMember, getCourseProgress);
 
 // ─── BOOKMARKS ───────────────────────────────────────────────────────────────
