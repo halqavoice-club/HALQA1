@@ -585,8 +585,16 @@ async function getCourseProgress(req, res, next) {
     const { courseId } = req.query;
     if (!courseId) return errorResponse(res, 'courseId query param required', 400);
 
+    // Finding 1: add schoolId filter to prevent cross-school progress leakage
+    // req.schoolId is set by requireSchoolMember before this controller runs
+    const schoolId = (req.schoolId || req.user.schoolId) || undefined;
+
     const records = await prisma.audioLessonProgress.findMany({
-      where: { userId: req.user.id, courseId },
+      where: {
+        userId: req.user.id,
+        courseId,
+        ...(schoolId ? { schoolId } : {}),
+      },
     });
 
     return successResponse(res, records, 'Progress fetched');
@@ -698,6 +706,10 @@ async function downloadLesson(req, res, next) {
     // The browser downloads via an authenticated API request so the Authorization
     // header is never sent cross-origin and no bucket CORS config is needed.
     if (audioUrl && audioUrl.startsWith('http')) {
+      // Finding 3: enforce a configurable max download size to prevent unbounded streams
+      // from saturating the Node process. Default to the upload limit (50 MB).
+      const MAX_DOWNLOAD_BYTES = parseInt(process.env.MAX_DOWNLOAD_SIZE || '', 10) || 52428800; // 50 MB
+
       res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.setHeader('Content-Type', contentType);
 
@@ -706,29 +718,63 @@ async function downloadLesson(req, res, next) {
         const upstream = await globalThis.fetch(audioUrl);
         // Finding 4: increment only after upstream confirms success
         if (!upstream.ok) return errorResponse(res, 'Could not fetch audio file', 502);
+        const cl = upstream.headers.get('content-length');
+        // Finding 3: reject early if Content-Length exceeds the cap
+        if (cl && parseInt(cl, 10) > MAX_DOWNLOAD_BYTES) {
+          return errorResponse(res, 'Audio file exceeds maximum download size', 413);
+        }
+        if (cl) res.setHeader('Content-Length', cl);
         prisma.audioLesson.update({
           where: { id: lessonId },
           data: { downloadCount: { increment: 1 } },
         }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
-        const cl = upstream.headers.get('content-length');
-        if (cl) res.setHeader('Content-Length', cl);
-        const { Readable } = require('stream');
-        Readable.fromWeb(upstream.body).pipe(res);
+        const { Readable, Transform } = require('stream');
+        // Finding 3: enforce byte cap during pipe via a Transform that aborts on overflow
+        let bytesReceived = 0;
+        const limiter = new Transform({
+          transform(chunk, _enc, callback) {
+            bytesReceived += chunk.length;
+            if (bytesReceived > MAX_DOWNLOAD_BYTES) {
+              res.destroy();
+              return callback(new Error('Download size limit exceeded'));
+            }
+            callback(null, chunk);
+          }
+        });
+        Readable.fromWeb(upstream.body).pipe(limiter).pipe(res);
       } else {
         const { get: httpGet } = audioUrl.startsWith('https') ? require('https') : require('http');
         httpGet(audioUrl, (upstream) => {
           if (upstream.statusCode && upstream.statusCode >= 400) {
             return errorResponse(res, 'Could not fetch audio file', 502);
           }
+          const upstreamCl = upstream.headers['content-length'];
+          // Finding 3: reject early if Content-Length exceeds the cap
+          if (upstreamCl && parseInt(upstreamCl, 10) > MAX_DOWNLOAD_BYTES) {
+            upstream.destroy();
+            return errorResponse(res, 'Audio file exceeds maximum download size', 413);
+          }
+          if (upstreamCl) res.setHeader('Content-Length', upstreamCl);
           // Finding 4: increment after upstream confirms 2xx
           prisma.audioLesson.update({
             where: { id: lessonId },
             data: { downloadCount: { increment: 1 } },
           }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
-          if (upstream.headers['content-length']) {
-            res.setHeader('Content-Length', upstream.headers['content-length']);
-          }
-          upstream.pipe(res);
+          // Finding 3: enforce byte cap during pipe
+          const { Transform } = require('stream');
+          let bytesReceived = 0;
+          const limiter = new Transform({
+            transform(chunk, _enc, callback) {
+              bytesReceived += chunk.length;
+              if (bytesReceived > MAX_DOWNLOAD_BYTES) {
+                upstream.destroy();
+                res.destroy();
+                return callback(new Error('Download size limit exceeded'));
+              }
+              callback(null, chunk);
+            }
+          });
+          upstream.pipe(limiter).pipe(res);
         }).on('error', () => errorResponse(res, 'Error streaming audio file', 502));
       }
       return;

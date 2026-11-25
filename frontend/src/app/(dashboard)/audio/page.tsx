@@ -187,8 +187,10 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev, courseProgress
     const audio = audioRef.current
     if (!audio) return
     if (playing) {
+      // Finding 2: do NOT call saveProgress here — audio.pause() fires onPause
+      // which calls saveProgress exclusively. Calling it here too sends a double
+      // POST on every manual pause tap.
       audio.pause()
-      saveProgress(audio, true)
       setPlaying(false)
     } else {
       listenStartRef.current = Date.now()
