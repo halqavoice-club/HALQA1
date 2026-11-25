@@ -59,9 +59,10 @@ const CATEGORY_COLORS: Record<string, string> = {
 function catColor(slug: string) { return CATEGORY_COLORS[slug] || 'bg-gray-100 text-gray-700 border-gray-200' }
 
 // ─── Audio Player Component ───────────────────────────────────────────────────
-function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
+function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev, courseProgressMap }: {
   lesson: Lesson; onClose: () => void
   playlist?: Lesson[]; onNext?: () => void; onPrev?: () => void
+  courseProgressMap?: Record<string, LessonProgress[]>
 }) {
   const audioRef = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
@@ -93,10 +94,17 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
 
   const saveProgress = useCallback(async (audio: HTMLAudioElement, isCurrentlyPlaying: boolean) => {
     try {
-      const elapsed = isCurrentlyPlaying ? Math.floor((Date.now() - listenStartRef.current) / 1000) : 0
+      // Always compute elapsed since last tick regardless of isCurrentlyPlaying flag —
+      // Finding 6: on close the browser fires onPause before unmount, so isCurrentlyPlaying
+      // would be false and elapsed would be zeroed, dropping the sub-10s tail. Instead,
+      // always accumulate if listenStartRef is set (> 0), and use isCurrentlyPlaying only
+      // to decide whether to reset listenStartRef for the next tick.
+      const elapsed = listenStartRef.current > 0
+        ? Math.floor((Date.now() - listenStartRef.current) / 1000)
+        : 0
       const newTotal = totalListenRef.current + elapsed
       totalListenRef.current = newTotal
-      listenStartRef.current = Date.now()
+      listenStartRef.current = isCurrentlyPlaying ? Date.now() : 0
       const completed = audio.duration > 0 && audio.currentTime >= audio.duration - 2
       await api.post(`/audio/lessons/${lesson.id}/progress`, {
         positionSec: Math.floor(audio.currentTime),
@@ -115,12 +123,18 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
     audio.load()
 
     async function startPlayback() {
-      // Fetch resume position BEFORE starting playback to avoid audible flash from second 0
+      // Finding 7: reuse courseProgressMap passed as prop instead of fetching on every play.
+      // The page-level effect already populated the map when lessons loaded. We only fetch
+      // if the course isn't in the map yet (e.g. first play before the effect ran).
       let resumeSec = 0
       try {
-        const progressData = await api.get(`/audio/progress?courseId=${lesson.course.id}`)
-          .then(r => r.data?.data || []).catch(() => [])
-        const lessonProg = progressData.find((p: LessonProgress) => p.lessonId === lesson.id)
+        let courseProgress: LessonProgress[] = courseProgressMap?.[lesson.course.id] ?? []
+        if (courseProgress.length === 0) {
+          // Not cached yet — fetch once
+          courseProgress = await api.get(`/audio/progress?courseId=${lesson.course.id}`)
+            .then(r => r.data?.data || []).catch(() => [])
+        }
+        const lessonProg = courseProgress.find((p: LessonProgress) => p.lessonId === lesson.id)
         if (lessonProg && lessonProg.lastPositionSec > 0) {
           resumeSec = lessonProg.lastPositionSec
         }
@@ -1026,6 +1040,7 @@ export default function AudioPage() {
           playlist={playlistLessons}
           onNext={playIndex < playlistLessons.length - 1 ? playNext : undefined}
           onPrev={playIndex > 0 ? playPrev : undefined}
+          courseProgressMap={courseProgressMap}
         />,
         document.body
       )}

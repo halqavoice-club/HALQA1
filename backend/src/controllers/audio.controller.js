@@ -550,13 +550,20 @@ async function upsertProgress(req, res, next) {
       return errorResponse(res, 'Lesson not found', 404);
     }
 
+    // Derive completed server-side: only trust completed:true when positionSec is
+    // within the last 10 s of the lesson's known duration. If duration is unknown,
+    // fall back to the client assertion (audio duration metadata may not be stored).
+    const serverCompleted =
+      completed &&
+      (lesson.duration == null || lesson.duration === 0 || positionSec >= lesson.duration - 10);
+
     const progress = await prisma.audioLessonProgress.upsert({
       where: { userId_lessonId: { userId, lessonId } },
       update: {
         lastPositionSec: positionSec,
         totalListenSec,
         lastPlayedAt: new Date(),
-        ...(completed ? { completedAt: new Date() } : {}),
+        ...(serverCompleted ? { completedAt: new Date() } : {}),
       },
       create: {
         userId,
@@ -565,7 +572,7 @@ async function upsertProgress(req, res, next) {
         schoolId,
         lastPositionSec: positionSec,
         totalListenSec,
-        ...(completed ? { completedAt: new Date() } : {}),
+        ...(serverCompleted ? { completedAt: new Date() } : {}),
       },
     });
 
@@ -616,7 +623,13 @@ async function toggleBookmark(req, res, next) {
       return successResponse(res, { bookmarked: false }, 'Bookmark removed');
     }
 
-    await prisma.audioBookmark.create({ data: { userId, lessonId, schoolId } });
+    // Finding 5: catch P2002 unique-violation from rapid double-tap race — treat as success
+    try {
+      await prisma.audioBookmark.create({ data: { userId, lessonId, schoolId } });
+    } catch (createErr) {
+      if (createErr.code !== 'P2002') throw createErr;
+      // Another concurrent request already created the bookmark — that's fine
+    }
     return successResponse(res, { bookmarked: true }, 'Bookmark added');
   } catch (error) { next(error); }
 }
@@ -626,6 +639,9 @@ async function listBookmarks(req, res, next) {
     const userId  = req.user.id;
     const schoolId = req.schoolId || req.user.schoolId;
 
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+
     const bookmarks = await prisma.audioBookmark.findMany({
       where: {
         userId,
@@ -633,7 +649,11 @@ async function listBookmarks(req, res, next) {
       },
       include: {
         lesson: {
-          where: { deletedAt: null },
+          where: {
+            deletedAt: null,
+            // Finding 2: hide unpublished lessons from STUDENT/GUARDIAN bookmarks
+            ...(isLimitedRole ? { isPublished: true } : {}),
+          },
           include: {
             course:   { select: { id: true, title: true } },
             category: { select: { id: true, name: true, slug: true } },
@@ -643,7 +663,7 @@ async function listBookmarks(req, res, next) {
       orderBy: { createdAt: 'desc' },
     });
 
-    // Filter out bookmarks whose lesson was soft-deleted (lesson will be null after the where filter)
+    // Filter out bookmarks whose lesson was soft-deleted or unpublished (lesson will be null after the where filter)
     const filtered = bookmarks.filter(b => b.lesson !== null);
 
     return successResponse(res, filtered, 'Bookmarks fetched');
@@ -670,12 +690,6 @@ async function downloadLesson(req, res, next) {
       return errorResponse(res, 'Lesson not found', 404);
     }
 
-    // Increment download count (fire-and-forget — don't block the download)
-    prisma.audioLesson.update({
-      where: { id: lessonId },
-      data: { downloadCount: { increment: 1 } },
-    }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
-
     const audioUrl = lesson.audioUrl;
     const safeFilename = encodeURIComponent(lesson.originalName || lesson.filename || 'audio.mp3');
     const contentType = lesson.mimeType || 'audio/mpeg';
@@ -690,7 +704,12 @@ async function downloadLesson(req, res, next) {
       // Node 18+ has globalThis.fetch; use native https as fallback for older runtimes
       if (typeof globalThis.fetch === 'function') {
         const upstream = await globalThis.fetch(audioUrl);
+        // Finding 4: increment only after upstream confirms success
         if (!upstream.ok) return errorResponse(res, 'Could not fetch audio file', 502);
+        prisma.audioLesson.update({
+          where: { id: lessonId },
+          data: { downloadCount: { increment: 1 } },
+        }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
         const cl = upstream.headers.get('content-length');
         if (cl) res.setHeader('Content-Length', cl);
         const { Readable } = require('stream');
@@ -701,6 +720,11 @@ async function downloadLesson(req, res, next) {
           if (upstream.statusCode && upstream.statusCode >= 400) {
             return errorResponse(res, 'Could not fetch audio file', 502);
           }
+          // Finding 4: increment after upstream confirms 2xx
+          prisma.audioLesson.update({
+            where: { id: lessonId },
+            data: { downloadCount: { increment: 1 } },
+          }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
           if (upstream.headers['content-length']) {
             res.setHeader('Content-Length', upstream.headers['content-length']);
           }
@@ -711,16 +735,27 @@ async function downloadLesson(req, res, next) {
     }
 
     // Local file — resolve path and stream
-    const uploadDir = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
+    const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads'));
     // audioUrl is like /uploads/audio/uuid.mp3 — strip the leading /uploads/
     const relativePath = audioUrl.startsWith('/uploads/')
       ? audioUrl.slice('/uploads/'.length)
       : audioUrl.replace(/^\//, '');
-    const fullPath = path.join(uploadDir, relativePath);
+    const fullPath = path.resolve(path.join(uploadDir, relativePath));
+
+    // Guard against path traversal: resolved path must stay inside uploadDir
+    if (!fullPath.startsWith(uploadDir + path.sep) && fullPath !== uploadDir) {
+      return errorResponse(res, 'Invalid file path', 400);
+    }
 
     if (!fs.existsSync(fullPath)) {
       return errorResponse(res, 'Audio file not found on server', 404);
     }
+
+    // Finding 4: increment after confirming file exists
+    prisma.audioLesson.update({
+      where: { id: lessonId },
+      data: { downloadCount: { increment: 1 } },
+    }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
 
     res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     res.setHeader('Content-Type', contentType);
