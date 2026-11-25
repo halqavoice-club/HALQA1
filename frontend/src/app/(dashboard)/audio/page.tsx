@@ -127,35 +127,36 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
         </div>
       </div>
 
-      <div className="flex items-center gap-3 px-4 pb-3 pt-1 md:pb-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+      {/* Controls row — compact on mobile, full on md+ */}
+      <div className="flex items-center gap-2 px-4 pt-1 pb-3">
         {/* Track info */}
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="w-10 h-10 bg-halqa-700 rounded-lg flex items-center justify-center flex-shrink-0">
-            <Music className="w-5 h-5 text-halqa-300" />
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          <div className="w-8 h-8 bg-halqa-700 rounded-lg flex items-center justify-center flex-shrink-0">
+            <Music className="w-4 h-4 text-halqa-300" />
           </div>
           <div className="min-w-0">
             <p className="text-sm font-semibold truncate">{lesson.title}</p>
-            <p className="text-xs text-halqa-400 truncate">
+            <p className="text-xs text-halqa-400 truncate hidden md:block">
               {lesson.teacher?.user?.firstName} {lesson.teacher?.user?.lastName} · {lesson.category?.name}
             </p>
           </div>
         </div>
 
-        {/* Controls */}
-        <div className="flex items-center gap-2">
+        {/* Playback controls — always visible */}
+        <div className="flex items-center gap-1 flex-shrink-0">
           <button onClick={onPrev} disabled={!onPrev} className="p-2 rounded-full hover:bg-halqa-700 disabled:opacity-30 transition-colors">
             <SkipBack className="w-4 h-4" />
           </button>
-          <button onClick={togglePlay} className="w-10 h-10 bg-white text-halqa-900 rounded-full flex items-center justify-center hover:bg-halqa-100 transition-colors">
-            {playing ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+          <button onClick={togglePlay} className="w-9 h-9 bg-white text-halqa-900 rounded-full flex items-center justify-center hover:bg-halqa-100 transition-colors">
+            {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
           </button>
           <button onClick={onNext} disabled={!onNext} className="p-2 rounded-full hover:bg-halqa-700 disabled:opacity-30 transition-colors">
             <SkipForward className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Speed + Volume + Actions */}
-        <div className="flex items-center gap-2 ml-2">
+        {/* Speed + Volume + Actions — hidden on mobile to keep bar single-row */}
+        <div className="hidden md:flex items-center gap-2 ml-1">
           <select
             value={speed}
             onChange={e => setSpeed(parseFloat(e.target.value))}
@@ -174,10 +175,12 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
           <button onClick={handleDownload} className="p-2 rounded-full hover:bg-halqa-700 transition-colors" title="Download">
             <Download className="w-4 h-4 text-halqa-400" />
           </button>
-          <button onClick={onClose} className="p-2 rounded-full hover:bg-halqa-700 transition-colors">
-            <X className="w-4 h-4 text-halqa-400" />
-          </button>
         </div>
+
+        {/* Close — always visible */}
+        <button onClick={onClose} className="p-2 rounded-full hover:bg-halqa-700 transition-colors flex-shrink-0">
+          <X className="w-4 h-4 text-halqa-400" />
+        </button>
       </div>
     </div>
   )
