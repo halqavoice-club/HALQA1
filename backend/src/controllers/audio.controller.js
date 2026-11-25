@@ -161,6 +161,12 @@ async function getCourse(req, res, next) {
     // Step 2: filter lessons by isPublished for students/guardians
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+
+    // Review fix 1: block access to unpublished course for limited roles
+    if (isLimitedRole && !course.isPublished) {
+      return errorResponse(res, 'Course not found', 404);
+    }
+
     if (isLimitedRole) {
       course.lessons = course.lessons.filter(l => l.isPublished);
     }
@@ -300,6 +306,12 @@ async function getLesson(req, res, next) {
     });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
 
+    // Review fix 2: block access to unpublished lesson for STUDENT/GUARDIAN
+    const effectiveRoleGet = req.schoolMembership?.role || req.user.role;
+    if ((effectiveRoleGet === 'STUDENT' || effectiveRoleGet === 'GUARDIAN') && !lesson.isPublished) {
+      return errorResponse(res, 'Lesson not found', 404);
+    }
+
     return successResponse(res, lesson);
   } catch (error) { next(error); }
 }
@@ -312,6 +324,12 @@ async function playLesson(req, res, next) {
       where: { id: req.params.id, deletedAt: null },
     });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
+
+    // Review fix 2: block play count increment for STUDENT/GUARDIAN on unpublished lessons
+    const effectiveRolePlay = req.schoolMembership?.role || req.user.role;
+    if ((effectiveRolePlay === 'STUDENT' || effectiveRolePlay === 'GUARDIAN') && !lesson.isPublished) {
+      return errorResponse(res, 'Lesson not found', 404);
+    }
 
     await prisma.audioLesson.update({
       where: { id: req.params.id },
@@ -471,6 +489,17 @@ async function reorderLessons(req, res, next) {
 
     if (existing.length !== ids.length) {
       return errorResponse(res, 'One or more lesson IDs are invalid or do not belong to this course', 400);
+    }
+
+    // Review fix 3: enforce teacher ownership — a TEACHER may only reorder lessons
+    // in a course they own, consistent with updateLesson / deleteLesson.
+    const effectiveRoleReorder = req.schoolMembership?.role || req.user.role;
+    if (effectiveRoleReorder === 'TEACHER') {
+      const course = await prisma.audioCourse.findUnique({ where: { id: courseId }, select: { teacherId: true } });
+      const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id }, select: { id: true } });
+      if (!course || course.teacherId !== teacher?.id) {
+        return errorResponse(res, 'Not authorized', 403);
+      }
     }
 
     // Update all orderIndex values in a transaction

@@ -592,6 +592,8 @@ export default function AudioPage() {
                         onTogglePublish={async () => {
                           await api.put(`/audio/lessons/${lesson.id}`, { isPublished: !lesson.isPublished })
                           queryClient.invalidateQueries({ queryKey: ['audio-lessons'] })
+                          // Review fix 4: also invalidate courses so lesson counts stay fresh
+                          queryClient.invalidateQueries({ queryKey: ['audio-courses'] })
                         }}
                       />
                     ))}
@@ -721,6 +723,8 @@ export default function AudioPage() {
                       onTogglePublish={async () => {
                         await api.put(`/audio/lessons/${lesson.id}`, { isPublished: !lesson.isPublished })
                         queryClient.invalidateQueries({ queryKey: ['audio-lessons'] })
+                        // Review fix 4: also invalidate courses so lesson counts stay fresh
+                        queryClient.invalidateQueries({ queryKey: ['audio-courses'] })
                       }}
                     />
                   ))}
