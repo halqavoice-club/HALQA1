@@ -628,9 +628,22 @@ export default function AudioScreen() {
         .replace(/\/api\/?$/, '');
       const url = lesson.audioUrl.startsWith('http') ? lesson.audioUrl : `${base}${lesson.audioUrl.startsWith('/') ? '' : '/'}${lesson.audioUrl}`;
 
+      // Fetch resume position BEFORE creating/playing the sound to avoid audible flash from second 0
+      let resumeMs = 0;
+      try {
+        const progRes = await api.get(`/audio/progress?courseId=${lesson.course.id}`);
+        const prog = (progRes.data?.data || []).find((p: LessonProgress) => p.lessonId === lesson.id);
+        if (prog && prog.lastPositionSec > 0) {
+          resumeMs = prog.lastPositionSec * 1000;
+        }
+        if (prog && prog.totalListenSec > 0) {
+          totalListenSecRef.current = prog.totalListenSec;
+        }
+      } catch (_) {}
+
       const { sound, status } = await ExpoAudio.Sound.createAsync(
         { uri: url },
-        { shouldPlay: true, rate: SPEEDS[speedIdx], progressUpdateIntervalMillis: 800 },
+        { shouldPlay: false, rate: SPEEDS[speedIdx], progressUpdateIntervalMillis: 800, positionMillis: resumeMs },
         (s) => {
           if (!s.isLoaded) return;
           setPosition(Math.floor((s.positionMillis ?? 0) / 1000));
@@ -651,19 +664,9 @@ export default function AudioScreen() {
         }
       );
       soundRef.current = sound;
-      if (status.isLoaded && status.isPlaying) setIsPlaying(true);
-
-      // Resume from last position
-      try {
-        const progRes = await api.get(`/audio/progress?courseId=${lesson.course.id}`);
-        const prog = (progRes.data?.data || []).find((p: LessonProgress) => p.lessonId === lesson.id);
-        if (prog && prog.lastPositionSec > 0) {
-          await sound.setPositionAsync(prog.lastPositionSec * 1000);
-        }
-        if (prog && prog.totalListenSec > 0) {
-          totalListenSecRef.current = prog.totalListenSec;
-        }
-      } catch (_) {}
+      // Start playback after sound is created and seeked to resume position
+      await sound.playAsync();
+      setIsPlaying(true);
 
       // Start progress interval
       if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);

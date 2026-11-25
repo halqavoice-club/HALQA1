@@ -625,6 +625,7 @@ async function listBookmarks(req, res, next) {
       },
       include: {
         lesson: {
+          where: { deletedAt: null },
           include: {
             course:   { select: { id: true, title: true } },
             category: { select: { id: true, name: true, slug: true } },
@@ -634,7 +635,10 @@ async function listBookmarks(req, res, next) {
       orderBy: { createdAt: 'desc' },
     });
 
-    return successResponse(res, bookmarks, 'Bookmarks fetched');
+    // Filter out bookmarks whose lesson was soft-deleted (lesson will be null after the where filter)
+    const filtered = bookmarks.filter(b => b.lesson !== null);
+
+    return successResponse(res, filtered, 'Bookmarks fetched');
   } catch (error) { next(error); }
 }
 

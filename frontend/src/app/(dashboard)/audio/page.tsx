@@ -113,24 +113,33 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
     listenStartRef.current = 0
     audio.src = resolveMediaUrl(lesson.audioUrl)
     audio.load()
-    audio.play().then(async () => {
-      setPlaying(true)
-      listenStartRef.current = Date.now()
-      // Resume from last position
+
+    async function startPlayback() {
+      // Fetch resume position BEFORE starting playback to avoid audible flash from second 0
+      let resumeSec = 0
       try {
         const progressData = await api.get(`/audio/progress?courseId=${lesson.course.id}`)
           .then(r => r.data?.data || []).catch(() => [])
         const lessonProg = progressData.find((p: LessonProgress) => p.lessonId === lesson.id)
         if (lessonProg && lessonProg.lastPositionSec > 0) {
-          audio.currentTime = lessonProg.lastPositionSec
+          resumeSec = lessonProg.lastPositionSec
         }
         if (lessonProg && lessonProg.totalListenSec > 0) {
           totalListenRef.current = lessonProg.totalListenSec
         }
       } catch (_) {}
-      // Step 3: fire-and-forget play count — do not block playback
-      api.post(`/audio/lessons/${lesson.id}/play`).catch(() => {})
-    }).catch(() => setPlaying(false))
+      // Seek before playing so playback starts at the correct position
+      if (resumeSec > 0) {
+        audio!.currentTime = resumeSec
+      }
+      audio!.play().then(() => {
+        setPlaying(true)
+        listenStartRef.current = Date.now()
+        // Step 3: fire-and-forget play count — do not block playback
+        api.post(`/audio/lessons/${lesson.id}/play`).catch(() => {})
+      }).catch(() => setPlaying(false))
+    }
+    startPlayback()
     return () => {
       audio.pause()
       if (saveIntervalRef.current) clearInterval(saveIntervalRef.current)
