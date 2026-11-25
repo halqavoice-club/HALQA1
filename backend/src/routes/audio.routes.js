@@ -10,7 +10,10 @@ const {
   listCategories, createCategory, deleteCategory,
   listCourses, getCourse, createCourse, updateCourse, deleteCourse,
   listLessons, getLesson, playLesson, uploadLesson, updateLesson, deleteLesson,
-  reorderLessons
+  reorderLessons,
+  upsertProgress, getCourseProgress,
+  toggleBookmark, listBookmarks,
+  downloadLesson,
 } = require('../controllers/audio.controller');
 
 const audioFilter = (req, file, cb) => {
@@ -54,6 +57,17 @@ router.post('/lessons', ...eduStaff, upload.single('audio'),
 );
 router.put('/lessons/:id',    ...eduStaff, updateLesson);
 router.delete('/lessons/:id', ...eduStaff, deleteLesson);
+
+// ─── PROGRESS ────────────────────────────────────────────────────────────────
+router.post('/lessons/:id/progress', ...eduMember, upsertProgress);
+router.get('/progress', ...eduMember, getCourseProgress);
+
+// ─── BOOKMARKS ───────────────────────────────────────────────────────────────
+router.post('/lessons/:id/bookmark', ...eduMember, toggleBookmark);
+router.get('/bookmarks', ...eduMember, listBookmarks);
+
+// ─── DOWNLOAD (tracked) ──────────────────────────────────────────────────────
+router.get('/lessons/:id/download', ...eduMember, downloadLesson);
 
 // ─── LESSON REORDERING ───────────────────────────────────────────────────────
 router.put('/courses/:id/lessons/order', ...eduStaff,

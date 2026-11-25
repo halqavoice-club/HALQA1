@@ -19,7 +19,7 @@ import { useEducationRole } from '@/hooks/useEducationRole'
 import {
   Headphones, Plus, Upload, Play, Pause, SkipBack, SkipForward,
   Volume2, Trash2, Edit, BookOpen, Loader2, X, Music,
-  Clock, Search, Download
+  Clock, Search, Download, Bookmark
 } from 'lucide-react'
 import { format } from 'date-fns'
 
@@ -31,6 +31,7 @@ import { resolveMediaUrl } from '@/lib/media'
 interface Category { id: string; name: string; slug: string; description?: string; isDefault: boolean; isCustom: boolean; _count?: { courses: number; lessons: number } }
 interface Course { id: string; title: string; description?: string; category: Category; teacher: any; _count?: { lessons: number } }
 interface Lesson { id: string; title: string; description?: string; audioUrl: string; duration?: number; fileSize: number; playCount: number; isPublished: boolean; course: { id: string; title: string }; category: Category; teacher: any; createdAt: string }
+interface LessonProgress { lessonId: string; lastPositionSec: number; totalListenSec: number; completedAt: string | null }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function formatDuration(seconds?: number) {
@@ -66,8 +67,15 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
-  const [speed, setSpeed] = useState(1)
+  const [speed, setSpeed] = useState<number>(() => {
+    if (typeof window === 'undefined') return 1
+    const stored = localStorage.getItem('halqa-audio-speed')
+    return stored ? parseFloat(stored) : 1
+  })
   const [volume, setVolume] = useState(1)
+  const listenStartRef = useRef<number>(0)
+  const totalListenRef = useRef<number>(0)
+  const saveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const apiBase = ''  // resolveMediaUrl handles the prefix
 
   // Responsive bottom offset: above mobile nav (64px + safe-area) on small screens,
@@ -83,18 +91,66 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
     return () => mq.removeEventListener('change', handler)
   }, [])
 
+  const saveProgress = useCallback(async (audio: HTMLAudioElement, isCurrentlyPlaying: boolean) => {
+    try {
+      const elapsed = isCurrentlyPlaying ? Math.floor((Date.now() - listenStartRef.current) / 1000) : 0
+      const newTotal = totalListenRef.current + elapsed
+      totalListenRef.current = newTotal
+      listenStartRef.current = Date.now()
+      const completed = audio.duration > 0 && audio.currentTime >= audio.duration - 2
+      await api.post(`/audio/lessons/${lesson.id}/progress`, {
+        positionSec: Math.floor(audio.currentTime),
+        totalListenSec: newTotal,
+        completed,
+      })
+    } catch (_) {}
+  }, [lesson.id])
+
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
+    totalListenRef.current = 0
+    listenStartRef.current = 0
     audio.src = resolveMediaUrl(lesson.audioUrl)
     audio.load()
-    audio.play().then(() => {
+    audio.play().then(async () => {
       setPlaying(true)
+      listenStartRef.current = Date.now()
+      // Resume from last position
+      try {
+        const progressData = await api.get(`/audio/progress?courseId=${lesson.course.id}`)
+          .then(r => r.data?.data || []).catch(() => [])
+        const lessonProg = progressData.find((p: LessonProgress) => p.lessonId === lesson.id)
+        if (lessonProg && lessonProg.lastPositionSec > 0) {
+          audio.currentTime = lessonProg.lastPositionSec
+        }
+        if (lessonProg && lessonProg.totalListenSec > 0) {
+          totalListenRef.current = lessonProg.totalListenSec
+        }
+      } catch (_) {}
       // Step 3: fire-and-forget play count — do not block playback
       api.post(`/audio/lessons/${lesson.id}/play`).catch(() => {})
     }).catch(() => setPlaying(false))
-    return () => { audio.pause() }
-  }, [lesson.audioUrl, lesson.id, apiBase])
+    return () => {
+      audio.pause()
+      if (saveIntervalRef.current) clearInterval(saveIntervalRef.current)
+    }
+  }, [lesson.audioUrl, lesson.id, lesson.course.id])
+
+  // Save progress every 10s when playing
+  useEffect(() => {
+    if (saveIntervalRef.current) clearInterval(saveIntervalRef.current)
+    if (playing) {
+      listenStartRef.current = Date.now()
+      saveIntervalRef.current = setInterval(() => {
+        const audio = audioRef.current
+        if (audio) saveProgress(audio, true)
+      }, 10000)
+    }
+    return () => {
+      if (saveIntervalRef.current) clearInterval(saveIntervalRef.current)
+    }
+  }, [playing, saveProgress])
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = speed
@@ -107,8 +163,15 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
   const togglePlay = () => {
     const audio = audioRef.current
     if (!audio) return
-    if (playing) { audio.pause(); setPlaying(false) }
-    else { audio.play(); setPlaying(true) }
+    if (playing) {
+      audio.pause()
+      saveProgress(audio, true)
+      setPlaying(false)
+    } else {
+      listenStartRef.current = Date.now()
+      audio.play()
+      setPlaying(true)
+    }
   }
 
   const seek = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -117,12 +180,19 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
     setCurrentTime(t)
   }
 
-  const handleDownload = () => {
-    const a = document.createElement('a')
-    a.href = resolveMediaUrl(lesson.audioUrl)
-    a.download = lesson.title + '.mp3'
-    a.click()
-  }
+  const handleDownload = useCallback(async () => {
+    try {
+      const res = await api.get(`/audio/lessons/${lesson.id}/download`, { responseType: 'blob' })
+      const url = window.URL.createObjectURL(new Blob([res.data]))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = lesson.title + '.mp3'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      window.URL.revokeObjectURL(url)
+    } catch (_) {}
+  }, [lesson.id, lesson.title])
 
   return (
     <div
@@ -134,7 +204,13 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
         ref={audioRef}
         onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
         onLoadedMetadata={e => setDuration(e.currentTarget.duration)}
-        onEnded={() => { setPlaying(false); onNext?.() }}
+        onEnded={() => {
+          setPlaying(false)
+          const audio = audioRef.current
+          if (audio) saveProgress(audio, false)
+          onNext?.()
+        }}
+        onPause={e => { if (playing) saveProgress(e.currentTarget, false) }}
       />
       {/* Progress bar */}
       <div className="px-4 pt-2">
@@ -181,7 +257,11 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
         <div className="hidden md:flex items-center gap-2 ml-1">
           <select
             value={speed}
-            onChange={e => setSpeed(parseFloat(e.target.value))}
+            onChange={e => {
+              const newSpeed = parseFloat(e.target.value)
+              setSpeed(newSpeed)
+              localStorage.setItem('halqa-audio-speed', String(newSpeed))
+            }}
             className="bg-halqa-800 text-white text-xs rounded px-2 py-1 border border-halqa-600"
           >
             {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(s => (
@@ -212,9 +292,10 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
 }
 
 // ─── Lesson Card ──────────────────────────────────────────────────────────────
-function LessonCard({ lesson, onPlay, isPlaying, canEdit, onDelete, onEdit, onTogglePublish }: {
+function LessonCard({ lesson, onPlay, isPlaying, canEdit, onDelete, onEdit, onTogglePublish, bookmarked, onToggleBookmark }: {
   lesson: Lesson; onPlay: () => void; isPlaying: boolean
   canEdit: boolean; onDelete: () => void; onEdit: () => void; onTogglePublish: () => void
+  bookmarked?: boolean; onToggleBookmark?: () => void
 }) {
   return (
     <div className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${isPlaying ? 'bg-halqa-50 border-halqa-300 ring-1 ring-halqa-300' : 'bg-white border-gray-100 hover:border-halqa-200 hover:shadow-sm'}`}>
@@ -238,6 +319,15 @@ function LessonCard({ lesson, onPlay, isPlaying, canEdit, onDelete, onEdit, onTo
       </div>
       <div className="flex items-center gap-1 flex-shrink-0">
         <span className="text-xs text-gray-400 hidden md:block">{lesson.playCount} plays</span>
+        {onToggleBookmark && (
+          <button
+            onClick={onToggleBookmark}
+            className="p-1.5 rounded-lg hover:bg-yellow-50 transition-colors"
+            title="Bookmark"
+          >
+            <Bookmark className={`w-3.5 h-3.5 ${bookmarked ? 'fill-current text-yellow-500' : 'text-gray-400'}`} />
+          </button>
+        )}
         {canEdit && (
           <>
             <button
@@ -298,7 +388,30 @@ export default function AudioPage() {
   const [editForm, setEditForm] = useState({ title: '', description: '' })
   const [deleteLessonId, setDeleteLessonId] = useState<string | null>(null)
 
+  // Bookmarks
+  const [bookmarked, setBookmarked] = useState<Record<string, boolean>>({})
+
+  // Course progress
+  const [courseProgressMap, setCourseProgressMap] = useState<Record<string, LessonProgress[]>>({})
+
   const canUpload = isTeacher
+
+  // Load bookmarks on mount
+  useEffect(() => {
+    api.get('/audio/bookmarks').then(r => {
+      const map: Record<string, boolean> = {}
+      ;(r.data?.data || []).forEach((b: { lessonId: string }) => { map[b.lessonId] = true })
+      setBookmarked(map)
+    }).catch(() => {})
+  }, [])
+
+  const toggleBookmark = useCallback(async (lessonId: string) => {
+    try {
+      const r = await api.post(`/audio/lessons/${lessonId}/bookmark`)
+      const isBookmarked = r.data?.data?.bookmarked ?? false
+      setBookmarked(prev => ({ ...prev, [lessonId]: isBookmarked }))
+    } catch (_) {}
+  }, [])
 
   // ─── Queries ────────────────────────────────────────────────────────────────
   const { data: categoriesData } = useQuery({
@@ -571,9 +684,24 @@ export default function AudioPage() {
                     {course?.category && (
                       <Badge className={`text-xs border ${catColor(course.category.slug)}`}>{course.category.name}</Badge>
                     )}
+                    {(() => {
+                      const prog = courseProgressMap[courseId]
+                      if (prog && prog.length > 0) {
+                        const completedCount = prog.filter(p => p.completedAt !== null).length
+                        return <span className="text-xs text-halqa-600 font-medium">{completedCount}/{cLessons.length} done</span>
+                      }
+                      return null
+                    })()}
                     <span className="text-xs text-gray-400 ml-auto">{cLessons.length} lesson{cLessons.length !== 1 ? 's' : ''}</span>
                     <button
-                      onClick={() => playLesson(cLessons[0], cLessons)}
+                      onClick={() => {
+                        playLesson(cLessons[0], cLessons)
+                        if (courseId && !courseProgressMap[courseId]) {
+                          api.get(`/audio/progress?courseId=${courseId}`)
+                            .then(r => setCourseProgressMap(prev => ({ ...prev, [courseId]: r.data?.data || [] })))
+                            .catch(() => {})
+                        }
+                      }}
                       className="text-xs text-halqa-600 hover:text-halqa-700 font-medium flex items-center gap-1"
                     >
                       <Play className="w-3 h-3" /> Play all
@@ -584,7 +712,14 @@ export default function AudioPage() {
                       <LessonCard
                         key={lesson.id}
                         lesson={lesson}
-                        onPlay={() => playLesson(lesson, cLessons)}
+                        onPlay={() => {
+                          playLesson(lesson, cLessons)
+                          if (courseId && !courseProgressMap[courseId]) {
+                            api.get(`/audio/progress?courseId=${courseId}`)
+                              .then(r => setCourseProgressMap(prev => ({ ...prev, [courseId]: r.data?.data || [] })))
+                              .catch(() => {})
+                          }
+                        }}
                         isPlaying={nowPlaying?.id === lesson.id}
                         canEdit={canUpload && (isAdmin || lesson.teacher?.user?.id === user?.id)}
                         onDelete={() => setDeleteLessonId(lesson.id)}
@@ -595,6 +730,8 @@ export default function AudioPage() {
                           // Review fix 4: also invalidate courses so lesson counts stay fresh
                           queryClient.invalidateQueries({ queryKey: ['audio-courses'] })
                         }}
+                        bookmarked={bookmarked[lesson.id]}
+                        onToggleBookmark={() => toggleBookmark(lesson.id)}
                       />
                     ))}
                   </div>
@@ -726,6 +863,8 @@ export default function AudioPage() {
                         // Review fix 4: also invalidate courses so lesson counts stay fresh
                         queryClient.invalidateQueries({ queryKey: ['audio-courses'] })
                       }}
+                      bookmarked={bookmarked[lesson.id]}
+                      onToggleBookmark={() => toggleBookmark(lesson.id)}
                     />
                   ))}
                 {lessons.filter(l => isAdmin || l.teacher?.user?.id === user?.id).length === 0 && (

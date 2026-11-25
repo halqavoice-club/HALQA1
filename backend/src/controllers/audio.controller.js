@@ -1,7 +1,8 @@
 const path = require('path');
+const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const prisma = require('../utils/prisma');
-const { saveFile, deleteFile } = require('../utils/storage');
+const { saveFile, deleteFile, STORAGE_TYPE } = require('../utils/storage');
 const { successResponse, errorResponse, paginatedResponse, getPagination, buildPaginationMeta } = require('../utils/response');
 const logger = require('../utils/logger');
 
@@ -527,9 +528,171 @@ async function reorderLessons(req, res, next) {
   } catch (error) { next(error); }
 }
 
+// ─── PROGRESS ────────────────────────────────────────────────────────────────
+
+async function upsertProgress(req, res, next) {
+  try {
+    const { id: lessonId } = req.params;
+    const { positionSec = 0, totalListenSec = 0, completed = false } = req.body;
+    const userId  = req.user.id;
+    const schoolId = (req.schoolId || req.user.schoolId) || '';
+
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+
+    const lesson = await prisma.audioLesson.findUnique({
+      where: { id: lessonId, deletedAt: null },
+    });
+    if (!lesson) return errorResponse(res, 'Lesson not found', 404);
+    if (isLimitedRole && !lesson.isPublished) return errorResponse(res, 'Lesson not found', 404);
+
+    const progress = await prisma.audioLessonProgress.upsert({
+      where: { userId_lessonId: { userId, lessonId } },
+      update: {
+        lastPositionSec: positionSec,
+        totalListenSec,
+        lastPlayedAt: new Date(),
+        ...(completed ? { completedAt: new Date() } : {}),
+      },
+      create: {
+        userId,
+        lessonId,
+        courseId: lesson.courseId,
+        schoolId,
+        lastPositionSec: positionSec,
+        totalListenSec,
+        ...(completed ? { completedAt: new Date() } : {}),
+      },
+    });
+
+    return successResponse(res, progress, 'Progress saved');
+  } catch (error) { next(error); }
+}
+
+async function getCourseProgress(req, res, next) {
+  try {
+    const { courseId } = req.query;
+    if (!courseId) return errorResponse(res, 'courseId query param required', 400);
+
+    const records = await prisma.audioLessonProgress.findMany({
+      where: { userId: req.user.id, courseId },
+    });
+
+    return successResponse(res, records, 'Progress fetched');
+  } catch (error) { next(error); }
+}
+
+// ─── BOOKMARKS ────────────────────────────────────────────────────────────────
+
+async function toggleBookmark(req, res, next) {
+  try {
+    const { id: lessonId } = req.params;
+    const userId  = req.user.id;
+    const schoolId = (req.schoolId || req.user.schoolId) || '';
+
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+
+    const lesson = await prisma.audioLesson.findUnique({
+      where: { id: lessonId, deletedAt: null },
+    });
+    if (!lesson) return errorResponse(res, 'Lesson not found', 404);
+    if (isLimitedRole && !lesson.isPublished) return errorResponse(res, 'Lesson not found', 404);
+
+    const existing = await prisma.audioBookmark.findUnique({
+      where: { userId_lessonId: { userId, lessonId } },
+    });
+
+    if (existing) {
+      await prisma.audioBookmark.delete({ where: { userId_lessonId: { userId, lessonId } } });
+      return successResponse(res, { bookmarked: false }, 'Bookmark removed');
+    }
+
+    await prisma.audioBookmark.create({ data: { userId, lessonId, schoolId } });
+    return successResponse(res, { bookmarked: true }, 'Bookmark added');
+  } catch (error) { next(error); }
+}
+
+async function listBookmarks(req, res, next) {
+  try {
+    const userId  = req.user.id;
+    const schoolId = req.schoolId || req.user.schoolId;
+
+    const bookmarks = await prisma.audioBookmark.findMany({
+      where: {
+        userId,
+        ...(schoolId ? { schoolId } : {}),
+      },
+      include: {
+        lesson: {
+          include: {
+            course:   { select: { id: true, title: true } },
+            category: { select: { id: true, name: true, slug: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return successResponse(res, bookmarks, 'Bookmarks fetched');
+  } catch (error) { next(error); }
+}
+
+// ─── DOWNLOAD (tracked) ───────────────────────────────────────────────────────
+
+async function downloadLesson(req, res, next) {
+  try {
+    const { id: lessonId } = req.params;
+
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+
+    const lesson = await prisma.audioLesson.findUnique({
+      where: { id: lessonId, deletedAt: null },
+    });
+    if (!lesson) return errorResponse(res, 'Lesson not found', 404);
+    if (isLimitedRole && !lesson.isPublished) return errorResponse(res, 'Lesson not found', 404);
+
+    // Increment download count (fire-and-forget — don't block the download)
+    prisma.audioLesson.update({
+      where: { id: lessonId },
+      data: { downloadCount: { increment: 1 } },
+    }).catch(err => logger.warn(`[audio] downloadCount increment failed for ${lessonId}: ${err.message}`));
+
+    const audioUrl = lesson.audioUrl;
+
+    // R2 or any external URL — redirect
+    if (audioUrl && audioUrl.startsWith('http')) {
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(lesson.originalName || lesson.filename)}"`);
+      return res.redirect(302, audioUrl);
+    }
+
+    // Local file — resolve path and stream
+    const uploadDir = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
+    // audioUrl is like /uploads/audio/uuid.mp3 — strip the leading /uploads/
+    const relativePath = audioUrl.startsWith('/uploads/')
+      ? audioUrl.slice('/uploads/'.length)
+      : audioUrl.replace(/^\//, '');
+    const fullPath = path.join(uploadDir, relativePath);
+
+    if (!fs.existsSync(fullPath)) {
+      return errorResponse(res, 'Audio file not found on server', 404);
+    }
+
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(lesson.originalName || lesson.filename)}"`);
+    res.setHeader('Content-Type', lesson.mimeType || 'audio/mpeg');
+    const stream = fs.createReadStream(fullPath);
+    stream.on('error', () => errorResponse(res, 'Error reading audio file', 500));
+    stream.pipe(res);
+  } catch (error) { next(error); }
+}
+
 module.exports = {
   listCategories, createCategory, deleteCategory,
   listCourses, getCourse, createCourse, updateCourse, deleteCourse,
   listLessons, getLesson, playLesson, uploadLesson, updateLesson, deleteLesson,
   reorderLessons,
+  upsertProgress, getCourseProgress,
+  toggleBookmark, listBookmarks,
+  downloadLesson,
 };

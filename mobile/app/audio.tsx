@@ -5,6 +5,7 @@
  */
 import KeyboardAvoidingView from '@/components/KeyboardAvoidingView';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { getStoredString, setStoredString } from '@/lib/storage';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView,
   TextInput, ActivityIndicator, RefreshControl, Modal,
@@ -30,6 +31,8 @@ interface Lesson {
   teacher: { user: { id: string; firstName: string; lastName: string } };
   createdAt: string;
 }
+interface LessonProgress { lessonId: string; lastPositionSec: number; totalListenSec: number; completedAt: string | null }
+interface BookmarkMap { [lessonId: string]: boolean }
 
 // ─── Category slug → color ────────────────────────────────────────────────────
 const CAT_COLORS: Record<string, string> = {
@@ -115,9 +118,10 @@ const pb = StyleSheet.create({
 });
 
 // ─── Lesson Row ───────────────────────────────────────────────────────────────
-function LessonRow({ lesson, isPlaying, onPlay, canEdit, onDelete }: {
+function LessonRow({ lesson, isPlaying, onPlay, canEdit, onDelete, bookmarked, onToggleBookmark }: {
   lesson: Lesson; isPlaying: boolean;
   onPlay: () => void; canEdit: boolean; onDelete: () => void;
+  bookmarked?: boolean; onToggleBookmark?: () => void;
 }) {
   const col = catCol(lesson.category?.slug);
   return (
@@ -140,8 +144,13 @@ function LessonRow({ lesson, isPlaying, onPlay, canEdit, onDelete }: {
           </View>
         </View>
       </View>
-      <View style={{ flexDirection: 'row', gap: 4 }}>
+      <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
         <Text style={lr.plays}>{lesson.playCount} ▶</Text>
+        {onToggleBookmark && (
+          <TouchableOpacity style={lr.bookmarkBtn} onPress={onToggleBookmark}>
+            <Ionicons name={bookmarked ? 'bookmark' : 'bookmark-outline'} size={14} color={bookmarked ? '#f59e0b' : '#94a3b8'} />
+          </TouchableOpacity>
+        )}
         {canEdit && (
           <TouchableOpacity style={lr.deleteBtn} onPress={onDelete}>
             <Ionicons name="trash-outline" size={14} color="#ef4444" />
@@ -153,15 +162,16 @@ function LessonRow({ lesson, isPlaying, onPlay, canEdit, onDelete }: {
 }
 
 const lr = StyleSheet.create({
-  row:       { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#fff', borderRadius: 12, padding: 12, marginBottom: 6, borderWidth: 1, borderColor: '#f1f5f9' },
-  playCircle:{ width: 34, height: 34, borderRadius: 17, backgroundColor: '#f1f5f9', justifyContent: 'center', alignItems: 'center', flexShrink: 0 },
-  title:     { fontSize: 13, fontWeight: '600', color: '#1e293b' },
-  meta:      { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3, flexWrap: 'wrap' },
-  metaTxt:   { fontSize: 10, color: '#94a3b8' },
-  catBadge:  { borderRadius: 8, paddingHorizontal: 5, paddingVertical: 1 },
-  catTxt:    { fontSize: 9, fontWeight: '700' },
-  plays:     { fontSize: 10, color: '#94a3b8' },
-  deleteBtn: { width: 26, height: 26, borderRadius: 6, backgroundColor: '#fef2f2', justifyContent: 'center', alignItems: 'center' },
+  row:          { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#fff', borderRadius: 12, padding: 12, marginBottom: 6, borderWidth: 1, borderColor: '#f1f5f9' },
+  playCircle:   { width: 34, height: 34, borderRadius: 17, backgroundColor: '#f1f5f9', justifyContent: 'center', alignItems: 'center', flexShrink: 0 },
+  title:        { fontSize: 13, fontWeight: '600', color: '#1e293b' },
+  meta:         { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3, flexWrap: 'wrap' },
+  metaTxt:      { fontSize: 10, color: '#94a3b8' },
+  catBadge:     { borderRadius: 8, paddingHorizontal: 5, paddingVertical: 1 },
+  catTxt:       { fontSize: 9, fontWeight: '700' },
+  plays:        { fontSize: 10, color: '#94a3b8' },
+  bookmarkBtn:  { width: 26, height: 26, borderRadius: 6, backgroundColor: '#fffbeb', justifyContent: 'center', alignItems: 'center' },
+  deleteBtn:    { width: 26, height: 26, borderRadius: 6, backgroundColor: '#fef2f2', justifyContent: 'center', alignItems: 'center' },
 });
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
@@ -486,6 +496,33 @@ export default function AudioScreen() {
   const [position,    setPosition]    = useState(0);
   const [duration,    setDuration]    = useState(0);
 
+  // Bookmarks
+  const [bookmarks, setBookmarks] = useState<BookmarkMap>({});
+
+  // Progress tracking refs
+  const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const listenStartMsRef    = useRef<number>(0);
+  const totalListenSecRef   = useRef<number>(0);
+  const nowPlayingRef       = useRef<Lesson | null>(null);
+
+  // Keep nowPlayingRef in sync
+  useEffect(() => { nowPlayingRef.current = nowPlaying; }, [nowPlaying]);
+
+  // Load bookmarks on mount
+  useEffect(() => {
+    api.get('/audio/bookmarks').then(r => {
+      const map: BookmarkMap = {};
+      (r.data?.data || []).forEach((b: { lessonId: string }) => { map[b.lessonId] = true; });
+      setBookmarks(map);
+    }).catch(() => {});
+  }, []);
+
+  // Load persisted speed index on mount
+  useEffect(() => {
+    const val = getStoredString('halqa-audio-speed-idx');
+    if (val !== null) setSpeedIdx(parseInt(val, 10));
+  }, []);
+
   // Queries
   const { data: categories = [] } = useQuery<Category[]>({
     queryKey: ['audio-categories'],
@@ -522,6 +559,37 @@ export default function AudioScreen() {
     onError: (e: any) => showMessage({ message: e?.response?.data?.message ?? 'Failed', type: 'danger' }),
   });
 
+  // ─── Progress save ────────────────────────────────────────────────────────
+  const saveProgressMobile = useCallback(async () => {
+    const lesson = nowPlayingRef.current;
+    if (!lesson || !soundRef.current) return;
+    try {
+      const status = await soundRef.current.getStatusAsync();
+      if (!status.isLoaded) return;
+      const positionSec = Math.floor(status.positionMillis / 1000);
+      const elapsed = Math.floor((Date.now() - listenStartMsRef.current) / 1000);
+      totalListenSecRef.current += elapsed;
+      listenStartMsRef.current = Date.now();
+      const completed = status.positionMillis >= (status.durationMillis || 0) - 2000;
+      await api.post(`/audio/lessons/${lesson.id}/progress`, {
+        positionSec,
+        totalListenSec: totalListenSecRef.current,
+        completed,
+      });
+    } catch (_) {}
+  }, []);
+
+  // ─── Bookmark toggle ──────────────────────────────────────────────────────
+  const toggleBookmark = useCallback(async (lessonId: string) => {
+    try {
+      const res = await api.post(`/audio/lessons/${lessonId}/bookmark`);
+      const isBookmarked = res.data?.data?.bookmarked ?? false;
+      setBookmarks(prev => ({ ...prev, [lessonId]: isBookmarked }));
+    } catch (_) {
+      showMessage({ message: 'Bookmark failed', type: 'danger' });
+    }
+  }, []);
+
   // Play a lesson
   const playLesson = useCallback(async (lesson: Lesson, list?: Lesson[]) => {
     const pl = list ?? lessons;
@@ -532,11 +600,15 @@ export default function AudioScreen() {
     setPosition(0);
     setDuration(0);
 
-    // Unload previous
+    // Unload previous — save progress first
     if (soundRef.current) {
+      await saveProgressMobile();
       try { await soundRef.current.unloadAsync(); } catch {}
       soundRef.current = null;
     }
+    // Reset progress tracking for new lesson
+    totalListenSecRef.current = 0;
+    listenStartMsRef.current = Date.now();
 
     // Configure audio session (iOS silent mode, background audio)
     try {
@@ -580,6 +652,24 @@ export default function AudioScreen() {
       );
       soundRef.current = sound;
       if (status.isLoaded && status.isPlaying) setIsPlaying(true);
+
+      // Resume from last position
+      try {
+        const progRes = await api.get(`/audio/progress?courseId=${lesson.course.id}`);
+        const prog = (progRes.data?.data || []).find((p: LessonProgress) => p.lessonId === lesson.id);
+        if (prog && prog.lastPositionSec > 0) {
+          await sound.setPositionAsync(prog.lastPositionSec * 1000);
+        }
+        if (prog && prog.totalListenSec > 0) {
+          totalListenSecRef.current = prog.totalListenSec;
+        }
+      } catch (_) {}
+
+      // Start progress interval
+      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+      listenStartMsRef.current = Date.now();
+      progressIntervalRef.current = setInterval(saveProgressMobile, 10000);
+
       // Step 3: fire-and-forget play count — do not block playback
       api.post(`/audio/lessons/${lesson.id}/play`).catch(() => {});
     } catch (e: any) {
@@ -587,7 +677,7 @@ export default function AudioScreen() {
       setNowPlaying(null);
       setIsPlaying(false);
     }
-  }, [lessons, speedIdx]);
+  }, [lessons, speedIdx, saveProgressMobile]);
 
   const handleToggle = useCallback(async () => {
     const sound = soundRef.current;
@@ -617,6 +707,11 @@ export default function AudioScreen() {
   }, [playIdx, playlist, playLesson]);
 
   const handleClose = useCallback(async () => {
+    if (progressIntervalRef.current) {
+      clearInterval(progressIntervalRef.current);
+      progressIntervalRef.current = null;
+    }
+    await saveProgressMobile();
     if (soundRef.current) {
       try {
         await soundRef.current.stopAsync();
@@ -628,11 +723,12 @@ export default function AudioScreen() {
     setIsPlaying(false);
     setPosition(0);
     setDuration(0);
-  }, []);
+  }, [saveProgressMobile]);
 
   const handleSpeedCycle = useCallback(async () => {
     const next = (speedIdx + 1) % SPEEDS.length;
     setSpeedIdx(next);
+    setStoredString('halqa-audio-speed-idx', String(next));
     if (soundRef.current) {
       try { await soundRef.current.setRateAsync(SPEEDS[next], true); } catch {}
     }
@@ -640,7 +736,12 @@ export default function AudioScreen() {
 
   // Cleanup on unmount
   useEffect(() => {
-    return () => { soundRef.current?.unloadAsync(); };
+    return () => {
+      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+      saveProgressMobile();
+      soundRef.current?.unloadAsync();
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Group lessons by course
@@ -767,6 +868,8 @@ export default function AudioScreen() {
                       { text: 'Cancel', style: 'cancel' },
                       { text: 'Delete', style: 'destructive', onPress: () => deleteMutation.mutate(l.id) },
                     ])}
+                    bookmarked={bookmarks[l.id]}
+                    onToggleBookmark={() => toggleBookmark(l.id)}
                   />
                 ))}
               </View>

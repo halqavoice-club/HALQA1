@@ -361,6 +361,9 @@ model User {
   pkStats            PKUserStats?       @relation("PKUserStats")
   pkAchievements     PKUserAchievement[] @relation("PKUserAchievement")
   pkMissionProgress  PKMissionProgress[] @relation("PKMissionProgress")
+  // Audio learning layer
+  audioProgress      AudioLessonProgress[]
+  audioBookmarks     AudioBookmark[]
 
   @@index([email])
   @@index([schoolId])
@@ -1164,6 +1167,7 @@ model AudioCourse {
   updatedAt   DateTime @updatedAt
 
   lessons     AudioLesson[]
+  progress    AudioLessonProgress[]
 
   @@index([schoolId])
   @@index([categoryId])
@@ -1191,15 +1195,57 @@ model AudioLesson {
   orderIndex  Int      @default(0)
   isPublished Boolean  @default(true)
   playCount   Int      @default(0)
+  downloadCount Int    @default(0)
   deletedAt   DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  progress    AudioLessonProgress[]
+  bookmarks   AudioBookmark[]
 
   @@index([schoolId])
   @@index([courseId])
   @@index([categoryId])
   @@index([teacherId])
   @@map("audio_lessons")
+}
+
+model AudioLessonProgress {
+  id              String      @id @default(uuid())
+  userId          String
+  lessonId        String
+  courseId        String
+  schoolId        String
+  lastPositionSec Int         @default(0)
+  totalListenSec  Int         @default(0)
+  completedAt     DateTime?
+  lastPlayedAt    DateTime    @default(now())
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson  AudioLesson  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  course  AudioCourse  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId])
+  @@index([userId, courseId])
+  @@index([schoolId])
+  @@map("audio_lesson_progress")
+}
+
+model AudioBookmark {
+  id        String      @id @default(uuid())
+  userId    String
+  lessonId  String
+  schoolId  String
+  createdAt DateTime    @default(now())
+
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson  AudioLesson  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId])
+  @@index([userId, schoolId])
+  @@map("audio_bookmarks")
 }
 
 // ─── VOICE CLUB ───────────────────────────────────────────────────────────────
