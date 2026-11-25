@@ -30,7 +30,7 @@ import { resolveMediaUrl } from '@/lib/media'
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Category { id: string; name: string; slug: string; description?: string; isDefault: boolean; isCustom: boolean; _count?: { courses: number; lessons: number } }
 interface Course { id: string; title: string; description?: string; category: Category; teacher: any; _count?: { lessons: number } }
-interface Lesson { id: string; title: string; description?: string; audioUrl: string; duration?: number; fileSize: number; playCount: number; course: { id: string; title: string }; category: Category; teacher: any; createdAt: string }
+interface Lesson { id: string; title: string; description?: string; audioUrl: string; duration?: number; fileSize: number; playCount: number; isPublished: boolean; course: { id: string; title: string }; category: Category; teacher: any; createdAt: string }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function formatDuration(seconds?: number) {
@@ -88,9 +88,13 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
     if (!audio) return
     audio.src = resolveMediaUrl(lesson.audioUrl)
     audio.load()
-    audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+    audio.play().then(() => {
+      setPlaying(true)
+      // Step 3: fire-and-forget play count — do not block playback
+      api.post(`/audio/lessons/${lesson.id}/play`).catch(() => {})
+    }).catch(() => setPlaying(false))
     return () => { audio.pause() }
-  }, [lesson.audioUrl, apiBase])
+  }, [lesson.audioUrl, lesson.id, apiBase])
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = speed
@@ -208,9 +212,9 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
 }
 
 // ─── Lesson Card ──────────────────────────────────────────────────────────────
-function LessonCard({ lesson, onPlay, isPlaying, canEdit, onDelete, onEdit }: {
+function LessonCard({ lesson, onPlay, isPlaying, canEdit, onDelete, onEdit, onTogglePublish }: {
   lesson: Lesson; onPlay: () => void; isPlaying: boolean
-  canEdit: boolean; onDelete: () => void; onEdit: () => void
+  canEdit: boolean; onDelete: () => void; onEdit: () => void; onTogglePublish: () => void
 }) {
   return (
     <div className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${isPlaying ? 'bg-halqa-50 border-halqa-300 ring-1 ring-halqa-300' : 'bg-white border-gray-100 hover:border-halqa-200 hover:shadow-sm'}`}>
@@ -226,6 +230,9 @@ function LessonCard({ lesson, onPlay, isPlaying, canEdit, onDelete, onEdit }: {
           </span>
           <span className="text-xs text-gray-400">{formatFileSize(lesson.fileSize)}</span>
           <Badge className={`text-xs border ${catColor(lesson.category?.slug)}`}>{lesson.category?.name}</Badge>
+          {!lesson.isPublished && (
+            <Badge variant="outline" className="text-xs bg-amber-50 text-amber-700 border-amber-300">Draft</Badge>
+          )}
         </div>
         {lesson.description && <p className="text-xs text-gray-400 mt-0.5 truncate">{lesson.description}</p>}
       </div>
@@ -233,6 +240,13 @@ function LessonCard({ lesson, onPlay, isPlaying, canEdit, onDelete, onEdit }: {
         <span className="text-xs text-gray-400 hidden md:block">{lesson.playCount} plays</span>
         {canEdit && (
           <>
+            <button
+              onClick={onTogglePublish}
+              className={`p-1.5 rounded-lg transition-colors text-xs font-medium ${lesson.isPublished ? 'hover:bg-amber-50 text-green-600 hover:text-amber-600' : 'hover:bg-green-50 text-amber-600 hover:text-green-600'}`}
+              title={lesson.isPublished ? 'Unpublish' : 'Publish'}
+            >
+              {lesson.isPublished ? '✓' : '○'}
+            </button>
             <button onClick={onEdit} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors">
               <Edit className="w-3.5 h-3.5" />
             </button>
@@ -362,12 +376,24 @@ export default function AudioPage() {
     }
     setUploading(true)
     try {
+      // Step 4: auto-detect duration before posting
+      const audioEl = document.createElement('audio')
+      audioEl.src = URL.createObjectURL(uploadFile)
+      await new Promise<void>(resolve => {
+        audioEl.onloadedmetadata = () => resolve()
+        audioEl.onerror = () => resolve()
+      })
+      const detectedDuration = Math.round(audioEl.duration) || null
+      URL.revokeObjectURL(audioEl.src)
+
       const fd = new FormData()
       fd.append('audio', uploadFile)
       fd.append('title', uploadForm.title)
       fd.append('description', uploadForm.description)
       fd.append('courseId', uploadForm.courseId)
       if (uploadForm.categoryId) fd.append('categoryId', uploadForm.categoryId)
+      // Step 4: append detected duration
+      fd.append('duration', String(detectedDuration ?? ''))
 
       // Post to the streaming upload proxy route — avoids Next.js rewrite
       // buffering which caps multipart bodies at ~10 MB regardless of config.
@@ -563,6 +589,10 @@ export default function AudioPage() {
                         canEdit={canUpload && (isAdmin || lesson.teacher?.user?.id === user?.id)}
                         onDelete={() => setDeleteLessonId(lesson.id)}
                         onEdit={() => { setEditLesson(lesson); setEditForm({ title: lesson.title, description: lesson.description || '' }) }}
+                        onTogglePublish={async () => {
+                          await api.put(`/audio/lessons/${lesson.id}`, { isPublished: !lesson.isPublished })
+                          queryClient.invalidateQueries({ queryKey: ['audio-lessons'] })
+                        }}
                       />
                     ))}
                   </div>
@@ -688,6 +718,10 @@ export default function AudioPage() {
                       canEdit={true}
                       onDelete={() => setDeleteLessonId(lesson.id)}
                       onEdit={() => { setEditLesson(lesson); setEditForm({ title: lesson.title, description: lesson.description || '' }) }}
+                      onTogglePublish={async () => {
+                        await api.put(`/audio/lessons/${lesson.id}`, { isPublished: !lesson.isPublished })
+                        queryClient.invalidateQueries({ queryKey: ['audio-lessons'] })
+                      }}
                     />
                   ))}
                 {lessons.filter(l => isAdmin || l.teacher?.user?.id === user?.id).length === 0 && (

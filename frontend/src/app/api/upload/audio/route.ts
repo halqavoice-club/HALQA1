@@ -29,11 +29,7 @@ export async function POST(request: Request) {
     const contentType = request.headers.get('content-type')  || ''
     const claimedLen  = Number(request.headers.get('content-length') || '0')
 
-    // Log for diagnostics — remove after confirmed working
-    console.log(`[upload-proxy] received body=${bodyBuffer.length} bytes, claimed=${claimedLen} bytes`)
-
     if (claimedLen > 0 && bodyBuffer.length < claimedLen * 0.9) {
-      console.error(`[upload-proxy] body truncated: got ${bodyBuffer.length} of ${claimedLen} bytes`)
       return Response.json(
         { success: false, message: `Upload body was truncated by the proxy layer (${bodyBuffer.length} of ${claimedLen} bytes received). Try uploading directly.` },
         { status: 413 }

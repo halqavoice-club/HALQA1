@@ -107,9 +107,14 @@ async function listCourses(req, res, next) {
     const schoolId = (req.schoolId || req.user.schoolId);
     const { skip, ...pagination } = getPagination(page, limit);
 
+    // Step 2: filter by isPublished for students/guardians
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+
     const where = {
       deletedAt: null,
-      ...(schoolId && { schoolId })
+      ...(schoolId && { schoolId }),
+      ...(isLimitedRole && { isPublished: true }),
     };
     if (categoryId) where.categoryId = categoryId;
     if (teacherId) where.teacherId = teacherId;
@@ -136,8 +141,9 @@ async function listCourses(req, res, next) {
 
 async function getCourse(req, res, next) {
   try {
+    // Step 1: add deletedAt: null to enforce soft-delete
     const course = await prisma.audioCourse.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, deletedAt: null },
       include: {
         category: true,
         teacher: { include: { user: { select: { firstName: true, lastName: true, avatarUrl: true } } } },
@@ -151,6 +157,14 @@ async function getCourse(req, res, next) {
       }
     });
     if (!course) return errorResponse(res, 'Course not found', 404);
+
+    // Step 2: filter lessons by isPublished for students/guardians
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+    if (isLimitedRole) {
+      course.lessons = course.lessons.filter(l => l.isPublished);
+    }
+
     return successResponse(res, course);
   } catch (error) { next(error); }
 }
@@ -194,7 +208,8 @@ async function createCourse(req, res, next) {
 async function updateCourse(req, res, next) {
   try {
     const { title, description, categoryId, isPublished } = req.body;
-    const course = await prisma.audioCourse.findUnique({ where: { id: req.params.id } });
+    // Step 1: add deletedAt: null to enforce soft-delete
+    const course = await prisma.audioCourse.findUnique({ where: { id: req.params.id, deletedAt: null } });
     if (!course) return errorResponse(res, 'Course not found', 404);
 
     // Teachers can only edit their own
@@ -215,7 +230,8 @@ async function updateCourse(req, res, next) {
 
 async function deleteCourse(req, res, next) {
   try {
-    const course = await prisma.audioCourse.findUnique({ where: { id: req.params.id } });
+    // Step 1: add deletedAt: null to enforce soft-delete
+    const course = await prisma.audioCourse.findUnique({ where: { id: req.params.id, deletedAt: null } });
     if (!course) return errorResponse(res, 'Course not found', 404);
 
     // F-6 FIX: Use effectiveRole for delete course auth.
@@ -238,9 +254,14 @@ async function listLessons(req, res, next) {
     const schoolId = (req.schoolId || req.user.schoolId);
     const { skip, ...pagination } = getPagination(page, limit);
 
+    // Step 2: filter by isPublished for students/guardians
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
+
     const where = {
       deletedAt: null,
-      ...(schoolId && { schoolId })
+      ...(schoolId && { schoolId }),
+      ...(isLimitedRole && { isPublished: true }),
     };
     if (courseId) where.courseId = courseId;
     if (categoryId) where.categoryId = categoryId;
@@ -268,8 +289,9 @@ async function listLessons(req, res, next) {
 
 async function getLesson(req, res, next) {
   try {
+    // Step 1: add deletedAt: null to enforce soft-delete
     const lesson = await prisma.audioLesson.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, deletedAt: null },
       include: {
         course: { select: { id: true, title: true } },
         category: { select: { id: true, name: true } },
@@ -278,13 +300,25 @@ async function getLesson(req, res, next) {
     });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
 
-    // Increment play count
+    return successResponse(res, lesson);
+  } catch (error) { next(error); }
+}
+
+// Step 3: dedicated play count endpoint
+async function playLesson(req, res, next) {
+  try {
+    // Check lesson exists and is not soft-deleted
+    const lesson = await prisma.audioLesson.findUnique({
+      where: { id: req.params.id, deletedAt: null },
+    });
+    if (!lesson) return errorResponse(res, 'Lesson not found', 404);
+
     await prisma.audioLesson.update({
       where: { id: req.params.id },
-      data: { playCount: { increment: 1 } }
+      data: { playCount: { increment: 1 } },
     });
 
-    return successResponse(res, lesson);
+    return successResponse(res, { success: true });
   } catch (error) { next(error); }
 }
 
@@ -293,6 +327,8 @@ async function uploadLesson(req, res, next) {
     if (!req.file) return errorResponse(res, 'Audio file required', 400);
 
     const { title, description, courseId, categoryId, orderIndex } = req.body;
+    // Step 4: read duration from body
+    const duration = req.body.duration ? parseInt(req.body.duration, 10) : null;
     const schoolId = (req.schoolId || req.user.schoolId);
 
     const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id } });
@@ -338,6 +374,7 @@ async function uploadLesson(req, res, next) {
         originalName: req.file.originalname,
         mimeType:     req.file.mimetype,
         fileSize:     req.file.size,
+        duration:     duration,
         orderIndex:   orderIndex ? parseInt(orderIndex) : 0,
       },
       include: {
@@ -354,7 +391,8 @@ async function uploadLesson(req, res, next) {
 async function updateLesson(req, res, next) {
   try {
     const { title, description, orderIndex, isPublished } = req.body;
-    const lesson = await prisma.audioLesson.findUnique({ where: { id: req.params.id } });
+    // Step 1: add deletedAt: null to enforce soft-delete
+    const lesson = await prisma.audioLesson.findUnique({ where: { id: req.params.id, deletedAt: null } });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
 
     // F-6 FIX: Use effectiveRole for update lesson auth.
@@ -366,7 +404,14 @@ async function updateLesson(req, res, next) {
 
     const updated = await prisma.audioLesson.update({
       where: { id: req.params.id },
-      data: { title, description, orderIndex: orderIndex ? parseInt(orderIndex) : undefined, isPublished }
+      data: {
+        title,
+        description,
+        // Step 7: fix falsy-zero bug — explicitly check for undefined/null/empty string
+        orderIndex: (orderIndex !== undefined && orderIndex !== null && orderIndex !== '') ? parseInt(orderIndex, 10) : undefined,
+        // Step 9: isPublished toggle — already destructured above, include explicitly
+        isPublished: isPublished !== undefined ? Boolean(isPublished) : undefined,
+      }
     });
     return successResponse(res, updated, 'Lesson updated');
   } catch (error) { next(error); }
@@ -374,7 +419,8 @@ async function updateLesson(req, res, next) {
 
 async function deleteLesson(req, res, next) {
   try {
-    const lesson = await prisma.audioLesson.findUnique({ where: { id: req.params.id } });
+    // Step 1: add deletedAt: null to enforce soft-delete
+    const lesson = await prisma.audioLesson.findUnique({ where: { id: req.params.id, deletedAt: null } });
     if (!lesson) return errorResponse(res, 'Lesson not found', 404);
 
     // F-6 FIX: Use effectiveRole for delete lesson auth.
@@ -399,8 +445,62 @@ async function deleteLesson(req, res, next) {
   } catch (error) { next(error); }
 }
 
+// Step 8: lesson reordering handler
+async function reorderLessons(req, res, next) {
+  try {
+    const courseId = req.params.id;
+    const lessons = req.body.lessons; // array of { id, orderIndex }
+
+    if (!Array.isArray(lessons) || lessons.length === 0) {
+      return errorResponse(res, 'lessons array is required', 400);
+    }
+
+    const schoolId = (req.schoolId || req.user.schoolId);
+    const ids = lessons.map(l => l.id);
+
+    // Validate all lesson IDs belong to this course and school
+    const existing = await prisma.audioLesson.findMany({
+      where: {
+        id: { in: ids },
+        courseId,
+        deletedAt: null,
+        course: { schoolId: schoolId || undefined },
+      },
+      select: { id: true },
+    });
+
+    if (existing.length !== ids.length) {
+      return errorResponse(res, 'One or more lesson IDs are invalid or do not belong to this course', 400);
+    }
+
+    // Update all orderIndex values in a transaction
+    await prisma.$transaction(
+      lessons.map(l =>
+        prisma.audioLesson.update({
+          where: { id: l.id },
+          data: { orderIndex: l.orderIndex },
+        })
+      )
+    );
+
+    // Return updated lessons ordered by orderIndex
+    const updated = await prisma.audioLesson.findMany({
+      where: { courseId, deletedAt: null },
+      orderBy: { orderIndex: 'asc' },
+      include: {
+        course: { select: { id: true, title: true } },
+        category: { select: { id: true, name: true, slug: true } },
+        teacher: { include: { user: { select: { firstName: true, lastName: true } } } },
+      },
+    });
+
+    return successResponse(res, updated, 'Lesson order updated');
+  } catch (error) { next(error); }
+}
+
 module.exports = {
   listCategories, createCategory, deleteCategory,
   listCourses, getCourse, createCourse, updateCourse, deleteCourse,
-  listLessons, getLesson, uploadLesson, updateLesson, deleteLesson
+  listLessons, getLesson, playLesson, uploadLesson, updateLesson, deleteLesson,
+  reorderLessons,
 };

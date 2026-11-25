@@ -9,7 +9,8 @@ const { eduMember, eduStaff, eduAdmin } = require('../middleware/educationAuth')
 const {
   listCategories, createCategory, deleteCategory,
   listCourses, getCourse, createCourse, updateCourse, deleteCourse,
-  listLessons, getLesson, uploadLesson, updateLesson, deleteLesson
+  listLessons, getLesson, playLesson, uploadLesson, updateLesson, deleteLesson,
+  reorderLessons
 } = require('../controllers/audio.controller');
 
 const audioFilter = (req, file, cb) => {
@@ -46,11 +47,23 @@ router.delete('/courses/:id', ...eduStaff, deleteCourse);
 // ─── LESSONS ─────────────────────────────────────────────────────────────────
 router.get('/lessons',     ...eduMember, listLessons);
 router.get('/lessons/:id', ...eduMember, getLesson);
+router.post('/lessons/:id/play', ...eduMember, playLesson);
 router.post('/lessons', ...eduStaff, upload.single('audio'),
   [body('title').trim().notEmpty(), body('courseId').notEmpty()], validate,
   uploadLesson
 );
 router.put('/lessons/:id',    ...eduStaff, updateLesson);
 router.delete('/lessons/:id', ...eduStaff, deleteLesson);
+
+// ─── LESSON REORDERING ───────────────────────────────────────────────────────
+router.put('/courses/:id/lessons/order', ...eduStaff,
+  [
+    body('lessons').isArray({ min: 1 }).withMessage('lessons must be a non-empty array'),
+    body('lessons.*.id').isUUID().withMessage('Each lesson must have a valid id'),
+    body('lessons.*.orderIndex').isInt({ min: 0 }).withMessage('Each lesson must have a non-negative integer orderIndex'),
+  ],
+  validate,
+  reorderLessons
+);
 
 module.exports = router;

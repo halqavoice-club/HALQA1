@@ -25,7 +25,7 @@ interface Category { id: string; name: string; slug: string; _count?: { lessons:
 interface Course   { id: string; title: string; category: Category }
 interface Lesson {
   id: string; title: string; description?: string; audioUrl: string;
-  duration?: number; fileSize: number; playCount: number;
+  duration?: number; fileSize: number; playCount: number; isPublished?: boolean;
   course: Course; category: Category;
   teacher: { user: { id: string; firstName: string; lastName: string } };
   createdAt: string;
@@ -226,18 +226,31 @@ function UploadTab() {
       // Use FileSystem.uploadAsync for multipart upload with progress tracking
       const baseUrl = api.defaults.baseURL ?? '';
       const token   = (await import('@/store/auth.store')).useAuthStore.getState().accessToken ?? '';
+      // Step 6: get activeSchoolId for x-school-id header
+      const { useSchoolStore } = await import('@/store/school.store');
+      const activeSchoolId = useSchoolStore.getState().activeSchoolId;
       const url     = `${baseUrl}/audio/lessons`;
+
+      // Step 4: convert duration from ms to seconds (expo-document-picker returns ms if available)
+      const fileAsAny = pickedFile as any;
+      const durationSeconds = fileAsAny.duration ? Math.round(fileAsAny.duration / 1000) : 0;
+
+      const uploadHeaders: Record<string, string> = { Authorization: `Bearer ${token}` };
+      // Step 6: add x-school-id when available
+      if (activeSchoolId) uploadHeaders['x-school-id'] = activeSchoolId;
 
       const uploadResult = await FileSystem.uploadAsync(url, pickedFile.uri, {
         httpMethod: 'POST',
         uploadType: 1 as any, // MULTIPART = 1 in expo-file-system
         fieldName: 'audio',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: uploadHeaders,
         parameters: {
           title: title.trim(),
           description: description.trim(),
           courseId,
           ...(categoryId ? { categoryId } : {}),
+          // Step 4: include duration if detected
+          ...(durationSeconds > 0 ? { duration: String(durationSeconds) } : {}),
         },
         mimeType: pickedFile.mimeType ?? 'audio/mpeg',
       });
@@ -567,6 +580,8 @@ export default function AudioScreen() {
       );
       soundRef.current = sound;
       if (status.isLoaded && status.isPlaying) setIsPlaying(true);
+      // Step 3: fire-and-forget play count — do not block playback
+      api.post(`/audio/lessons/${lesson.id}/play`).catch(() => {});
     } catch (e: any) {
       showMessage({ message: e?.message ?? 'Failed to load audio', type: 'danger' });
       setNowPlaying(null);
