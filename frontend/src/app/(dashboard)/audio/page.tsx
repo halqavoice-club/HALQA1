@@ -107,7 +107,7 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
   }
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-50 bg-halqa-900 text-white shadow-2xl border-t border-halqa-700">
+    <div className="fixed bottom-16 md:bottom-0 left-0 right-0 z-[60] bg-halqa-900 text-white shadow-2xl border-t border-halqa-700">
       <audio
         ref={audioRef}
         onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
@@ -127,7 +127,7 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
         </div>
       </div>
 
-      <div className="flex items-center gap-3 px-4 pb-3 pt-1">
+      <div className="flex items-center gap-3 px-4 pb-3 pt-1 md:pb-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
         {/* Track info */}
         <div className="flex items-center gap-3 flex-1 min-w-0">
           <div className="w-10 h-10 bg-halqa-700 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -397,7 +397,7 @@ export default function AudioPage() {
   })
 
   return (
-    <div className={`space-y-6 ${nowPlaying ? 'pb-28' : ''}`}>
+    <div className={`space-y-6 ${nowPlaying ? 'pb-44 md:pb-28' : 'pb-4 md:pb-0'}`}>
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
