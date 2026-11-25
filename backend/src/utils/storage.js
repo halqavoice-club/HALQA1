@@ -135,11 +135,11 @@ function getLocalUrl(key) {
   return `/uploads/${key}`;
 }
 
-function saveLocalFile(buffer, key) {
+async function saveLocalFile(buffer, key) {
   const fullPath = path.join(process.cwd(), 'uploads', key);
   const dir      = path.dirname(fullPath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(fullPath, buffer);
+  await fs.promises.mkdir(dir, { recursive: true });
+  await fs.promises.writeFile(fullPath, buffer);
   return getLocalUrl(key);
 }
 
@@ -362,7 +362,7 @@ async function saveFile(buffer, filename, mimeType, folder = 'uploads') {
   }
 
   // Local (development)
-  const url = saveLocalFile(buffer, key);
+  const url = await saveLocalFile(buffer, key);
   logger.debug(`[storage] Saved locally: ${key}`);
   return { url, key, storageType: 'local' };
 }

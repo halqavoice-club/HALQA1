@@ -49,6 +49,12 @@ const nextConfig = {
   // Code splitting
   experimental: {
     optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],
+    // Raise the Next.js rewrite proxy body limit so audio uploads up to 50 MB
+    // can pass through the /api/v1/* → backend rewrite without being killed
+    // by Next.js's default ~4 MB body cap.
+    serverActions: {
+      bodySizeLimit: '52mb',
+    },
   },
   // ── Permissions-Policy header ────────────────────────────────────────────────
   // AUDIT-043-SEC FIX: Removed the duplicate headers() block that was setting
