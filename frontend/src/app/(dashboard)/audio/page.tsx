@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -69,6 +70,19 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
   const [volume, setVolume] = useState(1)
   const apiBase = ''  // resolveMediaUrl handles the prefix
 
+  // Responsive bottom offset: above mobile nav (64px + safe-area) on small screens,
+  // flush to viewport bottom on md+ where the mobile nav is hidden.
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  )
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)')
+    setIsMobile(mq.matches)
+    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches)
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
+  }, [])
+
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
@@ -107,7 +121,11 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
   }
 
   return (
-    <div className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] md:bottom-0 left-0 right-0 z-[60] bg-halqa-900 text-white shadow-2xl border-t border-halqa-700">
+    <div
+      className="fixed left-0 right-0 z-[60] bg-halqa-900 text-white shadow-2xl border-t border-halqa-700"
+      style={{
+        bottom: isMobile ? 'calc(4rem + env(safe-area-inset-bottom, 0px))' : '0',
+      }}>
       <audio
         ref={audioRef}
         onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
@@ -177,7 +195,10 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev }: {
           </button>
         </div>
 
-        {/* Close — always visible */}
+        {/* Download + Close — always visible */}
+        <button onClick={handleDownload} className="p-2 rounded-full hover:bg-halqa-700 transition-colors md:hidden flex-shrink-0" title="Download">
+          <Download className="w-4 h-4 text-halqa-400" />
+        </button>
         <button onClick={onClose} className="p-2 rounded-full hover:bg-halqa-700 transition-colors flex-shrink-0">
           <X className="w-4 h-4 text-halqa-400" />
         </button>
@@ -348,7 +369,29 @@ export default function AudioPage() {
       fd.append('courseId', uploadForm.courseId)
       if (uploadForm.categoryId) fd.append('categoryId', uploadForm.categoryId)
 
-      await api.post('/audio/lessons', fd)
+      // Post to the streaming upload proxy route — avoids Next.js rewrite
+      // buffering which caps multipart bodies at ~10 MB regardless of config.
+      // /api/upload/audio streams the body directly to the backend (50 MB limit).
+      const token = typeof window !== 'undefined'
+        ? (() => { try { const { useAuthStore } = require('@/store/auth.store'); return useAuthStore.getState().getAccessToken() } catch { return null } })()
+        : null
+      const schoolId = typeof window !== 'undefined'
+        ? (() => { try { const { useSchoolStore } = require('@/store/school.store'); return useSchoolStore.getState().activeSchoolId } catch { return null } })()
+        : null
+
+      const uploadHeaders: Record<string, string> = {}
+      if (token) uploadHeaders['Authorization'] = `Bearer ${token}`
+      if (schoolId) uploadHeaders['x-school-id'] = schoolId
+
+      const res = await fetch('/api/upload/audio', {
+        method: 'POST',
+        headers: uploadHeaders,
+        body: fd,
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ message: 'Upload failed' }))
+        throw Object.assign(new Error(err.message || 'Upload failed'), { response: { data: err } })
+      }
       toast({ title: 'Audio lesson uploaded successfully' })
       queryClient.invalidateQueries({ queryKey: ['audio-lessons'] })
       setUploadFile(null)
@@ -771,15 +814,16 @@ export default function AudioPage() {
         </div>
       )}
 
-      {/* ── AUDIO PLAYER ── */}
-      {nowPlaying && (
+      {/* ── AUDIO PLAYER — rendered via portal to escape overflow-y-auto clip ── */}
+      {nowPlaying && typeof document !== 'undefined' && createPortal(
         <AudioPlayer
           lesson={nowPlaying}
           onClose={() => setNowPlaying(null)}
           playlist={playlistLessons}
           onNext={playIndex < playlistLessons.length - 1 ? playNext : undefined}
           onPrev={playIndex > 0 ? playPrev : undefined}
-        />
+        />,
+        document.body
       )}
 
       <ConfirmDialog

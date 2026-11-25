@@ -151,3 +151,14 @@
 .mobile-content-bottom {
   padding-bottom: calc(4rem + env(safe-area-inset-bottom));
 }
+
+/* Audio player sticky bar — sits above the mobile nav (64px) + safe-area inset.
+   On desktop (md+) the mobile nav is hidden so the player sits at bottom-0. */
+.audio-player-bottom {
+  bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 768px) {
+  .audio-player-bottom {
+    bottom: 0;
+  }
+}

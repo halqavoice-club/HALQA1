@@ -5,7 +5,9 @@ import axios from 'axios'
 const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1',
   withCredentials: true,
-  timeout: 30000,
+  timeout: 120000,         // 2 min — large audio uploads can be slow on mobile connections
+  maxBodyLength: Infinity, // explicitly no cap (axios default is -1 = unlimited, but be explicit)
+  maxContentLength: Infinity,
   // Note: Content-Type is NOT set globally here.
   // For JSON requests (default), axios sets it to 'application/json' automatically.
   // For FormData requests (file uploads), axios sets 'multipart/form-data; boundary=...'

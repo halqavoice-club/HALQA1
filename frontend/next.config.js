@@ -63,6 +63,10 @@ const nextConfig = {
       bodySizeLimit: '52mb',
     },
   },
+  // Raise the global HTTP body limit for ALL Next.js routes/handlers.
+  // Default is 10MB — this was silently truncating multipart uploads above that.
+  // See: https://nextjs.org/docs/app/api-reference/config/next-config-js/middlewareClientMaxBodySize
+  middlewareClientMaxBodySize: 52 * 1024 * 1024, // 52 MB in bytes
   // ── Permissions-Policy header ────────────────────────────────────────────────
   // AUDIT-043-SEC FIX: Removed the duplicate headers() block that was setting
   // Permissions-Policy from next.config.js.
