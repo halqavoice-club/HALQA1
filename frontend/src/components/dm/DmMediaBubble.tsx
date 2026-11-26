@@ -131,6 +131,32 @@ export function DmMediaBubble({ msg, isMe }: Props) {
     )
   }
 
+  // DM-T-01 FIX: LIVE_CLASS_SHARE — render a simple card with live class context.
+  // Analogous to VOICE_ROOM_SHARE but for live class sessions.
+  // refEntityId holds the live class UUID; body is an optional note from sender.
+  if (msgType === 'LIVE_CLASS_SHARE') {
+    return (
+      <div className={cn(
+        'flex flex-col gap-1 px-3 py-2.5 rounded-xl min-w-[160px] max-w-[260px]',
+        isMe ? 'bg-green-600/20' : 'bg-gray-100'
+      )}>
+        <div className="flex items-center gap-2">
+          <span className="text-lg">🎓</span>
+          <div className="flex flex-col min-w-0">
+            <span className={cn('text-xs font-semibold', isMe ? 'text-gray-800' : 'text-gray-800')}>
+              Live Class
+            </span>
+            {body && (
+              <span className={cn('text-[11px] truncate', isMe ? 'text-gray-600' : 'text-gray-500')}>
+                {body}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   // Legacy: if msgType is TEXT but body looks like a URL, render as link
   if (msgType === 'TEXT' || !msgType) {
     if (!body) return null

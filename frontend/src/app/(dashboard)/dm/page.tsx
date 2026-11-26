@@ -634,32 +634,14 @@ function ChatContent() {
   }, [activeConvId])
 
   // ── Socket listeners ───────────────────────────────────────────────────────
+  // DM-S-01 FIX: Remove overlapping events that are already handled by the
+  // global useDmSocket hook (mounted once in dashboard layout).
+  // The global hook owns: dm:message, dm:delivered, dm:read, dm:typing_start, dm:typing_stop.
+  // This local effect handles ONLY page-specific events not covered by the global hook.
   useEffect(() => {
     const socket = getSocket()
     if (!socket) return
 
-    const onMessage = (data: { convId: string; message: DmMessage }) => {
-      const msg = normalizeDmMessage(data.message)
-      addMessage(data.convId, msg)
-      useDmStore.getState().updateConversationPreview(data.convId, msg)
-      if (data.convId !== activeConvId) useDmStore.getState().incrementUnread(data.convId)
-      else {
-        dmApi.markRead(data.convId).catch(() => {})
-        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-      }
-    }
-    const onDelivered = (data: { convId: string; messageIds: string[]; at: string }) =>
-      updateMessageStatus(data.convId, data.messageIds, 'DELIVERED', data.at ?? new Date().toISOString())
-    // BUG-3 FIX: Only mark outgoing messages (senderId === myId) as READ.
-    // Previously all messages in the conversation were marked READ, including
-    // incoming ones — which made received messages incorrectly show double-blue ticks.
-    const onRead = (data: { convId: string; readAt: string }) => {
-      const myId = user?.id
-      if (!myId) return
-      const msgs = useDmStore.getState().messages[data.convId] ?? []
-      const outgoingIds = msgs.filter(m => m.senderId === myId).map(m => m.id)
-      if (outgoingIds.length > 0) updateMessageStatus(data.convId, outgoingIds, 'READ', data.readAt)
-    }
     const onEdited = (data: { convId: string; messageId: string; newBody: string }) =>
       updateMessageBody(data.convId, data.messageId, data.newBody)
     // BUG-4 FIX: Receiver-only delete must NOT remove message from sender's UI.
@@ -669,33 +651,19 @@ function ChatContent() {
       if (!data.forEveryone && data.deletedBy !== user?.id) return
       removeMessage(data.convId, data.messageId)
     }
-    const onTypingStart = (data: { convId: string; userId: string }) =>
-      setTyping(data.convId, data.userId, true)
-    const onTypingStop = (data: { convId: string; userId: string }) =>
-      setTyping(data.convId, data.userId, false)
     const onReaction = (data: { convId: string; messageId: string; emoji: string; userId: string; action: 'added' | 'removed'; reaction: DmReaction | null }) =>
       updateReaction(data.convId, data.messageId, data.emoji, data.userId, data.action, data.reaction)
 
-    socket.on('dm:message',        onMessage)
-    socket.on('dm:delivered',      onDelivered)
-    socket.on('dm:read',           onRead)
-    socket.on('dm:message_edited', onEdited)
+    socket.on('dm:message_edited',  onEdited)
     socket.on('dm:message_deleted', onDeleted)
-    socket.on('dm:typing_start',   onTypingStart)
-    socket.on('dm:typing_stop',    onTypingStop)
-    socket.on('dm:reaction',       onReaction)
+    socket.on('dm:reaction',        onReaction)
 
     return () => {
-      socket.off('dm:message',        onMessage)
-      socket.off('dm:delivered',      onDelivered)
-      socket.off('dm:read',           onRead)
-      socket.off('dm:message_edited', onEdited)
+      socket.off('dm:message_edited',  onEdited)
       socket.off('dm:message_deleted', onDeleted)
-      socket.off('dm:typing_start',   onTypingStart)
-      socket.off('dm:typing_stop',    onTypingStop)
-      socket.off('dm:reaction',       onReaction)
+      socket.off('dm:reaction',        onReaction)
     }
-  }, [activeConvId, addMessage, updateMessageStatus, updateMessageBody, updateReaction, setTyping]) // eslint-disable-line
+  }, [updateMessageBody, updateReaction, removeMessage, user?.id]) // eslint-disable-line
 
   const filteredConvs   = convSearch
     ? conversations.filter(c => `${c.other.firstName} ${c.other.lastName}`.toLowerCase().includes(convSearch.toLowerCase()))

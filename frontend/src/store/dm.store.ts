@@ -22,7 +22,8 @@ export interface DmReplyTo {
   sender: DmUser
 }
 
-export type DmMsgType = 'TEXT' | 'IMAGE' | 'VIDEO' | 'GIF' | 'VOICE' | 'AUDIO' | 'FILE' | 'VOICE_ROOM_SHARE'
+// DM-T-01 FIX: added LIVE_CLASS_SHARE — mirrors dm.ts; keeps type parity with backend.
+export type DmMsgType = 'TEXT' | 'IMAGE' | 'VIDEO' | 'GIF' | 'VOICE' | 'AUDIO' | 'FILE' | 'VOICE_ROOM_SHARE' | 'LIVE_CLASS_SHARE'
 
 // ─── VoiceRoom data enriched by the server for VOICE_ROOM_SHARE messages ─────
 export interface VoiceRoomShareData {
@@ -155,10 +156,16 @@ export const useDmStore = create<DmState>((set, get) => ({
   messages: {},
   setMessages: (convId, msgs) => set(s => ({ messages: { ...s.messages, [convId]: msgs } })),
 
-  addMessage: (convId, msg) => set(s => ({
-    messages: {
-      ...s.messages,
-      [convId]: [...(s.messages[convId] ?? []), {
+  addMessage: (convId, msg) => set(s => {
+    // DM-S-01 FIX 2: deduplicate by message ID before appending.
+    // Prevents the same message appearing twice if two code paths fire (e.g.
+    // HTTP response addMessage and socket dm:message race).
+    const existing = s.messages[convId] ?? []
+    if (existing.some(m => m.id === msg.id)) return s
+    return {
+      messages: {
+        ...s.messages,
+        [convId]: [...existing, {
         ...msg,
         // Normalize createdAt to ISO string — socket may send Date objects
         createdAt: typeof msg.createdAt === 'string'
@@ -181,9 +188,10 @@ export const useDmStore = create<DmState>((set, get) => ({
         reactions: msg.reactions ?? [],
         replyTo:   msg.replyTo   ?? null,
         replyToId: msg.replyToId ?? null,
-      }]
+        }]
+      }
     }
-  })),
+  }),
 
   updateMessageStatus: (convId, msgIds, status, at) => set(s => ({
     messages: {

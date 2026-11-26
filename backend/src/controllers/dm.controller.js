@@ -20,6 +20,8 @@ const prisma = require('../utils/prisma');
 const { getIo } = require('../sockets');
 const { successResponse, errorResponse } = require('../utils/response');
 const { sendPush } = require('../utils/push');
+const { generateSignedUrl, extractKeyFromUrl, STORAGE_TYPE } = require('../utils/storage');
+const logger = require('../utils/logger');
 
 const ALLOW_NON_FRIENDS = process.env.ALLOW_DM_NON_FRIENDS === 'true';
 const PAGE_SIZE = 30;
@@ -27,6 +29,41 @@ const PAGE_SIZE = 30;
 const USER_SELECT = {
   id: true, firstName: true, lastName: true, avatarUrl: true, bio: true
 };
+
+// ─── DM-C-01 FIX: Media URL signing (fail-closed) ─────────────────────────────
+// Same pattern as groupChat signGroupMediaUrl (commit 43c6143):
+//   3600s TTL, pass-through for local storage, null on any failure.
+// Never returns the raw unsigned R2/CDN URL as a fallback.
+async function signDmMediaUrl(mediaUrl) {
+  if (!mediaUrl) return mediaUrl;
+  if (STORAGE_TYPE !== 'r2') return mediaUrl; // local dev — /uploads path, no signing
+  try {
+    const key = extractKeyFromUrl(mediaUrl);
+    if (!key) {
+      logger.warn('[dm] Cannot extract R2 key from mediaUrl — omitting from response');
+      return null;
+    }
+    return await generateSignedUrl(key, 3600); // 1 hour
+  } catch (err) {
+    logger.warn(`[dm] Failed to sign media URL: ${err.message}`);
+    return null; // fail-closed: never return unsigned R2 URL
+  }
+}
+
+/**
+ * Sign mediaUrl AND thumbnail fields on every message in an array.
+ * Shallow-copies each message — never mutates the DB record or the input.
+ */
+async function signDmMessageMediaUrls(messages) {
+  return Promise.all(messages.map(async (m) => {
+    if (!m.mediaUrl && !m.thumbnail) return m;
+    const [signedMediaUrl, signedThumbnail] = await Promise.all([
+      m.mediaUrl   ? signDmMediaUrl(m.mediaUrl)   : Promise.resolve(m.mediaUrl),
+      m.thumbnail  ? signDmMediaUrl(m.thumbnail)  : Promise.resolve(m.thumbnail),
+    ]);
+    return { ...m, mediaUrl: signedMediaUrl, thumbnail: signedThumbnail };
+  }));
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -137,6 +174,38 @@ async function areFriends(userA, userB) {
   return !!fr;
 }
 
+// ─── DM-I-01 FIX: reconcile unread counters on conversations list load ────────
+// Derives actual unread count from live DB query and corrects the counter field
+// if it has drifted by more than 0. Tolerance > 0 avoids unnecessary writes for
+// the common exact case. Updates are non-fatal (counter drift is cosmetic).
+async function reconcileUnread(meId, convId, isA) {
+  try {
+    const actual = await prisma.directMessage.count({
+      where: {
+        conversationId: convId,
+        receiverId:     meId,
+        status:         { not: 'READ' },
+        deletedByReceiver: false,
+      },
+    });
+    const conv = await prisma.dmConversation.findUnique({
+      where:  { id: convId },
+      select: { unreadA: true, unreadB: true },
+    });
+    if (!conv) return actual;
+    const stored = isA ? conv.unreadA : conv.unreadB;
+    if (stored !== actual) {
+      await prisma.dmConversation.update({
+        where: { id: convId },
+        data:  isA ? { unreadA: actual } : { unreadB: actual },
+      });
+    }
+    return actual;
+  } catch (_) {
+    return null; // reconcile failures are non-fatal
+  }
+}
+
 // ─── GET /dm/conversations ────────────────────────────────────────────────────
 async function getConversations(req, res, next) {
   try {
@@ -151,9 +220,15 @@ async function getConversations(req, res, next) {
       orderBy: { lastMessageAt: 'desc' }
     });
 
-    const result = convs.map(c => {
+    // DM-I-01: reconcile unread counters in parallel (eventual consistency)
+    const reconciledCounts = await Promise.all(
+      convs.map(c => reconcileUnread(meId, c.id, c.userAId === meId))
+    );
+
+    const result = convs.map((c, i) => {
       const other = c.userAId === meId ? c.userB : c.userA;
-      const unread = c.userAId === meId ? c.unreadA : c.unreadB;
+      // Use reconciled count if available, fall back to stored counter
+      const unread = reconciledCounts[i] ?? (c.userAId === meId ? c.unreadA : c.unreadB);
       return {
         id:            c.id,
         other,
@@ -278,7 +353,10 @@ async function getMessages(req, res, next) {
       return m;
     });
 
-    return successResponse(res, enriched.reverse());
+    // DM-C-01: sign mediaUrl + thumbnail on the HTTP response (shallow copy — DB record untouched)
+    const signed = await signDmMessageMediaUrls(enriched);
+
+    return successResponse(res, signed.reverse());
   } catch (err) { next(err); }
 }
 
@@ -288,7 +366,7 @@ async function sendMessage(req, res, next) {
     const meId   = req.user.id;
     const convId = req.params.convId;
     const {
-      body, storyId, replyToId,
+      body, storyId, replyToId, clientMsgId,
       // Phase 4 media fields
       msgType = 'TEXT',
       mediaUrl, mimeType, fileSize, fileName, duration, width, height, thumbnail,
@@ -386,6 +464,22 @@ async function sendMessage(req, res, next) {
       }
     }
 
+    // DM-I-02: idempotency — if clientMsgId already exists for this sender, return the existing message
+    if (clientMsgId) {
+      const existing = await prisma.directMessage.findFirst({
+        where: { clientMsgId, senderId: meId },
+        include: {
+          sender:    { select: USER_SELECT },
+          replyTo:   { include: { sender: { select: USER_SELECT } } },
+          reactions: true,
+        },
+      });
+      if (existing) {
+        const signedExisting = (await signDmMessageMediaUrls([existing]))[0];
+        return successResponse(res, signedExisting, 'Message sent', 200);
+      }
+    }
+
     const message = await prisma.directMessage.create({
       data: {
         id:             uuidv4(),
@@ -408,6 +502,8 @@ async function sendMessage(req, res, next) {
         status:         'SENT',
         storyId:        storyId || null,
         replyToId:      replyToId || null,
+        // DM-I-02: store client-provided idempotency key (null if not supplied)
+        clientMsgId:    clientMsgId || null,
       },
       include: {
         sender:    { select: USER_SELECT },
@@ -453,8 +549,14 @@ async function sendMessage(req, res, next) {
     const io = getIo();
     if (io) {
       // Serialize createdAt to ISO string so clients always receive a string (not a Date object)
+      // DM-C-01 (C2 pattern): sign mediaUrl/thumbnail on a SHALLOW COPY before emit —
+      // the DB record (fullMessage) keeps the canonical unsigned URL.
+      const [signedSocketMsg] = await signDmMessageMediaUrls([fullMessage]);
       const msgPayload = {
         ...fullMessage,
+        // Apply signed URLs (may be null on failure — fail-closed)
+        mediaUrl:  signedSocketMsg.mediaUrl,
+        thumbnail: signedSocketMsg.thumbnail,
         createdAt: fullMessage.createdAt instanceof Date
           ? fullMessage.createdAt.toISOString()
           : fullMessage.createdAt,
@@ -497,7 +599,9 @@ async function sendMessage(req, res, next) {
       }
     }
 
-    return successResponse(res, fullMessage, 'Message sent', 201);
+    // DM-C-01: sign mediaUrl/thumbnail for the HTTP response (shallow copy — DB record unchanged)
+    const [signedHttpMsg] = await signDmMessageMediaUrls([fullMessage]);
+    return successResponse(res, signedHttpMsg, 'Message sent', 201);
   } catch (err) { next(err); }
 }
 
@@ -524,12 +628,17 @@ async function markRead(req, res, next) {
       data: { status: 'READ', readAt: now }
     });
 
-    // Reset unread counter for me
+    // Reset unread counter for me — only when it is currently > 0 (DM-I-01:
+    // avoids a pointless write on every markRead call; the value is already 0
+    // after the first reset).
     const isA = conv.userAId === meId;
-    await prisma.dmConversation.update({
-      where: { id: convId },
-      data:  isA ? { unreadA: 0 } : { unreadB: 0 }
-    });
+    const myUnread = isA ? conv.unreadA : conv.unreadB;
+    if (myUnread > 0) {
+      await prisma.dmConversation.update({
+        where: { id: convId },
+        data:  isA ? { unreadA: 0 } : { unreadB: 0 }
+      });
+    }
 
     // Notify sender that messages were read
     if (updated.count > 0) {
@@ -639,11 +748,15 @@ async function editMessage(req, res, next) {
     // Notify receiver via socket so their UI updates in real-time
     const io = getIo();
     if (io) {
+      // DM-C-01: sign mediaUrl in the edited message payload if mediaUrl is set
+      // (shallow copy — the DB record keeps the canonical unsigned URL)
+      const signedUpdated = (await signDmMessageMediaUrls([updated]))[0];
       io.to(`user:${msg.receiverId}`).emit('dm:message_edited', {
         convId:    msg.conversationId,
         messageId: msgId,
         newBody:   body.trim(),
         editedAt:  updated.editedAt,
+        ...(signedUpdated?.mediaUrl ? { message: signedUpdated } : {}),
       });
     }
 
@@ -751,7 +864,10 @@ async function searchMessages(req, res, next) {
       take: Math.min(parseInt(limit), 50),
     });
 
-    return successResponse(res, messages);
+    // DM-C-01: sign mediaUrl + thumbnail on search results
+    const signed = await signDmMessageMediaUrls(messages);
+
+    return successResponse(res, signed);
   } catch (err) { next(err); }
 }
 

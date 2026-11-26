@@ -1,7 +1,8 @@
 import api from './api'
 
 // Message types supported by the DM system
-export type DmMsgType = 'TEXT' | 'IMAGE' | 'VIDEO' | 'GIF' | 'VOICE' | 'AUDIO' | 'FILE' | 'VOICE_ROOM_SHARE'
+// DM-T-01 FIX: added LIVE_CLASS_SHARE — backend accepts and stores it; frontend must declare it.
+export type DmMsgType = 'TEXT' | 'IMAGE' | 'VIDEO' | 'GIF' | 'VOICE' | 'AUDIO' | 'FILE' | 'VOICE_ROOM_SHARE' | 'LIVE_CLASS_SHARE'
 
 export interface SendMessagePayload {
   body?: string | null

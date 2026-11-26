@@ -2111,6 +2111,10 @@ model DirectMessage {
   // VoiceRoom enrichment is applied at read time — never from client data.
   refEntityType  String?        @db.VarChar(50)   // e.g. "VoiceRoom"
   refEntityId    String?        @db.VarChar(36)   // UUID of the referenced entity
+  // DM-I-02: client-generated idempotency key — optional UUID sent by the client.
+  // If a retry sends the same clientMsgId for the same sender, the existing message
+  // is returned instead of creating a duplicate. NULL for legacy messages.
+  clientMsgId    String?        @db.VarChar(36)
   // ─────────────────────────────────────────────────────────────────────────
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
@@ -2124,6 +2128,7 @@ model DirectMessage {
   @@index([storyId])
   @@index([msgType])  // filter by media type
   @@index([refEntityType, refEntityId])  // entity share lookup
+  @@unique([senderId, clientMsgId])      // DM-I-02: idempotency constraint (NULLs are non-unique in MariaDB)
   @@map("direct_messages")
 }
 
