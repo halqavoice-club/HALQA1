@@ -77,6 +77,9 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev, courseProgress
   const listenStartRef = useRef<number>(0)
   const totalListenRef = useRef<number>(0)
   const saveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  // playingRef mirrors the playing state so event handlers always see the current
+  // value without a stale closure — avoids missing autonomous-pause saves.
+  const playingRef = useRef(false)
   const apiBase = ''  // resolveMediaUrl handles the prefix
 
   // Responsive bottom offset: above mobile nav (64px + safe-area) on small screens,
@@ -148,10 +151,11 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev, courseProgress
       }
       audio!.play().then(() => {
         setPlaying(true)
+        playingRef.current = true
         listenStartRef.current = Date.now()
         // Step 3: fire-and-forget play count — do not block playback
         api.post(`/audio/lessons/${lesson.id}/play`).catch(() => {})
-      }).catch(() => setPlaying(false))
+      }).catch(() => { setPlaying(false); playingRef.current = false })
     }
     startPlayback()
     return () => {
@@ -190,11 +194,13 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev, courseProgress
       // Finding 2: do NOT call saveProgress here — audio.pause() fires onPause
       // which calls saveProgress exclusively. Calling it here too sends a double
       // POST on every manual pause tap.
+      playingRef.current = false
       audio.pause()
       setPlaying(false)
     } else {
       listenStartRef.current = Date.now()
       audio.play()
+      playingRef.current = true
       setPlaying(true)
     }
   }
@@ -233,12 +239,13 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev, courseProgress
         onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
         onLoadedMetadata={e => setDuration(e.currentTarget.duration)}
         onEnded={() => {
+          playingRef.current = false
           setPlaying(false)
           const audio = audioRef.current
           if (audio) saveProgress(audio, false)
           onNext?.()
         }}
-        onPause={e => { if (playing && !e.currentTarget.ended) saveProgress(e.currentTarget, false) }}
+        onPause={e => { if (playingRef.current && !e.currentTarget.ended) saveProgress(e.currentTarget, false) }}
       />
       {/* Progress bar */}
       <div className="px-4 pt-2">

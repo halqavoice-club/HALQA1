@@ -1215,7 +1215,7 @@ model AudioLessonProgress {
   userId          String
   lessonId        String
   courseId        String
-  schoolId        String
+  schoolId        String?
   lastPositionSec Int         @default(0)
   totalListenSec  Int         @default(0)
   completedAt     DateTime?
@@ -1237,7 +1237,7 @@ model AudioBookmark {
   id        String      @id @default(uuid())
   userId    String
   lessonId  String
-  schoolId  String
+  schoolId  String?
   createdAt DateTime    @default(now())
 
   user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
