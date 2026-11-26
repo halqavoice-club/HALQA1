@@ -177,8 +177,45 @@ const lr = StyleSheet.create({
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
+// ─── Analytics Types ──────────────────────────────────────────────────────────
+interface AudioAnalytics { totalLessons: number; totalPlays: number; totalDownloads: number }
+
+// ─── Analytics Stats Chips ────────────────────────────────────────────────────
+function AnalyticsChips({ loading, stats }: { loading: boolean; stats: AudioAnalytics | null }) {
+  if (loading) {
+    return (
+      <View style={ac.row}>
+        <ActivityIndicator size="small" color="#4f46e5" />
+      </View>
+    );
+  }
+  if (!stats) return null;
+  return (
+    <View style={ac.row}>
+      <View style={ac.chip}>
+        <Text style={ac.chipTxt}>{stats.totalLessons} lessons</Text>
+      </View>
+      <Text style={ac.sep}>·</Text>
+      <View style={ac.chip}>
+        <Text style={ac.chipTxt}>{stats.totalPlays} plays</Text>
+      </View>
+      <Text style={ac.sep}>·</Text>
+      <View style={ac.chip}>
+        <Text style={ac.chipTxt}>{stats.totalDownloads} downloads</Text>
+      </View>
+    </View>
+  );
+}
+
+const ac = StyleSheet.create({
+  row:     { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 },
+  chip:    { backgroundColor: '#ede9fe', borderRadius: 20, paddingHorizontal: 10, paddingVertical: 4 },
+  chipTxt: { fontSize: 12, fontWeight: '700', color: '#4f46e5' },
+  sep:     { fontSize: 12, color: '#94a3b8', fontWeight: '600' },
+});
+
 // ─── Upload Tab Component ─────────────────────────────────────────────────────
-function UploadTab() {
+function UploadTab({ analyticsLoading, analyticsStats }: { analyticsLoading: boolean; analyticsStats: AudioAnalytics | null }) {
   const queryClient = useQueryClient();
   const [title,       setTitle]       = useState('');
   const [description, setDescription] = useState('');
@@ -296,6 +333,11 @@ function UploadTab() {
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={up.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+
+        {/* Analytics summary — SCHOOL_ADMIN only */}
+        {(analyticsLoading || analyticsStats) && (
+          <AnalyticsChips loading={analyticsLoading} stats={analyticsStats} />
+        )}
 
         {/* Pick file zone */}
         <TouchableOpacity style={[up.dropZone, pickedFile && up.dropZoneActive]} onPress={pickAudio} activeOpacity={0.8}>
@@ -481,6 +523,9 @@ export default function AudioScreen() {
   const canUpload = uploadRoles.includes(user?.role ?? '') ||
     (user?.schoolMemberships?.some(m => uploadRoles.includes(m.role) && m.status === 'ACTIVE') ?? false);
 
+  const isSchoolAdmin = user?.role === 'SCHOOL_ADMIN' ||
+    (user?.schoolMemberships?.some(m => m.role === 'SCHOOL_ADMIN' && m.status === 'ACTIVE') ?? false);
+
   const [activeTab, setActiveTab] = useState<'browse' | 'upload'>('browse');
   const [search, setSearch]         = useState('');
   const [catFilter, setCatFilter]   = useState('');
@@ -547,6 +592,23 @@ export default function AudioScreen() {
         limit: 200,
       }
     }).then(r => r.data.data ?? []),
+  });
+
+  // Analytics fetch — SCHOOL_ADMIN only, silent fail
+  const { data: analyticsStats = null, isLoading: analyticsLoading } = useQuery<AudioAnalytics | null>({
+    queryKey: ['audio-analytics'],
+    queryFn: async () => {
+      const { useSchoolStore } = await import('@/store/school.store');
+      const activeSchoolId = useSchoolStore.getState().activeSchoolId;
+      const token = useAuthStore.getState().accessToken ?? '';
+      const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+      if (activeSchoolId) headers['x-school-id'] = activeSchoolId;
+      const r = await api.get('/audio/analytics', { headers });
+      return r.data.data ?? null;
+    },
+    enabled: isSchoolAdmin,
+    staleTime: 2 * 60_000,
+    retry: false,
   });
 
   const deleteMutation = useMutation({
@@ -799,7 +861,10 @@ export default function AudioScreen() {
       <SafeAreaView style={a.container} edges={['bottom']}>
 
         {activeTab === 'upload' ? (
-          <UploadTab />
+          <UploadTab
+            analyticsLoading={isSchoolAdmin ? analyticsLoading : false}
+            analyticsStats={isSchoolAdmin ? (analyticsStats ?? null) : null}
+          />
         ) : (
           <>
             {/* Search */}
