@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const prisma = require('../utils/prisma');
 const { saveFile, deleteFile, STORAGE_TYPE } = require('../utils/storage');
@@ -811,6 +812,184 @@ async function downloadLesson(req, res, next) {
   } catch (error) { next(error); }
 }
 
+// ─── ANALYTICS (Step 17) ──────────────────────────────────────────────────────
+
+async function getAudioAnalytics(req, res, next) {
+  try {
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    if (effectiveRole !== 'SCHOOL_ADMIN') return errorResponse(res, 'Forbidden', 403);
+
+    const schoolId = req.schoolId || req.user.schoolId;
+
+    const schoolWhere = schoolId ? { schoolId } : {};
+
+    const [
+      totalCourses,
+      totalLessons,
+      listenAgg,
+      downloadAgg,
+      playAgg,
+      mostPlayedLessons,
+      mostDownloadedLessons,
+      recentlyCompleted,
+      studentEngagementAgg,
+    ] = await Promise.all([
+      prisma.audioCourse.count({ where: { ...schoolWhere, deletedAt: null } }),
+      prisma.audioLesson.count({ where: { ...schoolWhere, deletedAt: null } }),
+      prisma.audioLessonProgress.aggregate({
+        _sum: { totalListenSec: true },
+        where: schoolId ? { schoolId } : {},
+      }),
+      prisma.audioLesson.aggregate({
+        _sum: { downloadCount: true },
+        where: { ...schoolWhere, deletedAt: null },
+      }),
+      prisma.audioLesson.aggregate({
+        _sum: { playCount: true },
+        where: { ...schoolWhere, deletedAt: null },
+      }),
+      prisma.audioLesson.findMany({
+        where: { ...schoolWhere, deletedAt: null },
+        orderBy: { playCount: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          title: true,
+          playCount: true,
+          course: { select: { title: true } },
+        },
+      }),
+      prisma.audioLesson.findMany({
+        where: { ...schoolWhere, deletedAt: null },
+        orderBy: { downloadCount: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          title: true,
+          downloadCount: true,
+          course: { select: { title: true } },
+        },
+      }),
+      prisma.audioLessonProgress.findMany({
+        where: {
+          ...(schoolId ? { schoolId } : {}),
+          completedAt: { not: null },
+        },
+        orderBy: { completedAt: 'desc' },
+        take: 10,
+        include: {
+          lesson: { select: { title: true } },
+          course: { select: { title: true } },
+        },
+      }),
+      prisma.audioLessonProgress.groupBy({
+        by: ['userId'],
+        where: schoolId ? { schoolId } : {},
+        _count: { userId: true },
+      }),
+    ]);
+
+    // Most active courses — aggregate playCount per course for non-deleted lessons
+    const coursePlayAgg = await prisma.audioLesson.groupBy({
+      by: ['courseId'],
+      where: { ...schoolWhere, deletedAt: null },
+      _sum: { playCount: true },
+      orderBy: { _sum: { playCount: 'desc' } },
+      take: 5,
+    });
+
+    const courseIds = coursePlayAgg.map(r => r.courseId);
+    const courseDetails = courseIds.length > 0
+      ? await prisma.audioCourse.findMany({
+          where: { id: { in: courseIds }, deletedAt: null },
+          select: { id: true, title: true },
+        })
+      : [];
+    const courseMap = Object.fromEntries(courseDetails.map(c => [c.id, c.title]));
+
+    const mostActiveCourses = coursePlayAgg.map(r => ({
+      courseId:   r.courseId,
+      title:      courseMap[r.courseId] || null,
+      totalPlays: r._sum.playCount || 0,
+    }));
+
+    const totalListenMinutes = Math.round((listenAgg._sum.totalListenSec || 0) / 60);
+
+    return successResponse(res, {
+      totalCourses,
+      totalLessons,
+      totalListenMinutes,
+      totalDownloads:   downloadAgg._sum.downloadCount || 0,
+      totalPlays:       playAgg._sum.playCount || 0,
+      mostPlayedLessons: mostPlayedLessons.map(l => ({
+        id:          l.id,
+        title:       l.title,
+        courseTitle: l.course?.title || null,
+        playCount:   l.playCount,
+      })),
+      mostDownloadedLessons: mostDownloadedLessons.map(l => ({
+        id:            l.id,
+        title:         l.title,
+        courseTitle:   l.course?.title || null,
+        downloadCount: l.downloadCount,
+      })),
+      mostActiveCourses,
+      recentlyCompleted: recentlyCompleted.map(p => ({
+        lessonTitle:  p.lesson?.title || null,
+        courseTitle:  p.course?.title || null,
+        userId:       p.userId,
+        completedAt:  p.completedAt,
+      })),
+      studentEngagement: studentEngagementAgg.length,
+    }, 'Analytics fetched');
+  } catch (error) { next(error); }
+}
+
+// ─── COURSE COVER IMAGE UPLOAD (Step 19) ─────────────────────────────────────
+
+const coverImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 }, // 2 MB
+  fileFilter: (req, file, cb) => {
+    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    allowed.includes(file.mimetype)
+      ? cb(null, true)
+      : cb(new Error('Only JPEG, PNG, or WebP images are allowed'));
+  },
+});
+
+async function uploadCourseCover(req, res, next) {
+  try {
+    if (!req.file) return errorResponse(res, 'Image file required', 400);
+
+    const course = await prisma.audioCourse.findUnique({ where: { id: req.params.id, deletedAt: null } });
+    if (!course) return errorResponse(res, 'Course not found', 404);
+
+    const effectiveRole = req.schoolMembership?.role || req.user.role;
+    if (effectiveRole === 'TEACHER') {
+      const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id } });
+      if (course.teacherId !== teacher?.id) return errorResponse(res, 'Not authorized', 403);
+    }
+
+    const ext = path.extname(req.file.originalname).toLowerCase() || '.jpg';
+    const filename = `${uuidv4()}${ext}`;
+    const { url: coverUrl } = await saveFile(req.file.buffer, filename, req.file.mimetype, 'covers');
+
+    const updated = await prisma.audioCourse.update({
+      where: { id: req.params.id },
+      data: { coverUrl },
+    });
+
+    if (course.coverUrl) {
+      deleteFile(course.coverUrl).catch(err =>
+        logger.warn(`[audio] Could not delete old cover for course ${course.id}: ${err.message}`)
+      );
+    }
+
+    return successResponse(res, updated, 'Course cover updated');
+  } catch (error) { next(error); }
+}
+
 module.exports = {
   listCategories, createCategory, deleteCategory,
   listCourses, getCourse, createCourse, updateCourse, deleteCourse,
@@ -819,4 +998,6 @@ module.exports = {
   upsertProgress, getCourseProgress,
   toggleBookmark, listBookmarks,
   downloadLesson,
+  getAudioAnalytics,
+  coverImageUpload, uploadCourseCover,
 };

@@ -14,6 +14,8 @@ const {
   upsertProgress, getCourseProgress,
   toggleBookmark, listBookmarks,
   downloadLesson,
+  getAudioAnalytics,
+  coverImageUpload, uploadCourseCover,
 } = require('../controllers/audio.controller');
 
 const audioFilter = (req, file, cb) => {
@@ -87,5 +89,11 @@ router.put('/courses/:id/lessons/order', ...eduStaff,
   validate,
   reorderLessons
 );
+
+// ─── ANALYTICS ───────────────────────────────────────────────────────────────
+router.get('/analytics', ...eduAdmin, getAudioAnalytics);
+
+// ─── COURSE COVER IMAGE ───────────────────────────────────────────────────────
+router.post('/courses/:id/cover', ...eduStaff, coverImageUpload.single('cover'), uploadCourseCover);
 
 module.exports = router;
