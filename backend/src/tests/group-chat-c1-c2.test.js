@@ -166,6 +166,15 @@ describe('C1: No unconditional LIVE_CLASS_SHARE group-chat POST in source', () =
     expect(fs.existsSync(filePath)).toBe(true);
     expect(sourceContainsUnguardedGroupChatLiveClassShare(filePath)).toBe(false);
   });
+
+  test('mobile LiveClassShareModal.tsx: no unconditional LIVE_CLASS_SHARE group-chat POST', () => {
+    const filePath = path.resolve(
+      __dirname,
+      '../../../mobile/src/components/live-class/LiveClassShareModal.tsx'
+    );
+    expect(fs.existsSync(filePath)).toBe(true);
+    expect(sourceContainsUnguardedGroupChatLiveClassShare(filePath)).toBe(false);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -84,18 +84,14 @@ export function LiveClassShareModal({ visible, liveClassId, title, streamType, w
   }, [liveClassId, note, onClose]);
 
   const sendGroup = useCallback(async (group: any) => {
-    setSending(group.id);
-    try {
-      await api.post(`/group-chat/conversations/${group.id}/messages`, {
-        type: 'LIVE_CLASS_SHARE', refEntityType: 'LiveClass', refEntityId: liveClassId,
-        body: note.trim() || null,
-      });
-      showMessage({ message: `✅ Sent to ${group.name}`, type: 'success' });
-      onClose();
-    } catch (e: any) {
-      showMessage({ message: e?.response?.data?.message ?? 'Failed to send', type: 'danger' });
-    } finally { setSending(null); }
-  }, [liveClassId, note, onClose]);
+    // LIVE_CLASS_SHARE is not supported by the Group Chat backend validator.
+    // Block this path and show a clear user-facing message instead of sending
+    // a request that would return HTTP 400.
+    showMessage({
+      message: 'Live Class sharing to Group Chat is temporarily unavailable',
+      type: 'danger',
+    });
+  }, []);
 
   const postFeed = useCallback(async () => {
     setSending('feed');
