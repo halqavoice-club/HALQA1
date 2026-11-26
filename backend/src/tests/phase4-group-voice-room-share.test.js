@@ -202,9 +202,10 @@ describe('Phase 4 — Group Chat VOICE_ROOM_SHARE backend', () => {
       expect(fn).toMatch(/data:\s*responseMessage/);
     });
 
-    test('Socket.IO emits responseMessage (with voiceRoomData)', () => {
+    test('Socket.IO emits group:message with signed socket payload (C2: socketPayload used instead of responseMessage)', () => {
       const fn = extractFn(ctrlSrc, 'sendGroupMessage');
-      expect(fn).toMatch(/emit\('group:message',\s*responseMessage\)/);
+      // C2 fix: emit uses socketPayload (a copy with signed mediaUrl), not the raw responseMessage
+      expect(fn).toMatch(/emit\('group:message',\s*socketPayload\)/);
     });
   });
 

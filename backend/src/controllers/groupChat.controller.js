@@ -714,9 +714,28 @@ async function sendGroupMessage(req, res) {
       }
     });
 
-    // Emit via existing group:message Socket.IO event (no new events)
+    // Emit via existing group:message Socket.IO event (no new events).
+    // C2 FIX: sign the media URL in the socket payload so raw unsigned R2 URLs
+    // are never broadcast. The conversation:{id} room is joined only by active
+    // members (leftAt:null, deletedAt:null) — socket auth is already enforced
+    // upstream; no additional auth code is needed here.
     if (getIo()) {
-      getIo().to(`conversation:${conversationId}`).emit('group:message', responseMessage);
+      // Build a socket-only copy so the HTTP responseMessage is not modified
+      // and the canonical DB record is never touched.
+      const socketPayload = { ...responseMessage };
+      if (socketPayload.mediaUrl && STORAGE_TYPE === 'r2') {
+        try {
+          const key = extractKeyFromUrl(socketPayload.mediaUrl);
+          if (key) {
+            socketPayload.mediaUrl = await generateSignedUrl(key, 3600);
+          } else {
+            socketPayload.mediaUrl = null; // fail-closed: no key → omit
+          }
+        } catch {
+          socketPayload.mediaUrl = null; // fail-closed: never expose unsigned URL
+        }
+      }
+      getIo().to(`conversation:${conversationId}`).emit('group:message', socketPayload);
     }
 
     // BUG-4 FIX: Increment unreadCount for all non-sender members (async, non-blocking).

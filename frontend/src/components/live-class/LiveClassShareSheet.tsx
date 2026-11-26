@@ -104,20 +104,16 @@ export function LiveClassShareSheet({ liveClassId, title, streamType, onClose }:
   }, [liveClassId, note, toast, onClose])
 
   const handleSendGroup = useCallback(async (conv: any) => {
-    setSending(conv.id)
-    try {
-      await api.post(`/group-chat/conversations/${conv.id}/messages`, {
-        type:          'LIVE_CLASS_SHARE',
-        refEntityType: 'LiveClass',
-        refEntityId:   liveClassId,
-        body:          note.trim() || null,
-      })
-      toast({ title: `✅ Sent to ${conv.name ?? 'Group'}` })
-      onClose()
-    } catch (e: any) {
-      toast({ title: e?.response?.data?.message || 'Failed to send', variant: 'destructive' })
-    } finally { setSending(null) }
-  }, [liveClassId, note, toast, onClose])
+    // C1 FIX: LIVE_CLASS_SHARE is not supported by the Group Chat backend validator.
+    // Sending it would produce an HTTP 400. Block here and show clear user feedback.
+    toast({
+      title: 'Live Class sharing to Group Chat is temporarily unavailable',
+      description: 'You can still share via DM, Community, Feed, or copy the link.',
+      variant: 'destructive',
+    })
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    void conv // keep parameter to avoid signature change breaking callers
+  }, [toast])
 
   const handlePostFeed = useCallback(async () => {
     setSending('feed')

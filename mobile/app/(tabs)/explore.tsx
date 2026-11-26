@@ -295,6 +295,10 @@ export default function ExploreScreen() {
                     contentContainerStyle={s.cardsRow}
                   >
                     {feed.liveLiveClasses.map((lc: any) => {
+                      // C1 NOTE: LIVE_CLASS_SHARE here is a LiveCardData display type only —
+                      // it navigates to the live class room on press. It does NOT send any
+                      // group-chat message. Sending type:'LIVE_CLASS_SHARE' to the Group Chat
+                      // API is unsupported and must not be added here.
                       const card: LiveCardData = {
                         id:          `live-class-${lc.id}`,
                         type:        'LIVE_CLASS_SHARE',

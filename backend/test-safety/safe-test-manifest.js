@@ -182,6 +182,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/wallet.test.js',
   'src/tests/audio-progress-bookmark-download.test.js',
   'src/tests/group-chat-p1-security.test.js',
+  'src/tests/group-chat-c1-c2.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
