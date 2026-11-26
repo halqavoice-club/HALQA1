@@ -325,18 +325,21 @@ describe('Phase 4 — Group Chat VOICE_ROOM_SHARE backend', () => {
       expect(routeSrc).toMatch(/refEntityId/);
     });
 
-    test('existing 10 GroupMessageType values still in validator', () => {
+    test('existing 9 non-system GroupMessageType values still in validator', () => {
       const match = routeSrc.match(/isIn\(\[([^\]]*TEXT[^\]]*)\]\)/g) ?? [];
       const typeVal = match.find(m => m.includes('TEXT') && m.includes('IMAGE'));
       expect(typeVal).toBeTruthy();
-      ['TEXT', 'IMAGE', 'VIDEO', 'GIF', 'AUDIO', 'VOICE', 'FILE', 'DOCUMENT', 'POLL', 'SYSTEM'].forEach(t => {
+      // B-03 FIX: 'SYSTEM' removed from client-facing validator — users cannot inject SYSTEM messages
+      ['TEXT', 'IMAGE', 'VIDEO', 'GIF', 'AUDIO', 'VOICE', 'FILE', 'DOCUMENT', 'POLL'].forEach(t => {
         expect(typeVal).toContain(t);
       });
+      // SYSTEM must NOT be in the client validator (B-03 security fix)
+      expect(typeVal).not.toContain("'SYSTEM'");
     });
 
-    test('VOICE_ROOM_SHARE is 11th value (appended, not replacing)', () => {
+    test('VOICE_ROOM_SHARE is present in validator; SYSTEM is not (B-03)', () => {
       const match = routeSrc.match(/isIn\(\[([^\]]*VOICE_ROOM_SHARE[^\]]*)\]\)/)?.[1] ?? '';
-      expect(match).toContain('SYSTEM');
+      expect(match).not.toContain("'SYSTEM'");
       expect(match).toContain('VOICE_ROOM_SHARE');
     });
   });
