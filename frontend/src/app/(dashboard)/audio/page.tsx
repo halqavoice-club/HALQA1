@@ -238,7 +238,7 @@ function AudioPlayer({ lesson, onClose, playlist, onNext, onPrev, courseProgress
           if (audio) saveProgress(audio, false)
           onNext?.()
         }}
-        onPause={e => { if (playing) saveProgress(e.currentTarget, false) }}
+        onPause={e => { if (playing && !e.currentTarget.ended) saveProgress(e.currentTarget, false) }}
       />
       {/* Progress bar */}
       <div className="px-4 pt-2">
@@ -731,7 +731,8 @@ export default function AudioPage() {
                       const prog = courseProgressMap[courseId]
                       if (prog && prog.length > 0) {
                         const completedCount = prog.filter(p => p.completedAt !== null).length
-                        return <span className="text-xs text-halqa-600 font-medium">{completedCount}/{cLessons.length} done</span>
+                        const totalLessons = course?._count?.lessons ?? cLessons.length
+                        return <span className="text-xs text-halqa-600 font-medium">{completedCount}/{totalLessons} done</span>
                       }
                       return null
                     })()}

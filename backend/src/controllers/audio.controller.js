@@ -535,7 +535,7 @@ async function upsertProgress(req, res, next) {
     const { id: lessonId } = req.params;
     const { positionSec = 0, totalListenSec = 0, completed = false } = req.body;
     const userId  = req.user.id;
-    const schoolId = (req.schoolId || req.user.schoolId) || '';
+    const schoolId = (req.schoolId || req.user.schoolId) || null;
 
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
@@ -607,7 +607,7 @@ async function toggleBookmark(req, res, next) {
   try {
     const { id: lessonId } = req.params;
     const userId  = req.user.id;
-    const schoolId = (req.schoolId || req.user.schoolId) || '';
+    const schoolId = (req.schoolId || req.user.schoolId) || null;
 
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
@@ -683,7 +683,7 @@ async function listBookmarks(req, res, next) {
 async function downloadLesson(req, res, next) {
   try {
     const { id: lessonId } = req.params;
-    const schoolId = (req.schoolId || req.user.schoolId) || '';
+    const schoolId = (req.schoolId || req.user.schoolId) || null;
 
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     const isLimitedRole = effectiveRole === 'STUDENT' || effectiveRole === 'GUARDIAN';
