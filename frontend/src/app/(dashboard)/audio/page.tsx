@@ -19,7 +19,7 @@ import { useEducationRole } from '@/hooks/useEducationRole'
 import {
   Headphones, Plus, Upload, Play, Pause, SkipBack, SkipForward,
   Volume2, Trash2, Edit, BookOpen, Loader2, X, Music,
-  Clock, Search, Download, Bookmark
+  Clock, Search, Download, Bookmark, GripVertical
 } from 'lucide-react'
 import { format } from 'date-fns'
 
@@ -29,9 +29,28 @@ import { resolveMediaUrl } from '@/lib/media'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Category { id: string; name: string; slug: string; description?: string; isDefault: boolean; isCustom: boolean; _count?: { courses: number; lessons: number } }
-interface Course { id: string; title: string; description?: string; category: Category; teacher: any; _count?: { lessons: number } }
-interface Lesson { id: string; title: string; description?: string; audioUrl: string; duration?: number; fileSize: number; playCount: number; isPublished: boolean; course: { id: string; title: string }; category: Category; teacher: any; createdAt: string }
+interface Course { id: string; title: string; description?: string; coverUrl?: string; category: Category; teacher: any; _count?: { lessons: number } }
+interface Lesson { id: string; title: string; description?: string; audioUrl: string; duration?: number; fileSize: number; playCount: number; downloadCount?: number; orderIndex?: number; isPublished: boolean; course: { id: string; title: string }; category: Category; teacher: any; createdAt: string }
 interface LessonProgress { lessonId: string; lastPositionSec: number; totalListenSec: number; completedAt: string | null }
+
+interface AnalyticsSummary {
+  totalCourses: number
+  totalLessons: number
+  totalListenMinutes: number
+  totalDownloads: number
+  totalPlays: number
+  activeStudents: number
+}
+interface AnalyticsLesson { id: string; title: string; courseTitle: string; playCount: number; downloadCount: number }
+interface AnalyticsCourse { id: string; title: string; totalPlays: number }
+interface AnalyticsCompletion { lessonTitle: string; courseTitle: string; studentId: string; completedAt: string }
+interface AnalyticsData {
+  summary: AnalyticsSummary
+  mostPlayed: AnalyticsLesson[]
+  mostDownloaded: AnalyticsLesson[]
+  topCourses: AnalyticsCourse[]
+  recentlyCompleted: AnalyticsCompletion[]
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function formatDuration(seconds?: number) {
@@ -44,6 +63,17 @@ function formatDuration(seconds?: number) {
 function formatFileSize(bytes: number) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function timeAgo(dateStr: string): string {
+  const diff = Date.now() - new Date(dateStr).getTime()
+  const mins = Math.floor(diff / 60000)
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins}m ago`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 24) return `${hrs}h ago`
+  const days = Math.floor(hrs / 24)
+  return `${days}d ago`
 }
 
 // ─── Category Colors ──────────────────────────────────────────────────────────
@@ -429,6 +459,16 @@ export default function AudioPage() {
   // Course progress
   const [courseProgressMap, setCourseProgressMap] = useState<Record<string, LessonProgress[]>>({})
 
+  // Cover upload state
+  const [coverUploading, setCoverUploading] = useState<Record<string, boolean>>({})
+  const coverInputRef = useRef<HTMLInputElement>(null)
+  const coverUploadCourseIdRef = useRef<string>('')
+
+  // Drag-to-reorder state (Manage tab)
+  const draggedIndexRef = useRef<number>(-1)
+  const [manageLessons, setManageLessons] = useState<Lesson[]>([])
+  const prevManageLessonsRef = useRef<Lesson[]>([])
+
   const canUpload = isTeacher
 
   // Load bookmarks on mount
@@ -471,9 +511,22 @@ export default function AudioPage() {
     }).then(r => r.data.data)
   })
 
+  const { data: analyticsData, isLoading: loadingAnalytics } = useQuery<AnalyticsData>({
+    queryKey: ['audio-analytics'],
+    queryFn: () => api.get('/audio/analytics').then(r => r.data.data),
+    enabled: canUpload && activeTab === 'analytics',
+  })
+
   const categories: Category[] = categoriesData || []
   const courses: Course[] = coursesData || []
   const lessons: Lesson[] = lessonsData || []
+
+  // Sync manageLessons from query data whenever lessons change (but not while dragging)
+  useEffect(() => {
+    const myLessons = lessons.filter(l => isAdmin || l.teacher?.user?.id === user?.id)
+    setManageLessons(myLessons)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lessonsData])
 
   // Load progress for all visible courses when lessons load, so the
   // "completed/total" badge shows for returning users before they play anything
@@ -530,6 +583,90 @@ export default function AudioPage() {
       setEditLesson(null)
     }
   })
+
+  // ─── Cover image upload ──────────────────────────────────────────────────────
+  const handleCoverUpload = useCallback(async (courseId: string, file: File) => {
+    const token = typeof window !== 'undefined'
+      ? (() => { try { const { useAuthStore } = require('@/store/auth.store'); return useAuthStore.getState().getAccessToken() } catch { return null } })()
+      : null
+    const schoolId = typeof window !== 'undefined'
+      ? (() => { try { const { useSchoolStore } = require('@/store/school.store'); return useSchoolStore.getState().activeSchoolId } catch { return null } })()
+      : null
+    const headers: Record<string, string> = {}
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    if (schoolId) headers['x-school-id'] = schoolId
+    setCoverUploading(prev => ({ ...prev, [courseId]: true }))
+    try {
+      const fd = new FormData()
+      fd.append('cover', file)
+      const res = await fetch(`/api/v1/audio/courses/${courseId}/cover`, {
+        method: 'POST',
+        headers,
+        body: fd,
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ message: 'Upload failed' }))
+        throw new Error(err.message || 'Upload failed')
+      }
+      toast({ title: 'Cover image updated' })
+      queryClient.invalidateQueries({ queryKey: ['audio-courses'] })
+    } catch (e: any) {
+      toast({ title: e.message || 'Cover upload failed', variant: 'destructive' })
+    } finally {
+      setCoverUploading(prev => ({ ...prev, [courseId]: false }))
+    }
+  }, [queryClient, toast])
+
+  // ─── Lesson drag-to-reorder ──────────────────────────────────────────────────
+  const handleDragStart = useCallback((index: number) => {
+    draggedIndexRef.current = index
+  }, [])
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+  }, [])
+
+  const handleDrop = useCallback(async (dropIndex: number, courseId: string) => {
+    const fromIndex = draggedIndexRef.current
+    if (fromIndex === -1 || fromIndex === dropIndex) return
+    draggedIndexRef.current = -1
+
+    const prev = [...manageLessons]
+    prevManageLessonsRef.current = prev
+
+    // Reorder optimistically
+    const reordered = [...prev]
+    const [moved] = reordered.splice(fromIndex, 1)
+    reordered.splice(dropIndex, 0, moved)
+    setManageLessons(reordered)
+
+    // Build order payload (only lessons in this course)
+    const courseLessons = reordered.filter(l => l.course.id === courseId)
+    const orderPayload = courseLessons.map((l, idx) => ({ id: l.id, orderIndex: idx }))
+
+    const token = typeof window !== 'undefined'
+      ? (() => { try { const { useAuthStore } = require('@/store/auth.store'); return useAuthStore.getState().getAccessToken() } catch { return null } })()
+      : null
+    const schoolId = typeof window !== 'undefined'
+      ? (() => { try { const { useSchoolStore } = require('@/store/school.store'); return useSchoolStore.getState().activeSchoolId } catch { return null } })()
+      : null
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    if (schoolId) headers['x-school-id'] = schoolId
+
+    try {
+      const res = await fetch(`/api/v1/audio/courses/${courseId}/lessons/order`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ lessons: orderPayload }),
+      })
+      if (!res.ok) throw new Error('Reorder failed')
+    } catch {
+      // Revert
+      setManageLessons(prevManageLessonsRef.current)
+      toast({ title: 'Failed to save lesson order', variant: 'destructive' })
+    }
+  }, [manageLessons, toast])
 
   // ─── Upload handler ──────────────────────────────────────────────────────────
   const handleUpload = async () => {
@@ -654,10 +791,11 @@ export default function AudioPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="grid grid-cols-3 w-full md:w-auto">
+        <TabsList className={`grid w-full md:w-auto ${canUpload ? 'grid-cols-4' : 'grid-cols-1'}`}>
           <TabsTrigger value="browse">Browse</TabsTrigger>
           {canUpload && <TabsTrigger value="upload">Upload</TabsTrigger>}
           {canUpload && <TabsTrigger value="manage">My Uploads</TabsTrigger>}
+          {canUpload && <TabsTrigger value="analytics">Analytics</TabsTrigger>}
         </TabsList>
 
         {/* ── BROWSE TAB ── */}
@@ -729,7 +867,11 @@ export default function AudioPage() {
               {Object.entries(lessonsByCourse).map(([courseId, { course, lessons: cLessons }]) => (
                 <div key={courseId}>
                   <div className="flex items-center gap-2 mb-3">
-                    <BookOpen className="w-4 h-4 text-halqa-600" />
+                    {course?.coverUrl ? (
+                      <img className="w-10 h-10 object-cover rounded-lg flex-shrink-0" src={resolveMediaUrl(course.coverUrl)} alt={course.title} />
+                    ) : (
+                      <BookOpen className="w-4 h-4 text-halqa-600" />
+                    )}
                     <h3 className="font-semibold text-gray-900">{course?.title || 'Uncategorized'}</h3>
                     {course?.category && (
                       <Badge className={`text-xs border ${catColor(course.category.slug)}`}>{course.category.name}</Badge>
@@ -893,37 +1035,267 @@ export default function AudioPage() {
         {/* ── MY UPLOADS TAB ── */}
         {canUpload && (
           <TabsContent value="manage" className="space-y-4 mt-4">
+            {/* Hidden cover image file input */}
+            <input
+              ref={coverInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={e => {
+                const file = e.target.files?.[0]
+                if (file && coverUploadCourseIdRef.current) {
+                  handleCoverUpload(coverUploadCourseIdRef.current, file)
+                }
+                e.target.value = ''
+              }}
+            />
             {loadingLessons ? (
               <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
             ) : (
-              <div className="space-y-2">
-                {lessons
-                  .filter(l => isAdmin || l.teacher?.user?.id === user?.id)
-                  .map(lesson => (
-                    <LessonCard
-                      key={lesson.id}
-                      lesson={lesson}
-                      onPlay={() => playLesson(lesson)}
-                      isPlaying={nowPlaying?.id === lesson.id}
-                      canEdit={true}
-                      onDelete={() => setDeleteLessonId(lesson.id)}
-                      onEdit={() => { setEditLesson(lesson); setEditForm({ title: lesson.title, description: lesson.description || '' }) }}
-                      onTogglePublish={async () => {
-                        await api.put(`/audio/lessons/${lesson.id}`, { isPublished: !lesson.isPublished })
-                        queryClient.invalidateQueries({ queryKey: ['audio-lessons'] })
-                        // Review fix 4: also invalidate courses so lesson counts stay fresh
-                        queryClient.invalidateQueries({ queryKey: ['audio-courses'] })
-                      }}
-                      bookmarked={bookmarked[lesson.id]}
-                      onToggleBookmark={() => toggleBookmark(lesson.id)}
-                    />
-                  ))}
-                {lessons.filter(l => isAdmin || l.teacher?.user?.id === user?.id).length === 0 && (
+              <div className="space-y-6">
+                {/* Group by course for reorder */}
+                {(() => {
+                  const grouped: Record<string, { course: Course | null; lessons: Lesson[] }> = {}
+                  manageLessons.forEach(l => {
+                    const key = l.course?.id || 'uncategorized'
+                    if (!grouped[key]) grouped[key] = { course: courses.find(c => c.id === key) || null, lessons: [] }
+                    grouped[key].lessons.push(l)
+                  })
+                  return Object.entries(grouped).map(([courseId, { course, lessons: cLessons }]) => (
+                    <div key={courseId}>
+                      {/* Course header with cover upload */}
+                      <div className="flex items-center gap-2 mb-3">
+                        {course?.coverUrl ? (
+                          <img className="w-10 h-10 object-cover rounded-lg flex-shrink-0" src={resolveMediaUrl(course.coverUrl)} alt={course.title ?? ''} />
+                        ) : (
+                          <BookOpen className="w-4 h-4 text-halqa-600" />
+                        )}
+                        <h3 className="font-semibold text-gray-900">{course?.title || 'Uncategorized'}</h3>
+                        {course?.category && (
+                          <Badge className={`text-xs border ${catColor(course.category.slug)}`}>{course.category.name}</Badge>
+                        )}
+                        <span className="text-xs text-gray-400 ml-auto">{cLessons.length} lesson{cLessons.length !== 1 ? 's' : ''}</span>
+                        {course && (
+                          <button
+                            onClick={() => {
+                              coverUploadCourseIdRef.current = courseId
+                              coverInputRef.current?.click()
+                            }}
+                            disabled={!!coverUploading[courseId]}
+                            className="flex items-center gap-1 text-xs text-halqa-600 hover:text-halqa-700 disabled:opacity-50 border border-halqa-200 rounded px-2 py-0.5"
+                            title="Upload cover image"
+                          >
+                            {coverUploading[courseId] ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                            Cover
+                          </button>
+                        )}
+                      </div>
+                      {/* Draggable lesson rows */}
+                      <div className="space-y-2">
+                        {cLessons.map((lesson, idx) => {
+                          const globalIdx = manageLessons.findIndex(l => l.id === lesson.id)
+                          return (
+                            <div
+                              key={lesson.id}
+                              draggable={true}
+                              onDragStart={() => handleDragStart(globalIdx)}
+                              onDragOver={handleDragOver}
+                              onDrop={() => handleDrop(globalIdx, courseId)}
+                              className="flex items-center gap-2"
+                            >
+                              <span className="cursor-grab text-gray-300 hover:text-gray-500 flex-shrink-0 touch-none">
+                                <GripVertical className="w-4 h-4" />
+                              </span>
+                              <div className="flex-1">
+                                <LessonCard
+                                  lesson={lesson}
+                                  onPlay={() => playLesson(lesson)}
+                                  isPlaying={nowPlaying?.id === lesson.id}
+                                  canEdit={true}
+                                  onDelete={() => setDeleteLessonId(lesson.id)}
+                                  onEdit={() => { setEditLesson(lesson); setEditForm({ title: lesson.title, description: lesson.description || '' }) }}
+                                  onTogglePublish={async () => {
+                                    await api.put(`/audio/lessons/${lesson.id}`, { isPublished: !lesson.isPublished })
+                                    queryClient.invalidateQueries({ queryKey: ['audio-lessons'] })
+                                    queryClient.invalidateQueries({ queryKey: ['audio-courses'] })
+                                  }}
+                                  bookmarked={bookmarked[lesson.id]}
+                                  onToggleBookmark={() => toggleBookmark(lesson.id)}
+                                />
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))
+                })()}
+                {manageLessons.length === 0 && (
                   <div className="text-center py-12 text-gray-500">
                     <Music className="w-10 h-10 text-gray-300 mx-auto mb-2" />
                     <p>No uploads yet</p>
                   </div>
                 )}
+              </div>
+            )}
+          </TabsContent>
+        )}
+
+        {/* ── ANALYTICS TAB ── */}
+        {canUpload && (
+          <TabsContent value="analytics" className="space-y-6 mt-4">
+            {loadingAnalytics ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                  {[...Array(6)].map((_, i) => <Skeleton key={i} className="h-24 rounded-xl" />)}
+                </div>
+                <Skeleton className="h-48 rounded-xl" />
+                <Skeleton className="h-48 rounded-xl" />
+              </div>
+            ) : analyticsData ? (
+              <>
+                {/* Summary cards */}
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                  {[
+                    { label: 'Total Courses', value: analyticsData.summary.totalCourses },
+                    { label: 'Total Lessons', value: analyticsData.summary.totalLessons },
+                    { label: 'Listen Minutes', value: analyticsData.summary.totalListenMinutes.toLocaleString() },
+                    { label: 'Total Downloads', value: analyticsData.summary.totalDownloads.toLocaleString() },
+                    { label: 'Total Plays', value: analyticsData.summary.totalPlays.toLocaleString() },
+                    { label: 'Active Students', value: analyticsData.summary.activeStudents },
+                  ].map(card => (
+                    <Card key={card.label} className="border-0 shadow-sm">
+                      <CardContent className="p-4">
+                        <p className="text-xs text-gray-500 mb-1">{card.label}</p>
+                        <p className="text-2xl font-bold text-gray-900">{card.value}</p>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+
+                {/* Top 5 Most Played */}
+                <Card className="border-0 shadow-sm">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm font-semibold">Top 5 Most Played Lessons</CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b bg-gray-50">
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Title</th>
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Course</th>
+                          <th className="text-right px-4 py-2 text-xs font-medium text-gray-500">Plays</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {analyticsData.mostPlayed.map((row, i) => (
+                          <tr key={row.id} className={i % 2 === 0 ? '' : 'bg-gray-50'}>
+                            <td className="px-4 py-2 truncate max-w-[180px]">{row.title}</td>
+                            <td className="px-4 py-2 text-gray-500 truncate max-w-[140px]">{row.courseTitle}</td>
+                            <td className="px-4 py-2 text-right font-medium">{row.playCount}</td>
+                          </tr>
+                        ))}
+                        {analyticsData.mostPlayed.length === 0 && (
+                          <tr><td colSpan={3} className="px-4 py-6 text-center text-gray-400">No data yet</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+
+                {/* Top 5 Most Downloaded */}
+                <Card className="border-0 shadow-sm">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm font-semibold">Top 5 Most Downloaded Lessons</CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b bg-gray-50">
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Title</th>
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Course</th>
+                          <th className="text-right px-4 py-2 text-xs font-medium text-gray-500">Downloads</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {analyticsData.mostDownloaded.map((row, i) => (
+                          <tr key={row.id} className={i % 2 === 0 ? '' : 'bg-gray-50'}>
+                            <td className="px-4 py-2 truncate max-w-[180px]">{row.title}</td>
+                            <td className="px-4 py-2 text-gray-500 truncate max-w-[140px]">{row.courseTitle}</td>
+                            <td className="px-4 py-2 text-right font-medium">{row.downloadCount}</td>
+                          </tr>
+                        ))}
+                        {analyticsData.mostDownloaded.length === 0 && (
+                          <tr><td colSpan={3} className="px-4 py-6 text-center text-gray-400">No data yet</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+
+                {/* Top 5 Most Active Courses */}
+                <Card className="border-0 shadow-sm">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm font-semibold">Top 5 Most Active Courses</CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b bg-gray-50">
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Course</th>
+                          <th className="text-right px-4 py-2 text-xs font-medium text-gray-500">Total Plays</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {analyticsData.topCourses.map((row, i) => (
+                          <tr key={row.id} className={i % 2 === 0 ? '' : 'bg-gray-50'}>
+                            <td className="px-4 py-2 truncate max-w-[260px]">{row.title}</td>
+                            <td className="px-4 py-2 text-right font-medium">{row.totalPlays}</td>
+                          </tr>
+                        ))}
+                        {analyticsData.topCourses.length === 0 && (
+                          <tr><td colSpan={2} className="px-4 py-6 text-center text-gray-400">No data yet</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+
+                {/* Recently Completed */}
+                <Card className="border-0 shadow-sm">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm font-semibold">Recently Completed</CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b bg-gray-50">
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Lesson</th>
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Course</th>
+                          <th className="text-left px-4 py-2 text-xs font-medium text-gray-500">Student</th>
+                          <th className="text-right px-4 py-2 text-xs font-medium text-gray-500">When</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {analyticsData.recentlyCompleted.map((row, i) => (
+                          <tr key={i} className={i % 2 === 0 ? '' : 'bg-gray-50'}>
+                            <td className="px-4 py-2 truncate max-w-[160px]">{row.lessonTitle}</td>
+                            <td className="px-4 py-2 text-gray-500 truncate max-w-[120px]">{row.courseTitle}</td>
+                            <td className="px-4 py-2 font-mono text-xs text-gray-500">{row.studentId.slice(0, 8)}</td>
+                            <td className="px-4 py-2 text-right text-gray-400 text-xs">{timeAgo(row.completedAt)}</td>
+                          </tr>
+                        ))}
+                        {analyticsData.recentlyCompleted.length === 0 && (
+                          <tr><td colSpan={4} className="px-4 py-6 text-center text-gray-400">No completions yet</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              </>
+            ) : (
+              <div className="text-center py-16 text-gray-400">
+                <p>No analytics data available.</p>
               </div>
             )}
           </TabsContent>
