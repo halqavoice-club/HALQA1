@@ -688,10 +688,22 @@ export default function AudioScreen() {
     try {
       const status = await sound.getStatusAsync();
       if (!status.isLoaded) return;
-      if (status.isPlaying) await sound.pauseAsync();
-      else await sound.playAsync();
+      if (status.isPlaying) {
+        await sound.pauseAsync();
+        // Stop accumulating wall-clock time while paused
+        if (progressIntervalRef.current) {
+          clearInterval(progressIntervalRef.current);
+          progressIntervalRef.current = null;
+        }
+        listenStartMsRef.current = 0;
+      } else {
+        await sound.playAsync();
+        // Restart accumulation from the moment playback resumes
+        listenStartMsRef.current = Date.now();
+        progressIntervalRef.current = setInterval(saveProgressMobile, 10000);
+      }
     } catch {}
-  }, []);
+  }, [saveProgressMobile]);
 
   const handleNext = useCallback(() => {
     const next = playIdx + 1;

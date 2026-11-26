@@ -180,6 +180,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/voice-seat-rules.test.js',
   'src/tests/voice-seat-sync.test.js',
   'src/tests/wallet.test.js',
+  'src/tests/audio-progress-bookmark-download.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

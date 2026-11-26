@@ -125,6 +125,12 @@ const prismaMock = {
   platformRevenueEntry:  modelMock(),
   assignmentSubmission:  modelMock(),
   examSubmission:        modelMock(),
+  audioCategory:         modelMock(),
+  audioCourse:           modelMock(),
+  audioLesson:           modelMock(),
+  audioLessonProgress:   modelMock(),
+  audioBookmark:         modelMock(),
+  userDailyGiftSpend:    modelMock(),
 };
 
 module.exports = prismaMock;
