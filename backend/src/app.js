@@ -730,6 +730,14 @@ io.on('connection', (socket) => {
   socket.on('group:join', async (convId) => {
     if (!convId || !userId) return;
     try {
+      // S-07 FIX: Reject joins for deleted groups — a stale member record
+      // must not grant room access once the conversation is soft-deleted.
+      const conversation = await prisma.groupConversation.findUnique({
+        where: { id: convId },
+        select: { deletedAt: true }
+      });
+      if (!conversation || conversation.deletedAt) return; // silently reject
+
       // BUG-1 FIX: GroupMember has no `isActive` field — use `leftAt: null` instead.
       const member = await prisma.groupMember.findFirst({
         where: { conversationId: convId, userId, leftAt: null },

@@ -14,6 +14,39 @@ const prisma = require('../utils/prisma');
 const logger = require('../utils/logger');
 const { getIo } = require('../sockets');
 const { sendPushMulti } = require('../utils/push');
+const { generateSignedUrl, extractKeyFromUrl, STORAGE_TYPE } = require('../utils/storage');
+
+/**
+ * Media FIX: Replace a public mediaUrl with a short-lived signed URL for group media.
+ * Only applies to R2 storage (STORAGE_TYPE=r2). Local-storage paths are returned as-is.
+ * Returns the original URL unchanged if signing fails (fail-open — better than breaking the response).
+ * @param {string|null} mediaUrl
+ * @returns {Promise<string|null>}
+ */
+async function signGroupMediaUrl(mediaUrl) {
+  if (!mediaUrl) return mediaUrl;
+  if (STORAGE_TYPE !== 'r2') return mediaUrl; // local dev — static /uploads path, no signing needed
+  try {
+    const key = extractKeyFromUrl(mediaUrl);
+    if (!key) return mediaUrl;
+    return await generateSignedUrl(key, 3600); // 1 hour
+  } catch (err) {
+    logger.warn(`[groupChat] Failed to sign media URL: ${err.message}`);
+    return mediaUrl; // fail-open
+  }
+}
+
+/**
+ * Sign all mediaUrl fields in an array of message objects.
+ * Non-media messages (no mediaUrl) are returned unchanged.
+ */
+async function signMessageMediaUrls(messages) {
+  return Promise.all(messages.map(async (m) => {
+    if (!m.mediaUrl) return m;
+    const signedUrl = await signGroupMediaUrl(m.mediaUrl);
+    return { ...m, mediaUrl: signedUrl };
+  }));
+}
 
 /**
  * Create a new group conversation
@@ -30,6 +63,63 @@ async function createGroupConversation(req, res) {
         success: false,
         error: { code: 'AUTH_001', message: 'Platform administrators cannot create group chats', statusCode: 403 }
       });
+    }
+
+    // F-03 FIX: SCHOOL_ONLY and CLASS_ONLY groups require verified school membership.
+    // PUBLIC and PRIVATE groups do NOT require school membership.
+    if (privacy === 'SCHOOL_ONLY' || privacy === 'CLASS_ONLY') {
+      if (!schoolId) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'VAL_001', message: 'schoolId required for school-scoped groups', statusCode: 400 }
+        });
+      }
+      const membership = await prisma.schoolMembership.findFirst({
+        where: { userId, schoolId, status: 'ACTIVE', deletedAt: null }
+      });
+      if (!membership) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'AUTH_001', message: 'You must be a member of this school to create school-scoped groups', statusCode: 403 }
+        });
+      }
+
+      if (privacy === 'CLASS_ONLY') {
+        if (!classId) {
+          return res.status(400).json({
+            success: false,
+            error: { code: 'VAL_001', message: 'classId required for class-only groups', statusCode: 400 }
+          });
+        }
+        const classRecord = await prisma.class.findFirst({
+          where: { id: classId, schoolId, deletedAt: null }
+        });
+        if (!classRecord) {
+          return res.status(404).json({
+            success: false,
+            error: { code: 'NOT_FOUND_001', message: 'Class not found in this school', statusCode: 404 }
+          });
+        }
+        // Verify enrollment: check the user is a student enrolled in this class,
+        // or is a teacher/admin of the school (covered by membership check above).
+        // Students must have an active enrollment record.
+        if (membership.role === 'STUDENT') {
+          const student = await prisma.student.findFirst({
+            where: { userId, schoolId, deletedAt: null }
+          });
+          if (student) {
+            const enrollment = await prisma.enrollment.findFirst({
+              where: { studentId: student.id, classId, isActive: true }
+            });
+            if (!enrollment) {
+              return res.status(403).json({
+                success: false,
+                error: { code: 'AUTH_001', message: 'You must be enrolled in this class to create a class-only group', statusCode: 403 }
+              });
+            }
+          }
+        }
+      }
     }
 
     const conversation = await prisma.$transaction(async (tx) => {
@@ -162,6 +252,8 @@ async function getGroupConversation(req, res) {
           include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
         },
         messages: {
+          // B-07 FIX: Exclude soft-deleted messages from conversation detail
+          where: { deletedAt: null },
           orderBy: { createdAt: 'desc' },
           take: 50,
           include: {
@@ -216,6 +308,11 @@ async function getGroupConversation(req, res) {
       });
     }
 
+    // Media FIX: Replace public CDN mediaUrls in the message preview with signed URLs.
+    if (conversation.messages && conversation.messages.length > 0) {
+      conversation.messages = await signMessageMediaUrls(conversation.messages);
+    }
+
     res.json({
       success: true,
       data: conversation
@@ -263,6 +360,26 @@ async function addGroupMember(req, res) {
       });
     }
 
+    // B-04 FIX: Clients cannot assign OWNER role — only ADMIN or MEMBER allowed.
+    // Ownership transfer has its own dedicated endpoint (updateMemberRole, OWNER only).
+    const allowedRole = ['ADMIN', 'MEMBER'].includes(role) ? role : 'MEMBER';
+
+    // B-08 FIX: Enforce maxMembers before adding.
+    const groupData = await prisma.groupConversation.findUnique({
+      where: { id: conversationId },
+      select: { maxMembers: true, _count: { select: { members: { where: { leftAt: null } } } } }
+    });
+    if (groupData && groupData._count.members >= groupData.maxMembers) {
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'CONFLICT_002',
+          message: 'Group is at maximum capacity',
+          statusCode: 409
+        }
+      });
+    }
+
     // Check if user is already a member
     const existingMember = await prisma.groupMember.findUnique({
       where: {
@@ -274,12 +391,13 @@ async function addGroupMember(req, res) {
     });
 
     if (existingMember && existingMember.leftAt) {
-      // Re-add user who left
+      // B-05 FIX: Re-add user who left — reset role to allowedRole (never retain previous elevated role).
       await prisma.groupMember.update({
         where: { id: existingMember.id },
         data: {
           leftAt: null,
-          joinedAt: new Date()
+          joinedAt: new Date(),
+          role: allowedRole
         }
       });
     } else if (existingMember && !existingMember.leftAt) {
@@ -293,12 +411,12 @@ async function addGroupMember(req, res) {
         }
       });
     } else {
-      // Add new member
+      // Add new member with sanitised role
       await prisma.groupMember.create({
         data: {
           conversationId,
           userId,
-          role: role || 'MEMBER',
+          role: allowedRole,
           joinedAt: new Date()
         }
       });
@@ -470,13 +588,41 @@ async function sendGroupMessage(req, res) {
       });
     }
 
+    // B-03 FIX: SYSTEM messages cannot be sent by clients — they are server-generated only.
+    const msgType = type || 'TEXT';
+    if (msgType === 'SYSTEM') {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'AUTH_001', message: 'SYSTEM messages cannot be sent by users', statusCode: 403 }
+      });
+    }
+
+    // B-06 FIX: Validate replyToId belongs to the same conversation and is not deleted.
+    if (replyToId) {
+      const replyMsg = await prisma.groupMessage.findUnique({
+        where: { id: replyToId },
+        select: { id: true, conversationId: true, deletedAt: true }
+      });
+      if (!replyMsg || replyMsg.conversationId !== conversationId) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'VAL_001', message: 'Reply target must be in the same conversation', statusCode: 400 }
+        });
+      }
+      if (replyMsg.deletedAt) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'VAL_001', message: 'Cannot reply to a deleted message', statusCode: 400 }
+        });
+      }
+    }
+
     // Enforce group permissions
     const conversation = await prisma.groupConversation.findUnique({
       where: { id: conversationId },
       select: { onlyAdminsCanSendMessages: true, onlyAdminsCanSendMedia: true }
     });
     const isAdminOrOwner = member.role === 'OWNER' || member.role === 'ADMIN';
-    const msgType = type || 'TEXT';
 
     // onlyAdminsCanSendMessages applies to ALL message types including VOICE_ROOM_SHARE
     if (conversation?.onlyAdminsCanSendMessages && !isAdminOrOwner) {
@@ -726,12 +872,16 @@ async function getGroupMessages(req, res) {
     }
 
     // Attach voiceRoomData to each share message (null if room unavailable — safe fallback)
-    const enriched = messages.map(m => {
+    let enriched = messages.map(m => {
       if (m.type === 'VOICE_ROOM_SHARE' && m.refEntityId) {
         return { ...m, voiceRoomData: voiceRoomMap[m.refEntityId] ?? null };
       }
       return m;
     });
+
+    // Media FIX: Replace public CDN mediaUrls with short-lived signed URLs.
+    // Prevents removed members or URL-holders from retaining permanent access.
+    enriched = await signMessageMediaUrls(enriched);
 
     res.json({
       success: true,
@@ -841,10 +991,18 @@ async function markMessagesAsRead(req, res) {
       });
     }
 
-    // Mark messages as read
+    // B-01 FIX: Validate every messageId belongs to this conversation before upserting.
+    // Partial read is valid — we only process IDs that are confirmed in this conversation.
+    const validMessages = await prisma.groupMessage.findMany({
+      where: { id: { in: messageIds }, conversationId, deletedAt: null },
+      select: { id: true }
+    });
+    const validIds = validMessages.map(m => m.id);
+
+    // Mark only validated messages as read
     const readAt = new Date();
     const reads = await Promise.all(
-      messageIds.map(messageId =>
+      validIds.map(messageId =>
         prisma.groupMessageRead.upsert({
           where: {
             messageId_userId: {
@@ -858,10 +1016,23 @@ async function markMessagesAsRead(req, res) {
       )
     );
 
-    // Update member's last read at + reset unread count (BUG-4 FIX)
+    // UC-01 FIX: Count-based unread reset instead of blind { unreadCount: 0 }.
+    // Counts messages from other senders that were created after lastReadAt and
+    // are not in the set we just marked read — avoids race condition overwrites.
+    const remainingUnread = await prisma.groupMessage.count({
+      where: {
+        conversationId,
+        deletedAt: null,
+        senderId: { not: userId },
+        createdAt: { gt: member.lastReadAt || new Date(0) },
+        id: { notIn: validIds }
+      }
+    });
+
+    // Update member's last read at + count-based unread reset
     await prisma.groupMember.update({
       where: { id: member.id },
-      data: { lastReadAt: readAt, unreadCount: 0 }
+      data: { lastReadAt: readAt, unreadCount: Math.max(0, remainingUnread) }
     });
 
     // BUG-6 FIX: Emit socket event so other clients (mobile list badges) clear unread state.
@@ -1392,6 +1563,10 @@ async function deleteGroupConversation(req, res) {
         deletedBy: userId,
         name: conversation.name,
       });
+      // S-07 FIX: Evict all connected sockets from the deleted group's room.
+      // This prevents already-connected sockets from continuing to receive events
+      // after the group is deleted. Mirrors the removeGroupMember eviction pattern.
+      getIo().in(`conversation:${id}`).socketsLeave(`conversation:${id}`);
     }
 
     logger.info(`Group conversation ${id} deleted by owner ${userId}`);
