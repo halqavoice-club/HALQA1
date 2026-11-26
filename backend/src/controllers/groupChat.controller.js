@@ -28,11 +28,17 @@ async function signGroupMediaUrl(mediaUrl) {
   if (STORAGE_TYPE !== 'r2') return mediaUrl; // local dev — static /uploads path, no signing needed
   try {
     const key = extractKeyFromUrl(mediaUrl);
-    if (!key) return mediaUrl;
+    // MEDIA-SEC FIX: Fail-closed on both HTTP and socket paths.
+    // If the key cannot be extracted or signing fails, return null rather than
+    // the raw unsigned R2/CDN URL. Authorized clients can re-fetch via GET /messages.
+    if (!key) {
+      logger.warn('[groupChat] Cannot extract R2 key from mediaUrl — omitting from response');
+      return null;
+    }
     return await generateSignedUrl(key, 3600); // 1 hour
   } catch (err) {
     logger.warn(`[groupChat] Failed to sign media URL: ${err.message}`);
-    return mediaUrl; // fail-open
+    return null; // fail-closed: never return unsigned R2 URL
   }
 }
 
