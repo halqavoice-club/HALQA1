@@ -48,7 +48,12 @@ router.delete('/conversations/:id', groupChatController.deleteGroupConversation)
 
 router.post(
   '/conversations/:conversationId/members',
-  [body('userId').notEmpty().withMessage('userId is required')],
+  [
+    body('userId').notEmpty().withMessage('userId is required'),
+    // B-04 FIX: OWNER explicitly excluded — clients cannot inject a second owner.
+    // Ownership transfer is a separate operation (PATCH .../members/:userId/role, OWNER only).
+    body('role').optional().isIn(['ADMIN', 'MEMBER']).withMessage('Role must be ADMIN or MEMBER'),
+  ],
   validate,
   groupChatController.addGroupMember
 );
@@ -78,14 +83,29 @@ router.patch(
 // ── Messages ──────────────────────────────────────────────────────────────────
 
 const { filterMiddleware } = require('../utils/contentFilter');
+const { createUserRateLimiter } = require('../middleware/rateLimiter.user');
+
+// B-02 FIX: Dedicated per-user, per-conversation message-send rate limiter.
+// 20 messages per user per conversation per minute.
+// Key scopes to userId + conversationId so it only affects this route.
+// Redis-backed when Redis is available; falls back to in-memory otherwise.
+const messageSendRateLimiter = createUserRateLimiter({
+  windowMs: 60_000,
+  max: 20,
+  message: 'Too many messages. Please slow down.',
+  keyGenerator: (req) => `${req.user?.id}:${req.params.conversationId}`
+});
 
 router.post(
   '/conversations/:conversationId/messages',
+  messageSendRateLimiter,
   [
     // { nullable: true } so that body:null (sent by VOICE_ROOM_SHARE when user adds no note)
     // is treated as absent rather than failing isString().
     body('body').optional({ nullable: true }).isString().isLength({ max: 4000 }),
-    body('type').optional().isIn(['TEXT', 'IMAGE', 'VIDEO', 'GIF', 'AUDIO', 'VOICE', 'FILE', 'DOCUMENT', 'POLL', 'SYSTEM', 'VOICE_ROOM_SHARE', 'LIVE_CLASS_SHARE']),
+    // B-03 FIX: 'SYSTEM' removed — clients cannot submit SYSTEM type.
+    // D-07 FIX: 'LIVE_CLASS_SHARE' removed — no complete implementation exists yet.
+    body('type').optional().isIn(['TEXT', 'IMAGE', 'VIDEO', 'GIF', 'AUDIO', 'VOICE', 'FILE', 'DOCUMENT', 'POLL', 'VOICE_ROOM_SHARE']),
     body('mediaUrl').optional().isString().isLength({ min: 1, max: 2048 }).withMessage('Invalid mediaUrl'),
     body('mimeType').optional().isString().isLength({ max: 128 }),
     body('fileSize').optional().isInt({ min: 1, max: 52428800 }),
