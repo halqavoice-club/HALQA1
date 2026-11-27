@@ -264,7 +264,20 @@ export default function DMConversationScreen() {
 
     const onMsg = (d: any) => {
       if (d.convId !== convId) return;
-      qc.invalidateQueries({ queryKey: ['dm-messages', convId] });
+      // RC-FIX: Use setQueryData for instant display instead of invalidateQueries
+      // The patch helper (setQueryData) is already defined above — use it directly
+      const msg: Message = d.message;
+      const normalized: Message = {
+        ...msg,
+        createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date(msg.createdAt).toISOString(),
+        reactions: msg.reactions ?? [],
+      };
+      patch(pages => {
+        const allMsgs = pages.flatMap(p => p);
+        // Dedup: skip if already present (sender already added via onSendText/onSendMedia)
+        if (allMsgs.some(m => m.id === normalized.id)) return pages;
+        return pages.map((pg, i) => i === pages.length - 1 ? [...pg, normalized] : pg);
+      });
       qc.invalidateQueries({ queryKey: ['dm-conversations'] });
       setTimeout(() => flatRef.current?.scrollToEnd({ animated: true }), 100);
     };

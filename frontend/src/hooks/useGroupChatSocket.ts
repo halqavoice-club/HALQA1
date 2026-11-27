@@ -30,53 +30,79 @@ export function useGroupChatSocket() {
   } = useGroupChatStore()
 
   useEffect(() => {
-    const socket = getSocket()
-    if (!socket || !user?.id || !isAuthenticated) return
+    if (!user?.id || !isAuthenticated) return
 
-    const onMessage = (msg: GcMessage) => {
-      const currentConvId = useGroupChatStore.getState().activeConvId
-      // Normalise readBy
-      const normalised: GcMessage = {
-        ...msg,
-        readBy: Array.isArray((msg as any).reads)
-          ? (msg as any).reads.map((r: any) => r.userId)
-          : (msg.readBy ?? []),
+    // SOCKET-READY FIX: Same as group-chat page — handle the case where socket
+    // is null at mount (providers.tsx calls initSocket after child effects run).
+    let registered = false
+    let cleanup: (() => void) | null = null
+
+    const register = () => {
+      const socket = getSocket()
+      if (!socket || registered) return
+      registered = true
+
+      const onMessage = (msg: GcMessage) => {
+        const currentConvId = useGroupChatStore.getState().activeConvId
+        // Normalise readBy
+        const normalised: GcMessage = {
+          ...msg,
+          readBy: Array.isArray((msg as any).reads)
+            ? (msg as any).reads.map((r: any) => r.userId)
+            : (msg.readBy ?? []),
+        }
+
+        if (currentConvId !== msg.conversationId) {
+          // Not currently viewing this conversation — increment badge and toast
+          incrementUnread(msg.conversationId)
+          toast({
+            title: `💬 ${msg.sender?.firstName ?? 'Group message'}`,
+            description: (msg.body ?? '').slice(0, 60) + ((msg.body ?? '').length > 60 ? '…' : ''),
+          })
+        }
+        // addMessage is safe even if the conv isn't loaded — the page will
+        // setMessages on next open. Only add if store already has messages for it.
+        const loaded = useGroupChatStore.getState().messages[msg.conversationId]
+        if (loaded) {
+          addMessage(msg.conversationId, normalised)
+        }
       }
 
-      if (currentConvId !== msg.conversationId) {
-        // Not currently viewing this conversation — increment badge and toast
-        incrementUnread(msg.conversationId)
-        toast({
-          title: `💬 ${msg.sender?.firstName ?? 'Group message'}`,
-          description: (msg.body ?? '').slice(0, 60) + ((msg.body ?? '').length > 60 ? '…' : ''),
-        })
+      const onDeleted = (data: { messageId: string; conversationId: string }) => {
+        removeMessage(data.conversationId, data.messageId)
       }
-      // addMessage is safe even if the conv isn't loaded — the page will
-      // setMessages on next open. Only add if store already has messages for it.
-      const loaded = useGroupChatStore.getState().messages[msg.conversationId]
-      if (loaded) {
-        addMessage(msg.conversationId, normalised)
+
+      const onReaction = (data: { messageId: string; reaction: GcReaction; conversationId?: string }) => {
+        if (data.conversationId) {
+          updateReaction(data.conversationId, data.messageId, data.reaction)
+        }
+      }
+
+      socket.on('group:message',         onMessage)
+      socket.on('group:message_deleted', onDeleted)
+      socket.on('group:reaction',        onReaction)
+
+      cleanup = () => {
+        socket.off('group:message',         onMessage)
+        socket.off('group:message_deleted', onDeleted)
+        socket.off('group:reaction',        onReaction)
       }
     }
 
-    const onDeleted = (data: { messageId: string; conversationId: string }) => {
-      removeMessage(data.conversationId, data.messageId)
-    }
+    // Try immediately
+    register()
 
-    const onReaction = (data: { messageId: string; reaction: GcReaction; conversationId?: string }) => {
-      if (data.conversationId) {
-        updateReaction(data.conversationId, data.messageId, data.reaction)
-      }
+    // Fallback: listen for socket-connected event
+    const onSocketConnected = () => register()
+    if (typeof window !== 'undefined') {
+      window.addEventListener('halqa:socket-connected', onSocketConnected)
     }
-
-    socket.on('group:message',         onMessage)
-    socket.on('group:message_deleted', onDeleted)
-    socket.on('group:reaction',        onReaction)
 
     return () => {
-      socket.off('group:message',         onMessage)
-      socket.off('group:message_deleted', onDeleted)
-      socket.off('group:reaction',        onReaction)
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('halqa:socket-connected', onSocketConnected)
+      }
+      cleanup?.()
     }
   }, [user?.id, isAuthenticated]) // eslint-disable-line react-hooks/exhaustive-deps
 }

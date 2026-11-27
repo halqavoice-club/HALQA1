@@ -47,6 +47,10 @@ export function initSocket(token: string): Socket {
     if (process.env.NODE_ENV === 'development') {
       console.log('[socket] connected:', socket?.id, '| transport:', socket?.io?.engine?.transport?.name)
     }
+    // Notify any listeners waiting for socket readiness (e.g. group-chat page)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('halqa:socket-connected'))
+    }
   })
 
   socket.on('disconnect', (reason) => {

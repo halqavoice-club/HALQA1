@@ -337,7 +337,26 @@ export default function GroupChatThreadScreen() {
 
     const onMsg = (msg: GcMsg) => {
       if (msg.conversationId !== convId) return;
-      qc.invalidateQueries({ queryKey: ['group-messages', convId] });
+      // RC-FIX: Use setQueryData for instant display instead of invalidateQueries
+      // (invalidateQueries triggers a network round-trip; setQueryData is instant)
+      const normalized: GcMsg = {
+        ...msg,
+        createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date(msg.createdAt).toISOString(),
+        reactions: msg.reactions ?? [],
+        readBy: Array.isArray((msg as any).reads) ? (msg as any).reads.map((r: any) => r.userId) : (msg.readBy ?? []),
+      };
+      qc.setQueryData(['group-messages', convId], (old: any) => {
+        if (!old) return old;
+        const allMsgs: GcMsg[] = old.pages.flatMap((p: GcMsg[]) => p);
+        // Dedup: skip if already present (e.g. sender already added via sendMutation.onSuccess)
+        if (allMsgs.some((m: GcMsg) => m.id === normalized.id)) return old;
+        return {
+          ...old,
+          pages: old.pages.map((pg: GcMsg[], i: number) =>
+            i === old.pages.length - 1 ? [...pg, normalized] : pg
+          ),
+        };
+      });
       qc.invalidateQueries({ queryKey: ['group-conversations'] });
       setTimeout(() => flatRef.current?.scrollToEnd({ animated: true }), 100);
     };

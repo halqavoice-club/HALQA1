@@ -704,27 +704,37 @@ export default function GroupChatPage() {
   })
 
   // Fetch messages
-  const { isLoading: msgsLoading } = useQuery({
-    queryKey: ['group-chat-messages', activeConvId],
-    queryFn: async () => {
-      if (!activeConvId) return []
-      const res = await groupChatApi.messages(activeConvId, undefined, 50)
-      const raw = Array.isArray(res.data?.data) ? res.data.data : (Array.isArray(res.data) ? res.data : [])
-      const data = raw.map((m: any) => ({
-        ...m,
-        readBy: Array.isArray(m.reads) ? m.reads.map((r: any) => r.userId) : (m.readBy ?? []),
-      }))
-      setMessages(activeConvId, data)
-      setHasMore(data.length >= 50)
-      const toMark = data.slice(-20).map((m: any) => m.id)
-      if (toMark.length > 0) {
-        await groupChatApi.markRead(activeConvId, toMark)
-        clearUnread(activeConvId)
-      }
-      return data
-    },
-    enabled: !!activeConvId,
-  })
+  // RC-FIX: Use plain useEffect like DM — React Query's staleTime/refetch lifecycle
+  // was calling setMessages() on background refetches and wiping addMessage() additions.
+  // Plain useEffect fetches once per activeConvId and never refetches unless activeConvId changes.
+  const [msgsLoading, setMsgsLoading] = useState(false)
+  useEffect(() => {
+    if (!activeConvId) return
+    // If already loaded (e.g. switching back to a conversation), skip refetch
+    if (messages[activeConvId]?.length) {
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50)
+      return
+    }
+    setMsgsLoading(true)
+    groupChatApi.messages(activeConvId, undefined, 50)
+      .then(res => {
+        const raw = Array.isArray(res.data?.data) ? res.data.data : (Array.isArray(res.data) ? res.data : [])
+        const data = raw.map((m: any) => ({
+          ...m,
+          readBy: Array.isArray(m.reads) ? m.reads.map((r: any) => r.userId) : (m.readBy ?? []),
+        }))
+        setMessages(activeConvId, data)
+        setHasMore(data.length >= 50)
+        const toMark = data.slice(-20).map((m: any) => m.id)
+        if (toMark.length > 0) {
+          groupChatApi.markRead(activeConvId, toMark).catch(() => {})
+          clearUnread(activeConvId)
+        }
+        setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50)
+      })
+      .catch(() => {})
+      .finally(() => setMsgsLoading(false))
+  }, [activeConvId]) // eslint-disable-line
 
   // Scroll to bottom
   useEffect(() => {
@@ -753,116 +763,135 @@ export default function GroupChatPage() {
 
   // Socket
   useEffect(() => {
-    const socket = getSocket()
-    if (!socket || !activeConvId) return
-    socket.emit('group:join', activeConvId)
+    if (!activeConvId) return
 
-    const onMsg = (msg: GcMessage) => {
-      if (msg.conversationId === activeConvId) {
-        const normalised = { ...msg, readBy: Array.isArray((msg as any).reads) ? (msg as any).reads.map((r: any) => r.userId) : (msg.readBy ?? []) }
-        addMessage(activeConvId, normalised)
-        groupChatApi.markRead(activeConvId, [msg.id])
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    // SOCKET-READY FIX: providers.tsx calls initSocket() in a useEffect that runs
+    // AFTER child useEffects (React runs child effects before parent effects).
+    // So getSocket() may return null here on first mount.
+    // We handle this by calling register() immediately if socket exists,
+    // OR listening for the 'halqa:socket-connected' custom event that socket.ts
+    // dispatches when the socket connects for the first time.
+    let registered = false
+    let cleanup: (() => void) | null = null
+
+    const register = () => {
+      const socket = getSocket()
+      if (!socket || registered) return
+      registered = true
+
+      socket.emit('group:join', activeConvId)
+
+      const onMsg = (msg: GcMessage) => {
+        if (msg.conversationId === activeConvId) {
+          const normalised = { ...msg, readBy: Array.isArray((msg as any).reads) ? (msg as any).reads.map((r: any) => r.userId) : (msg.readBy ?? []) }
+          addMessage(activeConvId, normalised)
+          groupChatApi.markRead(activeConvId, [msg.id])
+          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+        }
       }
-    }
-    const onReaction = (data: { messageId: string; reaction: any }) => {
-      if (activeConvId) updateReaction(activeConvId, data.messageId, data.reaction)
-    }
-    const onTypingStart = (data: { convId: string; userId: string; userName: string }) => {
-      if (data.convId === activeConvId && data.userId !== user?.id) setTyping(activeConvId, data.userId, true)
-    }
-    const onTypingStop = (data: { convId: string; userId: string }) => {
-      if (data.convId === activeConvId) setTyping(activeConvId, data.userId, false)
-    }
-    const onDeleted = (data: { messageId: string; conversationId: string }) => {
-      if (data.conversationId === activeConvId) removeMessage(activeConvId, data.messageId)
-    }
-    const onPinned = (data: { messageId: string; conversationId: string; pin: boolean }) => {
-      if (data.conversationId === activeConvId) updateMessagePin(activeConvId, data.messageId, data.pin)
-    }
-    const onEdited = (data: { messageId: string; conversationId: string; newBody: string }) => {
-      if (data.conversationId === activeConvId) {
-        // Update message body in place
-        const msgs = useGroupChatStore.getState().messages[activeConvId] ?? []
-        useGroupChatStore.setState(s => ({
-          messages: {
-            ...s.messages,
-            [activeConvId]: msgs.map(m =>
-              m.id === data.messageId ? { ...m, body: data.newBody } : m
-            )
-          }
-        }))
+      const onReaction = (data: { messageId: string; reaction: any }) => {
+        if (activeConvId) updateReaction(activeConvId, data.messageId, data.reaction)
       }
-    }
-    // Refresh conversation when roles/ownership change
-    const onRoleChanged = (data: { conversationId: string }) => {
-      if (data.conversationId === activeConvId) {
-        qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
+      const onTypingStart = (data: { convId: string; userId: string; userName: string }) => {
+        if (data.convId === activeConvId && data.userId !== user?.id) setTyping(activeConvId, data.userId, true)
       }
-    }
-    const onOwnershipTransferred = (data: { conversationId: string }) => {
-      if (data.conversationId === activeConvId) {
-        qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
-        toast({ title: 'Group ownership has been transferred' })
+      const onTypingStop = (data: { convId: string; userId: string }) => {
+        if (data.convId === activeConvId) setTyping(activeConvId, data.userId, false)
       }
-    }
-    const onSettingsUpdated = (data: { conversationId: string }) => {
-      if (data.conversationId === activeConvId) {
-        qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
+      const onDeleted = (data: { messageId: string; conversationId: string }) => {
+        if (data.conversationId === activeConvId) removeMessage(activeConvId, data.messageId)
       }
-    }
-    const onGroupDeleted = (data: { conversationId: string; name: string }) => {
-      // Remove from store regardless of which group was deleted
-      setConversations(useGroupChatStore.getState().conversations.filter(c => c.id !== data.conversationId))
-      if (data.conversationId === activeConvId) {
-        setActiveConvId(null)
-        setShowSettings(false)
-        toast({ title: `Group "${data.name}" has been deleted` })
+      const onPinned = (data: { messageId: string; conversationId: string; pin: boolean }) => {
+        if (data.conversationId === activeConvId) updateMessagePin(activeConvId, data.messageId, data.pin)
+      }
+      const onEdited = (data: { messageId: string; conversationId: string; newBody: string }) => {
+        if (data.conversationId === activeConvId) {
+          const msgs = useGroupChatStore.getState().messages[activeConvId] ?? []
+          useGroupChatStore.setState(s => ({
+            messages: {
+              ...s.messages,
+              [activeConvId]: msgs.map(m =>
+                m.id === data.messageId ? { ...m, body: data.newBody } : m
+              )
+            }
+          }))
+        }
+      }
+      const onRoleChanged = (data: { conversationId: string }) => {
+        if (data.conversationId === activeConvId) qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
+      }
+      const onOwnershipTransferred = (data: { conversationId: string }) => {
+        if (data.conversationId === activeConvId) {
+          qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
+          toast({ title: 'Group ownership has been transferred' })
+        }
+      }
+      const onSettingsUpdated = (data: { conversationId: string }) => {
+        if (data.conversationId === activeConvId) qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
+      }
+      const onGroupDeleted = (data: { conversationId: string; name: string }) => {
+        setConversations(useGroupChatStore.getState().conversations.filter(c => c.id !== data.conversationId))
+        if (data.conversationId === activeConvId) {
+          setActiveConvId(null)
+          setShowSettings(false)
+          toast({ title: `Group "${data.name}" has been deleted` })
+        }
+      }
+      const onMemberChanged = (data: { conversationId: string; memberCount?: number }) => {
+        if (data.conversationId === activeConvId) qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
+      }
+      const onReconnect = () => { if (activeConvId) socket.emit('group:join', activeConvId) }
+
+      socket.on('group:message', onMsg)
+      socket.on('group:reaction', onReaction)
+      socket.on('group:typing_start', onTypingStart)
+      socket.on('group:typing_stop', onTypingStop)
+      socket.on('group:message_deleted', onDeleted)
+      socket.on('group:message_pinned', onPinned)
+      socket.on('group:message_edited', onEdited)
+      socket.on('group:member_role_changed', onRoleChanged)
+      socket.on('group:ownership_transferred', onOwnershipTransferred)
+      socket.on('group:settings_updated', onSettingsUpdated)
+      socket.on('group:permissions_updated', onSettingsUpdated)
+      socket.on('group:deleted', onGroupDeleted)
+      socket.on('group:member_added', onMemberChanged)
+      socket.on('group:member_removed', onMemberChanged)
+      socket.io?.on('reconnect', onReconnect)
+
+      cleanup = () => {
+        socket.io?.off('reconnect', onReconnect)
+        socket.emit('group:leave', activeConvId)
+        socket.off('group:message', onMsg)
+        socket.off('group:reaction', onReaction)
+        socket.off('group:typing_start', onTypingStart)
+        socket.off('group:typing_stop', onTypingStop)
+        socket.off('group:message_deleted', onDeleted)
+        socket.off('group:message_pinned', onPinned)
+        socket.off('group:message_edited', onEdited)
+        socket.off('group:member_role_changed', onRoleChanged)
+        socket.off('group:ownership_transferred', onOwnershipTransferred)
+        socket.off('group:settings_updated', onSettingsUpdated)
+        socket.off('group:permissions_updated', onSettingsUpdated)
+        socket.off('group:deleted', onGroupDeleted)
+        socket.off('group:member_added', onMemberChanged)
+        socket.off('group:member_removed', onMemberChanged)
       }
     }
 
-    socket.on('group:message', onMsg)
-    socket.on('group:reaction', onReaction)
-    socket.on('group:typing_start', onTypingStart)
-    socket.on('group:typing_stop', onTypingStop)
-    socket.on('group:message_deleted', onDeleted)
-    socket.on('group:message_pinned', onPinned)
-    socket.on('group:message_edited', onEdited)
-    socket.on('group:member_role_changed', onRoleChanged)
-    socket.on('group:ownership_transferred', onOwnershipTransferred)
-    socket.on('group:settings_updated', onSettingsUpdated)
-    socket.on('group:permissions_updated', onSettingsUpdated)
-    socket.on('group:deleted', onGroupDeleted)
-    // BUG-9 FIX: Refresh conversation when members are added or removed
-    const onMemberChanged = (data: { conversationId: string; memberCount?: number }) => {
-      if (data.conversationId === activeConvId) {
-        qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
-      }
-    }
-    socket.on('group:member_added', onMemberChanged)
-    socket.on('group:member_removed', onMemberChanged)
+    // Try immediately (normal case: socket already exists from previous navigation)
+    register()
 
-    // F-2: Re-join the room after reconnect so messages are not missed
-    const onReconnect = () => { if (activeConvId) socket.emit('group:join', activeConvId) }
-    socket.io?.on('reconnect', onReconnect)
+    // Fallback: socket not ready yet — listen for the connect event from socket.ts
+    const onSocketConnected = () => register()
+    if (typeof window !== 'undefined') {
+      window.addEventListener('halqa:socket-connected', onSocketConnected)
+    }
 
     return () => {
-      socket.io?.off('reconnect', onReconnect)
-      socket.emit('group:leave', activeConvId)
-      socket.off('group:message', onMsg)
-      socket.off('group:reaction', onReaction)
-      socket.off('group:typing_start', onTypingStart)
-      socket.off('group:typing_stop', onTypingStop)
-      socket.off('group:message_deleted', onDeleted)
-      socket.off('group:message_pinned', onPinned)
-      socket.off('group:message_edited', onEdited)
-      socket.off('group:member_role_changed', onRoleChanged)
-      socket.off('group:ownership_transferred', onOwnershipTransferred)
-      socket.off('group:settings_updated', onSettingsUpdated)
-      socket.off('group:permissions_updated', onSettingsUpdated)
-      socket.off('group:deleted', onGroupDeleted)
-      socket.off('group:member_added', onMemberChanged)
-      socket.off('group:member_removed', onMemberChanged)
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('halqa:socket-connected', onSocketConnected)
+      }
+      cleanup?.()
     }
   }, [activeConvId, user?.id, addMessage, removeMessage, updateMessagePin, updateReaction, setTyping, qc, toast, setConversations, setActiveConvId, conversations])
 
