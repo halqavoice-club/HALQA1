@@ -214,6 +214,7 @@ module.exports = {
   authorize,
   requireSchoolAccess,
   optionalAuth,
-  invalidateUserCache,  // exported so controllers can invalidate on status change
-  USER_SELECT            // exported for consistent user shape across controllers
+  getUserFromCache,    // exported for use in socket auth middleware (app.js io.use())
+  invalidateUserCache, // exported so controllers can invalidate on status change
+  USER_SELECT          // exported for consistent user shape across controllers
 };
