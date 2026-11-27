@@ -16,7 +16,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity,
   Platform, ActivityIndicator, Modal, Pressable, Alert, Image,
-  ScrollView,
+  ScrollView, AppState,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import {
@@ -326,6 +326,15 @@ export default function GroupChatThreadScreen() {
     if (!socket || !convId) return;
     socket.emit('group:join', convId);
 
+    // F-2: Re-join on socket reconnect
+    const onReconnect = () => { if (convId) getSocket()?.emit('group:join', convId); };
+    socket.io?.on('reconnect', onReconnect);
+
+    // F-2: Re-join when app comes back to foreground (iOS/Android background→foreground)
+    const appStateSubscription = AppState.addEventListener('change', (nextState: string) => {
+      if (nextState === 'active' && convId) getSocket()?.emit('group:join', convId);
+    });
+
     const onMsg = (msg: GcMsg) => {
       if (msg.conversationId !== convId) return;
       qc.invalidateQueries({ queryKey: ['group-messages', convId] });
@@ -409,6 +418,8 @@ export default function GroupChatThreadScreen() {
     socket.on('group:member_removed', onMemberChanged);
 
     return () => {
+      socket.io?.off('reconnect', onReconnect);
+      appStateSubscription.remove();
       socket.emit('group:leave', convId);
       socket.off('group:message', onMsg);
       socket.off('group:reaction', onReact);
@@ -466,11 +477,27 @@ export default function GroupChatThreadScreen() {
       api.post(`/group-chat/conversations/${convId}/messages`, {
         body, type: 'TEXT', replyToId: replyTo?.id,
       }),
-    onSuccess: () => {
+    onSuccess: (r: any) => {
       setText(''); setReplyTo(null);
       const socket = getSocket();
       socket?.emit('group:typing_stop', { convId, userId: user?.id, userName: user?.firstName });
-      qc.invalidateQueries({ queryKey: ['group-messages', convId] });
+      // F-1: Prepend the HTTP response message to the cache immediately so the
+      // sender sees it without waiting for the socket event.
+      const msg = r.data.data;
+      if (msg) {
+        qc.setQueryData(['group-messages', convId], (old: any) => {
+          if (!old) return old;
+          const normalized = {
+            ...msg,
+            createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date(msg.createdAt).toISOString(),
+            reactions: msg.reactions ?? [],
+            readBy: Array.isArray(msg.reads) ? msg.reads.map((rd: any) => rd.userId) : (msg.readBy ?? []),
+          };
+          return { ...old, pages: old.pages.map((pg: any[], i: number) =>
+            i === old.pages.length - 1 ? [...pg, normalized] : pg
+          )};
+        });
+      }
       qc.invalidateQueries({ queryKey: ['group-conversations'] });
       setTimeout(() => flatRef.current?.scrollToEnd({ animated: true }), 100);
     },

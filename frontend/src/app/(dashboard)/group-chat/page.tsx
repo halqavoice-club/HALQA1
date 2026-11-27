@@ -842,7 +842,12 @@ export default function GroupChatPage() {
     socket.on('group:member_added', onMemberChanged)
     socket.on('group:member_removed', onMemberChanged)
 
+    // F-2: Re-join the room after reconnect so messages are not missed
+    const onReconnect = () => { if (activeConvId) socket.emit('group:join', activeConvId) }
+    socket.io?.on('reconnect', onReconnect)
+
     return () => {
+      socket.io?.off('reconnect', onReconnect)
       socket.emit('group:leave', activeConvId)
       socket.off('group:message', onMsg)
       socket.off('group:reaction', onReaction)
@@ -874,15 +879,22 @@ export default function GroupChatPage() {
     typingTimeoutRef.current = setTimeout(() => getSocket()?.emit('group:typing_stop', { convId: activeConvId }), 2500)
   }, [activeConvId, user?.firstName])
 
-  // Called by GcInputBar after any successful send — scroll + invalidate
-  const handleSent = useCallback(() => {
+  // Called by GcInputBar after any successful send — add HTTP response message immediately, scroll + invalidate
+  const handleSent = useCallback((msg?: GcMessage) => {
+    // F-1: If HTTP response message is provided, add it to the store immediately
+    // before the socket event arrives. The dedup guard in addMessage (F-3) will
+    // prevent a duplicate when group:message socket event also arrives.
+    if (msg && activeConvId) {
+      const normalised = { ...msg, readBy: Array.isArray((msg as any).reads) ? (msg as any).reads.map((r: any) => r.userId) : (msg.readBy ?? []) }
+      addMessage(activeConvId, normalised)
+    }
     // Do NOT invalidate group-chat-messages — the socket listener (group:message)
     // already calls addMessage() to add the new message to the store.
     // Invalidating would trigger a full refetch which previously caused deleted
     // messages to reappear.
     qc.invalidateQueries({ queryKey: ['group-chat-conversations'] })
     setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100)
-  }, [activeConvId, qc])
+  }, [activeConvId, qc, addMessage])
 
   const handleReaction = async (msgId: string, emoji: string) => {
     try { await groupChatApi.react(msgId, emoji) } catch {}

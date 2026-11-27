@@ -19,7 +19,7 @@ interface Props {
   convId: string | null
   replyTo: GcMessage | null
   editingMsg: GcMessage | null
-  onSent: () => void           // called after send so parent can scroll / invalidate
+  onSent: (msg?: GcMessage) => void  // called after send so parent can scroll / invalidate; msg is the HTTP response message
   onTyping: () => void
   onClearReply: () => void
   onCancelEdit: () => void
@@ -45,6 +45,7 @@ export function GcInputBar({
   onlyAdminsCanSendMessages = false,
   onlyAdminsCanSendMedia = false,
 }: Props) {
+  // onSent accepts an optional GcMessage from the HTTP response (F-1)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const inputRef      = useRef<HTMLTextAreaElement>(null)
@@ -74,11 +75,12 @@ export function GcInputBar({
       if (editingMsg) {
         await groupChatApi.editMessage(editingMsg.id, body)
         onCancelEdit()
+        onSent()
       } else {
-        await groupChatApi.send(convId, { body, type: 'TEXT', replyToId: replyTo?.id })
+        const r = await groupChatApi.send(convId, { body, type: 'TEXT', replyToId: replyTo?.id })
         onClearReply()
+        onSent(r.data.data as GcMessage)
       }
-      onSent()
     } catch { /* toast handled by parent */ }
     finally { setSending(false); inputRef.current?.focus() }
   }, [text, convId, sending, editingMsg, replyTo, onSent, onCancelEdit, onClearReply])

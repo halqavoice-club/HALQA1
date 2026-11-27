@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(181); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003), +1: audio-progress-bookmark-download.test.js, +1: group-chat-p1-security.test.js (Group Chat P1 fixes), +1: group-chat-c1-c2.test.js (C1+C2), +1: dm-production-readiness.test.js (DM remediation)
+    expect(SAFE_UNIT_TESTS).toHaveLength(182); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003), +1: audio-progress-bookmark-download.test.js, +1: group-chat-p1-security.test.js (Group Chat P1 fixes), +1: group-chat-c1-c2.test.js (C1+C2), +1: dm-production-readiness.test.js (DM remediation), +1: realtime-sync.test.js (F-1 to F-4)
     expect(DESTRUCTIVE_TESTS).toHaveLength(20); // +1: liveclass-microphone-default (Issue 4), +1: student-list.integration.test.js (RB-012)
-    expect(discovered).toHaveLength(201); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003), +1: student-list.integration.test.js (RB-012), +1: audio-progress-bookmark-download.test.js, +1: group-chat-p1-security.test.js, +1: group-chat-c1-c2.test.js, +1: dm-production-readiness.test.js
+    expect(discovered).toHaveLength(202); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003), +1: student-list.integration.test.js (RB-012), +1: audio-progress-bookmark-download.test.js, +1: group-chat-p1-security.test.js, +1: group-chat-c1-c2.test.js, +1: dm-production-readiness.test.js, +1: realtime-sync.test.js
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

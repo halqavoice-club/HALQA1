@@ -529,8 +529,20 @@ export default function DMConversationScreen() {
               setSending(true);
               getSocket()?.emit('dm:typing_stop', { convId, receiverId: otherUser?.id });
               try {
-                await dmApi.send(convId!, { body, replyToId });
-                qc.invalidateQueries({ queryKey: ['dm-messages', convId] });
+                const r = await dmApi.send(convId!, { body, replyToId });
+                const msg = r.data.data;
+                // F-4: Use immediate cache insert, same pattern as onSendMedia
+                qc.setQueryData(['dm-messages', convId], (old: any) => {
+                  if (!old) return old;
+                  const normalized = {
+                    ...msg,
+                    createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date(msg.createdAt).toISOString(),
+                    reactions: msg.reactions ?? [],
+                  };
+                  return { ...old, pages: old.pages.map((pg: any[], i: number) =>
+                    i === old.pages.length - 1 ? [...pg, normalized] : pg
+                  )};
+                });
                 qc.invalidateQueries({ queryKey: ['dm-conversations'] });
                 setReplyTo(null);
                 setTimeout(() => flatRef.current?.scrollToEnd({ animated: true }), 100);

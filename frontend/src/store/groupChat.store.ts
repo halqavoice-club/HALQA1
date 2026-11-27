@@ -157,12 +157,11 @@ export const useGroupChatStore = create<GcState>((set, get) => ({
       [convId]: [...msgs, ...(s.messages[convId] ?? [])]
     }
   })),
-  addMessage: (convId, msg) => set(s => ({
-    messages: {
-      ...s.messages,
-      [convId]: [...(s.messages[convId] ?? []), msg]
-    }
-  })),
+  addMessage: (convId, msg) => set(s => {
+    const existing = s.messages[convId] ?? []
+    if (existing.some(m => m.id === msg.id)) return s  // dedup guard
+    return { messages: { ...s.messages, [convId]: [...existing, msg] } }
+  }),
   removeMessage: (convId, msgId) => set(s => ({
     messages: {
       ...s.messages,
