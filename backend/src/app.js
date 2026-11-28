@@ -549,6 +549,24 @@ io.on('connection', (socket) => {
       });
       if (!conv) return; // Not a valid conversation — silently drop
     } catch { return; }
+    // DM-BLK-004 FIX: block check — silently drop typing events between blocked users.
+    // A blocked user who holds a valid convId must not be able to signal presence
+    // via typing indicators. Socket events have no HTTP response so we drop silently.
+    try {
+      const block = await prisma.userBlock.findFirst({
+        where: {
+          OR: [
+            { blockerId: receiverId, blockedId: userId },
+            { blockerId: userId,     blockedId: receiverId },
+          ]
+        },
+        select: { id: true }
+      });
+      if (block) return; // block exists — silently drop
+    } catch (blkErr) {
+      logger.warn(`[socket:dm:typing_start] Block check failed — dropping event: ${blkErr.message}`);
+      return; // fail-closed: drop on DB error
+    }
     io.to(`user:${receiverId}`).emit('dm:typing_start', { convId, userId });
   });
 
@@ -569,6 +587,22 @@ io.on('connection', (socket) => {
       });
       if (!conv) return;
     } catch { return; }
+    // DM-BLK-004 FIX: block check — silently drop typing events between blocked users.
+    try {
+      const block = await prisma.userBlock.findFirst({
+        where: {
+          OR: [
+            { blockerId: receiverId, blockedId: userId },
+            { blockerId: userId,     blockedId: receiverId },
+          ]
+        },
+        select: { id: true }
+      });
+      if (block) return; // block exists — silently drop
+    } catch (blkErr) {
+      logger.warn(`[socket:dm:typing_stop] Block check failed — dropping event: ${blkErr.message}`);
+      return; // fail-closed: drop on DB error
+    }
     io.to(`user:${receiverId}`).emit('dm:typing_stop', { convId, userId });
   });
 

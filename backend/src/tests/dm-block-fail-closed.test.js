@@ -132,6 +132,9 @@ beforeEach(() => {
   prisma.schoolMembership.findFirst.mockResolvedValue(null);
   prisma.guardianStudent.findFirst.mockResolvedValue(null);
   prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-1', status: 'ACCEPTED' });
+  // DM-BLK-005: getConversations now calls userBlock.findMany — default to empty (no blocks)
+  if (!prisma.userBlock.findMany) prisma.userBlock.findMany = jest.fn();
+  prisma.userBlock.findMany.mockResolvedValue([]);
 
   app = buildApp();
 });

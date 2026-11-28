@@ -87,7 +87,9 @@ async function signDmMediaUrl(mediaUrl) {
       logger.warn('[dm] Cannot extract R2 key from mediaUrl — omitting from response');
       return null;
     }
-    return await generateSignedUrl(key, 3600); // 1 hour
+    // 5-minute TTL to narrow the window during which a URL remains valid after
+    // a block is established; clients refresh message history frequently.
+    return await generateSignedUrl(key, 300);
   } catch (err) {
     logger.warn(`[dm] Failed to sign media URL: ${err.message}`);
     return null; // fail-closed: never return unsigned R2 URL
@@ -264,12 +266,38 @@ async function getConversations(req, res, next) {
       orderBy: { lastMessageAt: 'desc' }
     });
 
+    // DM-BLK-005 FIX: filter out conversations with blocked users.
+    // Single batch query — O(1) regardless of conversation count.
+    // Fail-closed: a DB error returns 503; we never silently expose blocked conversations.
+    let blockRows;
+    try {
+      blockRows = await prisma.userBlock.findMany({
+        where: { OR: [{ blockerId: meId }, { blockedId: meId }] },
+        select: { blockerId: true, blockedId: true }
+      });
+    } catch (blkErr) {
+      logger.error('[dm:getConversations] Block query failed — returning 503', {
+        code: blkErr.code,
+        meta: blkErr.meta,
+      });
+      return errorResponse(res, 'Service temporarily unavailable', 503);
+    }
+    const blockedSet = new Set();
+    for (const row of blockRows) {
+      if (row.blockerId === meId) blockedSet.add(row.blockedId);
+      else blockedSet.add(row.blockerId);
+    }
+    const visibleConvs = convs.filter(c => {
+      const otherId = c.userAId === meId ? c.userBId : c.userAId;
+      return !blockedSet.has(otherId);
+    });
+
     // DM-I-01: reconcile unread counters in parallel (eventual consistency)
     const reconciledCounts = await Promise.all(
-      convs.map(c => reconcileUnread(meId, c.id, c.userAId === meId))
+      visibleConvs.map(c => reconcileUnread(meId, c.id, c.userAId === meId))
     );
 
-    const result = convs.map((c, i) => {
+    const result = visibleConvs.map((c, i) => {
       const other = c.userAId === meId ? c.userB : c.userA;
       // Use reconciled count if available, fall back to stored counter
       const unread = reconciledCounts[i] ?? (c.userAId === meId ? c.unreadA : c.unreadB);
