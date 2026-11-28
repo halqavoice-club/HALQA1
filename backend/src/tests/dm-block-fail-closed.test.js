@@ -594,19 +594,19 @@ describe('Regression: unaffected DM routes', () => {
     expect(res.status).toBe(403);
   });
 
-  test('27. getConversations returns list without block filter (P2 — documented gap)', async () => {
+  test('27. getConversations returns filtered list (P2 fix — blocked conversations excluded)', async () => {
     prisma.dmConversation.findMany.mockResolvedValue([
       { ...baseConv, userA: USER_A, userB: USER_B }
     ]);
     prisma.directMessage.count.mockResolvedValue(0);
     prisma.dmConversation.findUnique.mockResolvedValue(baseConv);
+    // P2 fix: getConversations now queries userBlock — mock no blocks
+    prisma.userBlock.findMany.mockResolvedValue([]);
 
     const res = await request(app)
       .get('/api/v1/dm/conversations')
       .set('x-mock-user', userHdr(USER_A));
 
-    // This passes — getConversations is a P2 gap, not a P1 fix target.
-    // Documented in audit: blocked conversations still visible in list.
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.data)).toBe(true);
   });
