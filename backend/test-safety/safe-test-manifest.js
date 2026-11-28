@@ -184,6 +184,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/group-chat-p1-security.test.js',
   'src/tests/group-chat-c1-c2.test.js',
   'src/tests/dm-production-readiness.test.js',
+  'src/tests/dm-block-fail-closed.test.js',
   'src/tests/realtime-sync.test.js',
 ]);
 
