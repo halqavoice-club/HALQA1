@@ -13,7 +13,18 @@
  *   dm:read           → sender's personal room
  *   dm:typing_start   → receiver's personal room
  *   dm:typing_stop    → receiver's personal room
+ *
+ * Block enforcement policy (DM-BLK-001/002/003 remediation):
+ *   checkBlock(userA, userB) performs a bidirectional userBlock lookup.
+ *   - null    → no block; caller may proceed
+ *   - record  → block confirmed; caller returns 403 / 404
+ *   - throws  → DB failure; caller returns 503 — never interpreted as "no block"
+ *
+ *   This matches the fail-closed pattern already applied in post.controller.js,
+ *   community.controller.js, and enforced by feed-block-enforcement.test.js (P1-04).
  */
+
+'use strict';
 
 const { v4: uuidv4 } = require('uuid');
 const prisma = require('../utils/prisma');
@@ -29,6 +40,39 @@ const PAGE_SIZE = 30;
 const USER_SELECT = {
   id: true, firstName: true, lastName: true, avatarUrl: true, bio: true
 };
+
+// ─── DM-BLK-001/002/003: Centralised fail-closed block verification ───────────
+/**
+ * Verify whether a block relationship exists between two users.
+ *
+ * Returns:
+ *   null   — no block record found (normal, unblocked pair)
+ *   object — a block record exists (either direction)
+ *
+ * Throws if the database query fails for any reason (connection error, missing
+ * table, timeout, etc.). Callers MUST NOT catch and continue — the exception
+ * propagates so callers can return HTTP 503, never HTTP 200/201/403.
+ *
+ * This deliberate non-catch is the core fix for DM-BLK-001/002/003:
+ *   The previous code wrapped this query in try/catch with a fail-open comment.
+ *   We now let errors propagate to the caller, which returns 503, ensuring that
+ *   "unable to verify block status" is never treated as "no block exists".
+ *
+ * @param {string} userA
+ * @param {string} userB
+ * @returns {Promise<object|null>}
+ */
+async function checkBlock(userA, userB) {
+  return prisma.userBlock.findFirst({
+    where: {
+      OR: [
+        { blockerId: userA, blockedId: userB },
+        { blockerId: userB, blockedId: userA },
+      ]
+    },
+    select: { id: true }  // minimal projection — we only need existence
+  });
+}
 
 // ─── DM-C-01 FIX: Media URL signing (fail-closed) ─────────────────────────────
 // Same pattern as groupChat signGroupMediaUrl (commit 43c6143):
@@ -244,8 +288,8 @@ async function getConversations(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// ─── GET /dm/conversations/:userId ───────────────────────────────────────────
-// Get or create conversation with a specific user
+// ─── GET /dm/conversations/:userId/with ──────────────────────────────────────
+// Get or create conversation with a specific user.
 async function getOrStartConversation(req, res, next) {
   try {
     const meId     = req.user.id;
@@ -260,18 +304,22 @@ async function getOrStartConversation(req, res, next) {
       return errorResponse(res, 'You can only message friends', 403);
     }
 
-    // Block check — cannot start/view a conversation with a blocked user
+    // ── DM-BLK-001 FIX: fail-closed block check ───────────────────────────
+    // checkBlock() propagates DB errors — never swallows them.
+    // A lookup failure returns 503; it is never treated as "no block".
+    // Previously this was wrapped in try/catch with fail-open behaviour.
+    let blockRecord;
     try {
-      const blockRecord = await prisma.userBlock.findFirst({
-        where: {
-          OR: [
-            { blockerId: otherId, blockedId: meId },
-            { blockerId: meId, blockedId: otherId },
-          ]
-        }
+      blockRecord = await checkBlock(meId, otherId);
+    } catch (blkErr) {
+      logger.error('[dm:getOrStartConversation] Block check failed — returning 503', {
+        code: blkErr.code,
+        meta: blkErr.meta,
       });
-      if (blockRecord) return errorResponse(res, 'Cannot message this user', 403);
-    } catch (_) { /* userBlock table may not exist — fail open */ }
+      return errorResponse(res, 'Service temporarily unavailable', 503);
+    }
+    if (blockRecord) return errorResponse(res, 'Cannot message this user', 403);
+    // ── end DM-BLK-001 ────────────────────────────────────────────────────
 
     const conv = await getOrCreateConversation(meId, otherId);
     return successResponse(res, { ...conv, other });
@@ -290,6 +338,24 @@ async function getMessages(req, res, next) {
     if (!conv || (conv.userAId !== meId && conv.userBId !== meId)) {
       return errorResponse(res, 'Conversation not found', 404);
     }
+
+    // ── DM-BLK-003 FIX: fail-closed block check before disclosing history ─
+    // A blocked participant must not retrieve private message history.
+    // Returns 404 (not 403) to avoid confirming a block relationship exists.
+    // A lookup failure returns 503 — never treated as "no block".
+    const otherId = conv.userAId === meId ? conv.userBId : conv.userAId;
+    let blkRecord;
+    try {
+      blkRecord = await checkBlock(meId, otherId);
+    } catch (blkErr) {
+      logger.error('[dm:getMessages] Block check failed — returning 503', {
+        code: blkErr.code,
+        meta: blkErr.meta,
+      });
+      return errorResponse(res, 'Service temporarily unavailable', 503);
+    }
+    if (blkRecord) return errorResponse(res, 'Conversation not found', 404);
+    // ── end DM-BLK-003 ────────────────────────────────────────────────────
 
     const where = {
       conversationId: convId,
@@ -436,20 +502,26 @@ async function sendMessage(req, res, next) {
 
     const receiverId = conv.userAId === meId ? conv.userBId : conv.userAId;
 
-    // Block check: if receiver has blocked sender (or vice versa), reject
-    let isBlocked = false;
+    // ── DM-BLK-002 FIX: fail-closed block check ───────────────────────────────
+    // Removed the dangerous `let isBlocked = false` default pattern.
+    // The previous code set isBlocked=false before the try{} and kept it false
+    // on any exception, allowing a blocked user to send messages when the DB
+    // was unreachable.
+    //
+    // Now: a lookup failure returns 503. Execution never reaches message.create
+    // or io.emit after a failed block check.
+    let blockRecord;
     try {
-      const blockRecord = await prisma.userBlock.findFirst({
-        where: {
-          OR: [
-            { blockerId: receiverId, blockedId: meId },
-            { blockerId: meId, blockedId: receiverId },
-          ]
-        }
+      blockRecord = await checkBlock(meId, receiverId);
+    } catch (blkErr) {
+      logger.error('[dm:sendMessage] Block check failed — returning 503', {
+        code: blkErr.code,
+        meta: blkErr.meta,
       });
-      isBlocked = !!blockRecord;
-    } catch (_) { /* userBlock table may not exist — fail open */ }
-    if (isBlocked) return errorResponse(res, 'Cannot send messages to this user', 403);
+      return errorResponse(res, 'Service temporarily unavailable', 503);
+    }
+    if (blockRecord) return errorResponse(res, 'Cannot send messages to this user', 403);
+    // ── end DM-BLK-002 ────────────────────────────────────────────────────────
 
     // Friends-only check
     if (!await areFriends(meId, receiverId)) {
@@ -763,6 +835,7 @@ async function editMessage(req, res, next) {
     return successResponse(res, updated, 'Message edited');
   } catch (err) { next(err); }
 }
+
 async function getUnreadCount(req, res, next) {
   try {
     const meId = req.user.id;
@@ -837,6 +910,8 @@ async function reactToMessage(req, res, next) {
 
 // ─── GET /dm/conversations/:convId/search ─────────────────────────────────────
 // Search messages within a conversation by text query.
+// DM-BLK-003 (search path): same block gate as getMessages — a blocked participant
+// must not search private message history. Uses the same fail-closed checkBlock().
 async function searchMessages(req, res, next) {
   try {
     const meId   = req.user.id;
@@ -849,6 +924,21 @@ async function searchMessages(req, res, next) {
     if (!conv || (conv.userAId !== meId && conv.userBId !== meId)) {
       return errorResponse(res, 'Conversation not found', 404);
     }
+
+    // ── DM-BLK-003 (search): fail-closed block check ──────────────────────────
+    const searchOtherId = conv.userAId === meId ? conv.userBId : conv.userAId;
+    let searchBlkRecord;
+    try {
+      searchBlkRecord = await checkBlock(meId, searchOtherId);
+    } catch (blkErr) {
+      logger.error('[dm:searchMessages] Block check failed — returning 503', {
+        code: blkErr.code,
+        meta: blkErr.meta,
+      });
+      return errorResponse(res, 'Service temporarily unavailable', 503);
+    }
+    if (searchBlkRecord) return errorResponse(res, 'Conversation not found', 404);
+    // ── end DM-BLK-003 (search) ───────────────────────────────────────────────
 
     const messages = await prisma.directMessage.findMany({
       where: {
@@ -876,4 +966,3 @@ module.exports = {
   getMessages, sendMessage, markRead, deleteMessage, editMessage,
   reactToMessage, searchMessages, getUnreadCount
 };
-
