@@ -431,6 +431,36 @@ router.put('/:id/status',
       // Invalidate target user's getMe cache
       await deleteGetMeCache(membership.userId);
 
+      // REM-004 (OPEN-SOCKET-001): Force-evict the user's sockets from all
+      // school-scoped rooms when membership is suspended or made inactive.
+      // Uses io.in('user:X').socketsLeave() which fans out via Redis adapter
+      // to all backend instances in multi-node deployments.
+      // This closes the revocation window where a connected socket could keep
+      // receiving school events after membership status changed.
+      if (['SUSPENDED', 'PENDING'].includes(req.body.status)) {
+        try {
+          const { getIo } = require('../sockets');
+          const _io = getIo();
+          if (_io) {
+            const userRoom = `user:${membership.userId}`;
+            _io.in(userRoom).socketsLeave(`school:${membership.schoolId}`);
+            _io.in(userRoom).socketsLeave(`feed:school:${membership.schoolId}`);
+            // Evict from individual class rooms belonging to this school
+            const schoolClasses = await prisma.class.findMany({
+              where: { schoolId: membership.schoolId, deletedAt: null },
+              select: { id: true }
+            });
+            for (const cls of schoolClasses) {
+              _io.in(userRoom).socketsLeave(`class:${cls.id}`);
+            }
+            logger.info(`[schoolMembership:status] Evicted sockets for user ${membership.userId} from school ${membership.schoolId} rooms (status→${req.body.status})`);
+          }
+        } catch (evictErr) {
+          // Non-fatal — membership update succeeded; log and continue
+          logger.warn(`[schoolMembership:status] Socket eviction failed for user ${membership.userId}: ${evictErr.message}`);
+        }
+      }
+
       return successResponse(res, updated, 'Membership status updated');
     } catch (error) { next(error); }
   }
@@ -549,6 +579,28 @@ router.delete('/:id',
       await invalidateMembershipCache(membership.userId, membership.schoolId);
       // Invalidate member's getMe cache so the school disappears from their sidebar
       await deleteGetMeCache(membership.userId);
+
+      // REM-005 (OPEN-SOCKET-001): Force-evict sockets from school-scoped rooms
+      // when a membership is deleted (soft-deleted → INACTIVE). Mirrors REM-004.
+      try {
+        const { getIo } = require('../sockets');
+        const _io = getIo();
+        if (_io) {
+          const userRoom = `user:${membership.userId}`;
+          _io.in(userRoom).socketsLeave(`school:${membership.schoolId}`);
+          _io.in(userRoom).socketsLeave(`feed:school:${membership.schoolId}`);
+          const schoolClasses = await prisma.class.findMany({
+            where: { schoolId: membership.schoolId, deletedAt: null },
+            select: { id: true }
+          });
+          for (const cls of schoolClasses) {
+            _io.in(userRoom).socketsLeave(`class:${cls.id}`);
+          }
+          logger.info(`[schoolMembership:delete] Evicted sockets for user ${membership.userId} from school ${membership.schoolId} rooms`);
+        }
+      } catch (evictErr) {
+        logger.warn(`[schoolMembership:delete] Socket eviction failed for user ${membership.userId}: ${evictErr.message}`);
+      }
 
       return successResponse(res, null, 'Left school successfully');
     } catch (error) { next(error); }

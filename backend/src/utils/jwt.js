@@ -39,11 +39,14 @@ function generate2FAChallengeToken(userId) {
 }
 
 function verifyAccessToken(token) {
-  return jwt.verify(token, process.env.JWT_SECRET);
+  // REM-006: Explicit algorithm restriction prevents algorithm confusion attacks
+  // (e.g. RS256 with the public key used as the HMAC secret).
+  return jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
 }
 
 function verifyRefreshToken(token) {
-  return jwt.verify(token, process.env.JWT_REFRESH_SECRET);
+  // REM-006: Same algorithm lock for refresh tokens.
+  return jwt.verify(token, process.env.JWT_REFRESH_SECRET, { algorithms: ['HS256'] });
 }
 
 function decodeToken(token) {

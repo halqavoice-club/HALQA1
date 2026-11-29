@@ -101,6 +101,9 @@ const idempotencyMiddleware = require('./middleware/idempotency');
 const cacheMiddleware = require('./middleware/cache');
 const compressionMiddleware = require('./middleware/compression');
 const health = require('./utils/health');
+// REM-001/002/003: loadMembership used by school:join, feed:join:school, class:join socket
+// handlers to re-verify SchoolMembership.status on every room subscription attempt.
+const { loadMembership } = require('./middleware/schoolAuth.middleware');
 
 // Import enterprise utilities
 // BE-004: Re-enabled OpenTelemetry tracing — @opentelemetry/sdk-node and
@@ -483,12 +486,23 @@ io.on('connection', (socket) => {
   // JWT contained a matching legacy schoolId to join school socket rooms.
   // SUPER_ADMIN = platform admin ONLY — they must never receive school-scoped
   // Socket.IO room membership, regardless of what schoolId is in their JWT.
-  socket.on('school:join', (schoolId) => {
+  socket.on('school:join', async (schoolId) => {
     if (!schoolId) return;
     // F-06 FIX: Deny SUPER_ADMIN unconditionally — platform role ≠ school membership
     if (socket.userRole === 'SUPER_ADMIN') return;
-    if (socket.userSchoolId !== schoolId) return; // silently reject — must match JWT school
-    socket.join(`school:${schoolId}`);
+    if (socket.userSchoolId !== schoolId) return; // must match JWT school (cross-school guard)
+    // REM-001 (OPEN-SOCKET-001): userSchoolId comes from the legacy User.schoolId
+    // field and is NOT revocation-aware. Re-verify an ACTIVE SchoolMembership on
+    // every join attempt so a suspended/deleted membership can no longer subscribe
+    // to school-scoped realtime events.
+    try {
+      const membership = await loadMembership(userId, schoolId);
+      if (!membership || membership.status !== 'ACTIVE') return;
+      socket.join(`school:${schoolId}`);
+    } catch (err) {
+      logger.warn(`[socket] school:join membership check failed: ${err.message}`);
+      return;
+    }
   });
 
   socket.on('school:leave', (schoolId) => {
@@ -512,13 +526,15 @@ io.on('connection', (socket) => {
         select: { schoolId: true }
       });
       if (!cls) return; // class not found
-      // Verify school membership
-      const membership = await prisma.schoolMembership.findUnique({
-        where: { userId_schoolId: { userId, schoolId: cls.schoolId } },
-        select: { status: true }
-      });
-      // Legacy fallback: also check user.schoolId
-      if ((!membership || membership.status !== 'ACTIVE') && socket.userSchoolId !== cls.schoolId) return;
+      // REM-003 (OPEN-SOCKET-001): Use loadMembership() — same function as the HTTP
+      // middleware — which checks deletedAt:null and caches via Redis.
+      // The legacy fallback that allowed socket.userSchoolId to bypass a non-ACTIVE
+      // SchoolMembership has been removed: a SUSPENDED or DELETED membership must
+      // never grant class-room subscription.
+      // REM-007: Explicit SUPER_ADMIN deny — platform admin ≠ school membership.
+      if (socket.userRole === 'SUPER_ADMIN') return;
+      const membership = await loadMembership(userId, cls.schoolId);
+      if (!membership || membership.status !== 'ACTIVE') return;
       socket.join(`class:${classId}`);
       logger.debug(`User ${userId} joined class room class:${classId}`);
     } catch (err) {
@@ -834,15 +850,26 @@ io.on('connection', (socket) => {
   // C-3 FIX: Validate school membership before joining school feed rooms.
   // Previously any authenticated user could subscribe to any school's real-time feed
   // by emitting feed:join:school with an arbitrary schoolId.
-  // SVSV-001 FIX: Removed SUPER_ADMIN legacy bypass. Platform admins have no
-  // automatic cross-school feed access — they must match the JWT schoolId like
-  // any other user. SA-FIX-10 (school:join) and SA-FIX-11 (class:join) applied
-  // the same fix to equivalent handlers; this completes the set.
-  socket.on('feed:join:school', ({ schoolId } = {}) => {
+  // REM-002 / REM-008 (OPEN-SOCKET-001): Add full SchoolMembership status check and
+  // explicit SUPER_ADMIN deny to match the school:join and class:join patterns.
+  // userSchoolId cross-school guard is kept as a cheap first-pass filter; the DB/cache
+  // membership lookup is the authoritative revocation check.
+  socket.on('feed:join:school', async ({ schoolId } = {}) => {
     if (!schoolId) return;
+    // REM-008: Deny SUPER_ADMIN explicitly — platform role ≠ school membership
+    if (socket.userRole === 'SUPER_ADMIN') return;
     // socket.userSchoolId is set from the JWT at connection time — never from client payload
-    if (socket.userSchoolId !== schoolId) return; // silently reject
-    socket.join(`feed:school:${schoolId}`);
+    if (socket.userSchoolId !== schoolId) return; // cross-school guard
+    // REM-002: Re-verify active SchoolMembership so suspended/deleted members
+    // cannot receive SCHOOL_ONLY post events.
+    try {
+      const membership = await loadMembership(userId, schoolId);
+      if (!membership || membership.status !== 'ACTIVE') return;
+      socket.join(`feed:school:${schoolId}`);
+    } catch (err) {
+      logger.warn(`[socket] feed:join:school membership check failed: ${err.message}`);
+      return;
+    }
   });
 
   socket.on('feed:leave:school', ({ schoolId } = {}) => {
