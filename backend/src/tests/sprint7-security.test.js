@@ -346,14 +346,15 @@ describe('GAP-002: requireSchoolAccess checks SchoolMembership', () => {
     expect(res.status).toHaveBeenCalledWith(403);
   });
 
-  test('user with no membership but matching legacy user.schoolId is allowed (pre-migration)', async () => {
+  test('user with no membership but matching user.schoolId is denied (NEW-001: legacy fallback removed)', async () => {
     prisma.schoolMembership.findFirst.mockResolvedValue(null);
     // Legacy: user.schoolId matches the requested school
     const req  = makeReq('user-4', SCHOOL_ID);
     const res  = makeRes();
     const next = jest.fn();
     await requireSchoolAccess(req, res, next);
-    expect(next).toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
   });
 
   test('user with no membership and non-matching user.schoolId is denied', async () => {

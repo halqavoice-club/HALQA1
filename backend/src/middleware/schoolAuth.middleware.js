@@ -238,15 +238,15 @@ function requireSchoolRole(...roles) {
 /**
  * Backward-compatible school isolation check.
  * For routes that already use the legacy user.schoolId pattern, this replaces
- * the old requireSchoolAccess from auth.middleware.js with a version that also
- * checks the new SchoolMembership table.
+ * the old requireSchoolAccess from auth.middleware.js with a version that checks
+ * the SchoolMembership table as the sole authoritative source.
  *
  * Checks (in order):
- *   1. If user is legacy SUPER_ADMIN → allow
- *   2. If user has active SchoolMembership for the school → allow
- *   3. If user.schoolId matches AND no membership record exists (pre-migration user) → allow
- *   4. If user.schoolId matches AND membership is SUSPENDED/INACTIVE → DENY (M-8 FIX)
- *   5. Otherwise → deny
+ *   1. No school ID in request → pass through (not a school-scoped route)
+ *   2. User not authenticated → 401
+ *   3. Active SchoolMembership for the requested school → allow
+ *   4. SUSPENDED / PENDING / any non-ACTIVE membership → 403
+ *   5. No SchoolMembership record (regardless of user.schoolId) → 403 (NEW-001)
  */
 async function requireSchoolAccess(req, res, next) {
   try {
@@ -279,15 +279,11 @@ async function requireSchoolAccess(req, res, next) {
       return next();
     }
 
-    // M-8 FIX: No membership record exists — only allow via legacy fallback
-    // if user.schoolId matches. This covers pre-migration users who haven't
-    // had a SchoolMembership record created yet. Once a membership is created
-    // (via backfill or join/invite), the above branch handles it.
-    if (user.schoolId === schoolId) {
-      req.schoolId = schoolId;
-      return next();
-    }
-
+    // NEW-001: Legacy user.schoolId fallback removed.
+    // Pre-migration users who have User.schoolId set but no SchoolMembership record
+    // will now receive 403. This is correct security behaviour. Backfilling
+    // SchoolMembership records for those users is a separate ops task.
+    // See: .agents/tasks/new-remediations/NEW-001-analysis.md
     return errorResponse(res, 'Access denied to this school', 403);
   } catch (error) {
     logger.error('[schoolAuth] requireSchoolAccess error:', error.message);

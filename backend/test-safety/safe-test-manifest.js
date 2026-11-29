@@ -192,6 +192,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/dm-p2-privacy.test.js',
   'src/tests/new-002-storage-default-ttl.test.js',
   'src/tests/new-003-stripe-env-bypass.test.js',
+  'src/tests/new-001-school-access-legacy.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
