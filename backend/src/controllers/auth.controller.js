@@ -94,13 +94,53 @@ async function isAccountLocked(email) {
   }
 }
 
-/**
- * @swagger
- * /auth/register:
- *   post:
- *     summary: Register a new user
- *     tags: [Auth]
- */
+// ─── Per-account OTP lockout (VULN-004) ──────────────────────────────────────
+// Tracks consecutive failed OTP attempts per userId in Redis.
+// After OTP_MAX_ATTEMPTS failures: 10-minute lockout.
+// Key format: otp:fail:{userId}  → integer count (TTL = OTP_LOCKOUT_TTL_S)
+// Cleared on successful OTP verification.
+//
+// Fail-safe: if Redis is unavailable, all three helpers return the safe/open
+// default so OTP is never blocked by a Redis outage. IP-level rate limiting
+// (otpLimiter in rateLimiter.js) still applies in that case.
+const OTP_MAX_ATTEMPTS  = 5;
+const OTP_LOCKOUT_TTL_S = 10 * 60; // 10 minutes
+
+async function recordFailedOtpAttempt(userId) {
+  try {
+    const { isRedisReady, getRedis } = require('../utils/redis');
+    if (!isRedisReady()) return;
+    const key = `otp:fail:${userId}`;
+    const redis = getRedis();
+    const count = await redis.incr(key);
+    if (count === 1) {
+      await redis.expire(key, OTP_LOCKOUT_TTL_S);
+    }
+  } catch {
+    // Redis unavailable — fail open (IP rate limit still applies)
+  }
+}
+
+async function clearOtpAttempts(userId) {
+  try {
+    const { isRedisReady, getRedis } = require('../utils/redis');
+    if (!isRedisReady()) return;
+    await getRedis().del(`otp:fail:${userId}`);
+  } catch {
+    // non-fatal
+  }
+}
+
+async function isOtpLocked(userId) {
+  try {
+    const { isRedisReady, getRedis } = require('../utils/redis');
+    if (!isRedisReady()) return false; // fail open
+    const count = await getRedis().get(`otp:fail:${userId}`);
+    return count !== null && parseInt(count, 10) >= OTP_MAX_ATTEMPTS;
+  } catch {
+    return false; // Redis unavailable — fail open
+  }
+}
 async function register(req, res, next) {
   try {
     const { email, password, firstName, lastName, schoolId, phone } = req.body;
@@ -413,6 +453,11 @@ async function verifyEmail(req, res, next) {
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user) return errorResponse(res, 'User not found', 404);
 
+    // VULN-004: Per-account OTP lockout — check before verifying
+    if (await isOtpLocked(user.id)) {
+      return errorResponse(res, 'Too many OTP attempts. Try again later.', 429);
+    }
+
     const otpRecord = await prisma.otpCode.findFirst({
       where: {
         userId: user.id,
@@ -423,7 +468,14 @@ async function verifyEmail(req, res, next) {
       }
     });
 
-    if (!otpRecord) return errorResponse(res, 'Invalid or expired OTP', 400);
+    if (!otpRecord) {
+      // VULN-004: Record failed attempt before returning error
+      await recordFailedOtpAttempt(user.id);
+      return errorResponse(res, 'Invalid or expired OTP', 400);
+    }
+
+    // VULN-004: Successful verification — clear the attempt counter
+    await clearOtpAttempts(user.id);
 
     await prisma.$transaction([
       prisma.user.update({
@@ -475,6 +527,11 @@ async function resetPassword(req, res, next) {
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user) return errorResponse(res, 'User not found', 404);
 
+    // VULN-004: Per-account OTP lockout — check before verifying
+    if (await isOtpLocked(user.id)) {
+      return errorResponse(res, 'Too many OTP attempts. Try again later.', 429);
+    }
+
     const otpRecord = await prisma.otpCode.findFirst({
       where: {
         userId: user.id,
@@ -485,7 +542,14 @@ async function resetPassword(req, res, next) {
       }
     });
 
-    if (!otpRecord) return errorResponse(res, 'Invalid or expired OTP', 400);
+    if (!otpRecord) {
+      // VULN-004: Record failed attempt before returning error
+      await recordFailedOtpAttempt(user.id);
+      return errorResponse(res, 'Invalid or expired OTP', 400);
+    }
+
+    // VULN-004: Successful verification — clear the attempt counter
+    await clearOtpAttempts(user.id);
 
     const passwordHash = await bcrypt.hash(newPassword, 12);
 

@@ -1,91 +1,17 @@
 version: 2
 updates:
-  # GitHub Actions — monitor all workflow action versions
-  - package-ecosystem: "github-actions"
-    directory: "/"
+  - package-ecosystem: npm
+    directory: /backend
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
-      - "github-actions"
-
-  # Root-level dependencies
-  - package-ecosystem: "npm"
-    directory: "/"
+      interval: weekly
+    open-pull-requests-limit: 10
+  - package-ecosystem: npm
+    directory: /frontend
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      npm-and-yarn:
-        patterns:
-          - "*"
-      security-updates:
-        applies-to: security-updates
-        patterns:
-          - "*"
-
-  # Backend — ignore breaking majors that require migration
-  - package-ecosystem: "npm"
-    directory: "/backend"
+      interval: weekly
+    open-pull-requests-limit: 10
+  - package-ecosystem: npm
+    directory: /mobile
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      npm-and-yarn:
-        patterns:
-          - "*"
-      security-updates:
-        applies-to: security-updates
-        patterns:
-          - "*"
-    ignore:
-      # uuid v12+ is ESM-only — breaks all require() calls
-      - dependency-name: "uuid"
-        update-types: ["version-update:semver-major"]
-      # multer 3.x has breaking API changes (minor/patch security updates still allowed)
-      - dependency-name: "multer"
-        update-types: ["version-update:semver-major"]
-      # nodemailer 10.x requires migration of email flows
-      - dependency-name: "nodemailer"
-        update-types: ["version-update:semver-major"]
-      # @graphql-tools/schema major bumps need Apollo migration
-      - dependency-name: "@graphql-tools/schema"
-        update-types: ["version-update:semver-major"]
-
-  # Frontend — ignore next major (requires App Router migration + React 19)
-  - package-ecosystem: "npm"
-    directory: "/frontend"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      npm-and-yarn:
-        patterns:
-          - "*"
-      security-updates:
-        applies-to: security-updates
-        patterns:
-          - "*"
-    ignore:
-      - dependency-name: "next"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "react"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "react-dom"
-        update-types: ["version-update:semver-major"]
-
-  # Mobile — safe patches only
-  - package-ecosystem: "npm"
-    directory: "/mobile"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      npm-and-yarn:
-        patterns:
-          - "*"
-      security-updates:
-        applies-to: security-updates
-        patterns:
-          - "*"
+      interval: weekly
+    open-pull-requests-limit: 10

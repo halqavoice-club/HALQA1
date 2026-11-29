@@ -135,6 +135,43 @@ function validateEnv() {
     );
   }
 
+  // ── VULN-007: ADMIN_IP_ALLOWLIST startup warning ──────────────────────────
+  // Admin routes are accessible from all IPs when this variable is unset.
+  // Warn in all environments; it is not a hard failure because dev setups
+  // legitimately omit it, but production operators must be aware.
+  if (!process.env.ADMIN_IP_ALLOWLIST) {
+    warnings.push(
+      '  ⚠  [security] ADMIN_IP_ALLOWLIST is not set — admin routes accessible from all IPs'
+    );
+  }
+
+  // ── VULN-008: STRIPE_SKIP_SIGNATURE startup warning ───────────────────────
+  // Webhook signature verification disabled when this flag is true.
+  // Log at startup (not per-request) so it appears once in the boot log.
+  if (process.env.STRIPE_SKIP_SIGNATURE === 'true') {
+    warnings.push(
+      '  ⚠  [security] STRIPE_SKIP_SIGNATURE is enabled — webhook signature verification is disabled'
+    );
+  }
+
+  // ── VULN-009: Example JWT secrets in production → hard exit ───────────────
+  // The INSECURE_DEFAULTS check above already covers these in production via
+  // pattern matching. This explicit check ensures the exact placeholder strings
+  // used in the project README and .env.example also trigger exit(1) in
+  // non-production environments where operators may accidentally copy them.
+  const JWT_EXAMPLE        = 'halqa_jwt_secret_change_in_production_32chars';
+  const REFRESH_EXAMPLE    = 'halqa_refresh_secret_change_in_production_32chars';
+  if (
+    process.env.JWT_SECRET          === JWT_EXAMPLE ||
+    process.env.REFRESH_TOKEN_SECRET === REFRESH_EXAMPLE
+  ) {
+    console.error(
+      '\n❌ [security] FATAL: JWT secret is set to the example/placeholder value. ' +
+      'Generate a real secret before starting the server.\n'
+    );
+    process.exit(1);
+  }
+
   // ── Alerting configuration warning (production) ──────────────────────────
   if (IS_PROD && !process.env.SLACK_WEBHOOK_URL && !process.env.PAGERDUTY_ROUTING_KEY) {
     warnings.push(

@@ -35,7 +35,7 @@ async function signGroupMediaUrl(mediaUrl) {
       logger.warn('[groupChat] Cannot extract R2 key from mediaUrl — omitting from response');
       return null;
     }
-    return await generateSignedUrl(key, 3600); // 1 hour
+    return await generateSignedUrl(key, 300); // 300s TTL to match DM security model (VULN-006)
   } catch (err) {
     logger.warn(`[groupChat] Failed to sign media URL: ${err.message}`);
     return null; // fail-closed: never return unsigned R2 URL
@@ -733,7 +733,7 @@ async function sendGroupMessage(req, res) {
         try {
           const key = extractKeyFromUrl(socketPayload.mediaUrl);
           if (key) {
-            socketPayload.mediaUrl = await generateSignedUrl(key, 3600);
+            socketPayload.mediaUrl = await generateSignedUrl(key, 300); // 300s TTL to match DM security model (VULN-006)
           } else {
             socketPayload.mediaUrl = null; // fail-closed: no key → omit
           }

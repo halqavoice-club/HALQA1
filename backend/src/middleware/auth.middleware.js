@@ -154,31 +154,26 @@ function authorize(...roles) {
   };
 }
 
-// ─── requireSchoolAccess middleware (DEPRECATED) ─────────────────────────────
-/**
- * @deprecated Use requireSchoolAccess from schoolAuth.middleware.js instead.
- *
- * I-2 FIX: This function only checks user.schoolId (legacy field) and does NOT
- * consult the SchoolMembership table. A user whose membership was suspended but
- * whose user.schoolId still matches will pass this check incorrectly.
- *
- * The correct implementation is in:
- *   backend/src/middleware/schoolAuth.middleware.js → requireSchoolAccess()
- *
- * This version is kept only for backward compatibility with legacy routes that
- * have not yet been migrated. Do NOT use in new code.
- */
+// DEPRECATED (VULN-002): removed — use requireSchoolAccess from schoolAuth.middleware.js instead.
+//
+// The function below has been tombstoned. It only checked user.schoolId (the legacy
+// field) and did NOT consult the SchoolMembership table, so a user with a SUSPENDED
+// or INACTIVE membership could bypass the check.
+//
+// The correct, SchoolMembership-aware implementation lives in:
+//   backend/src/middleware/schoolAuth.middleware.js → requireSchoolAccess()
+//
+// All routes and controllers must import requireSchoolAccess from schoolAuth.middleware.js.
+// This export is kept as a stub that always calls next() with an error so any
+// remaining accidental callers fail loudly at runtime rather than silently bypassing auth.
 function requireSchoolAccess(req, res, next) {
-  const schoolId = req.params.schoolId || req.headers['x-school-id'] || req.body.schoolId;
-  if (!schoolId) return next();
-
-  const { user } = req;
-  // ARCH-01: SUPER_ADMIN no longer bypasses school access.
-  // They must have a real schoolId or membership like any other user.
-  if (user.schoolId !== schoolId) {
-    return errorResponse(res, 'Access denied to this school', 403);
-  }
-  next();
+  // VULN-002: This implementation is intentionally disabled.
+  // If you reached this code, update the caller to import requireSchoolAccess
+  // from ../middleware/schoolAuth.middleware.js instead of auth.middleware.js.
+  return next(new Error(
+    'VULN-002: requireSchoolAccess called from auth.middleware.js — ' +
+    'migrate import to schoolAuth.middleware.js'
+  ));
 }
 
 // ─── optionalAuth middleware ──────────────────────────────────────────────────
