@@ -193,6 +193,11 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/new-002-storage-default-ttl.test.js',
   'src/tests/new-003-stripe-env-bypass.test.js',
   'src/tests/new-001-school-access-legacy.test.js',
+  // Phase 2 E2E: socket revocation — SAFE
+  // Justification: Uses isolated test fixtures, no production data, no external
+  // services required. Mocks replace all DB / Redis / LiveKit calls.
+  // Starts the real Express+Socket.IO server on a random port with socket.io-client.
+  'src/tests/socket-revocation-e2e.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
