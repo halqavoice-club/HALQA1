@@ -162,8 +162,8 @@ function validateEnv() {
   const JWT_EXAMPLE        = 'halqa_jwt_secret_change_in_production_32chars';
   const REFRESH_EXAMPLE    = 'halqa_refresh_secret_change_in_production_32chars';
   if (
-    process.env.JWT_SECRET          === JWT_EXAMPLE ||
-    process.env.REFRESH_TOKEN_SECRET === REFRESH_EXAMPLE
+    process.env.JWT_SECRET         === JWT_EXAMPLE ||
+    process.env.JWT_REFRESH_SECRET === REFRESH_EXAMPLE
   ) {
     console.error(
       '\n❌ [security] FATAL: JWT secret is set to the example/placeholder value. ' +
