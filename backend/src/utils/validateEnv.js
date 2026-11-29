@@ -154,6 +154,13 @@ function validateEnv() {
     );
   }
 
+  // ── NEW-003: Non-standard NODE_ENV startup warning
+  const KNOWN_NODE_ENVS = ['development', 'test', 'production'];
+  const currentNodeEnv = process.env.NODE_ENV || '';
+  if (!KNOWN_NODE_ENVS.includes(currentNodeEnv)) {
+    warnings.push('  ⚠  [security] NODE_ENV="' + currentNodeEnv + '" is non-standard — Stripe signature bypass is disabled for unrecognised environments');
+  }
+
   // ── VULN-009: Example JWT secrets in production → hard exit ───────────────
   // The INSECURE_DEFAULTS check above already covers these in production via
   // pattern matching. This explicit check ensures the exact placeholder strings

@@ -283,13 +283,13 @@ async function deleteFromR2(keyOrUrl) {
 
 /**
  * Generate a pre-signed URL for temporary access to a private R2 object.
- * Default expiry: 1 hour.
+ * Default expiry: 5 minutes (300 s).
  *
  * @param {string} key
- * @param {number} [expiresInSeconds=3600]
+ * @param {number} [expiresInSeconds=300]
  * @returns {Promise<string>}
  */
-async function generateSignedUrl(key, expiresInSeconds = 3600) {
+async function generateSignedUrl(key, expiresInSeconds = 300) {
   if (STORAGE_TYPE !== 'r2') {
     return getLocalUrl(key);
   }

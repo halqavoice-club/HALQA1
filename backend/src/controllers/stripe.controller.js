@@ -121,12 +121,11 @@ async function handleWebhook(req, res) {
     if (secret && !secret.startsWith('whsec_REPLACE') && sig) {
       // Production / CLI: verify Stripe signature
       event = stripe.webhooks.constructEvent(req.body, sig, secret);
-    } else if (process.env.STRIPE_SKIP_SIGNATURE === 'true' && process.env.NODE_ENV !== 'production') {
-      // M-9 FIX: Signature bypass now requires an EXPLICIT opt-in env var
-      // (STRIPE_SKIP_SIGNATURE=true) AND must NOT be production.
-      // Previously, ANY non-production NODE_ENV allowed unauthenticated webhook calls.
-      // This prevents staging environments that forget to set NODE_ENV=production
-      // from accepting forged Stripe events (e.g. fake coin credits).
+    } else if ((process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && process.env.STRIPE_SKIP_SIGNATURE === 'true') {
+      // NEW-003: Signature bypass is restricted to development and test environments only.
+      // NODE_ENV must be exactly development or test AND STRIPE_SKIP_SIGNATURE=true.
+      // staging, uat, qa, and any other non-standard NODE_ENV value fall through to the
+      // 400 branch below — they must configure a real Stripe webhook secret.
       const payload = req.body instanceof Buffer ? req.body.toString() : req.body;
       event = typeof payload === 'string' ? JSON.parse(payload) : payload;
       logger.warn('[stripe] Webhook signature skipped — STRIPE_SKIP_SIGNATURE=true (dev only)');
