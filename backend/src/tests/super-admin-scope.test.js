@@ -521,8 +521,8 @@ describe('SA-FIX-10/11: Socket school:join and class:join — source verificatio
     // The bypass was: if (userRole === 'SUPER_ADMIN') { socket.join(`class:${classId}`); return; }
     // After fix: that early-return block is gone
     expect(handlerCode).not.toMatch(/if\s*\(userRole\s*===\s*['"]SUPER_ADMIN['"]\)/);
-    // The membership check must still be present
-    expect(handlerCode).toMatch(/schoolMembership\.findUnique/);
+    // The membership check must still be present (via loadMembership() helper)
+    expect(handlerCode).toMatch(/loadMembership\(/);
   });
 });
 
