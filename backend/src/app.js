@@ -104,6 +104,10 @@ const health = require('./utils/health');
 // REM-001/002/003: loadMembership used by school:join, feed:join:school, class:join socket
 // handlers to re-verify SchoolMembership.status on every room subscription attempt.
 const { loadMembership } = require('./middleware/schoolAuth.middleware');
+// SOCKET-RL-001: Per-user, per-event rate limiter for DB-backed join events.
+// school:join, feed:join:school, and class:join each execute DB queries; without
+// a per-user throttle an authenticated attacker can hammer the DB in a tight loop.
+const { checkSocketRateLimit } = require('./utils/socketRateLimiter');
 
 // Import enterprise utilities
 // BE-004: Re-enabled OpenTelemetry tracing — @opentelemetry/sdk-node and
@@ -491,6 +495,8 @@ io.on('connection', (socket) => {
     // F-06 FIX: Deny SUPER_ADMIN unconditionally — platform role ≠ school membership
     if (socket.userRole === 'SUPER_ADMIN') return;
     if (socket.userSchoolId !== schoolId) return; // must match JWT school (cross-school guard)
+    // SOCKET-RL-001: Per-user rate limit — prevents DB hammering via tight-loop join calls.
+    if (!(await checkSocketRateLimit(userId, 'school:join'))) return;
     // REM-001 (OPEN-SOCKET-001): userSchoolId comes from the legacy User.schoolId
     // field and is NOT revocation-aware. Re-verify an ACTIVE SchoolMembership on
     // every join attempt so a suspended/deleted membership can no longer subscribe
@@ -518,6 +524,8 @@ io.on('connection', (socket) => {
   // every school on the platform.
   socket.on('class:join', async (classId) => {
     if (!classId || !userId) return;
+    // SOCKET-RL-001: Per-user rate limit — prevents DB hammering via tight-loop join calls.
+    if (!(await checkSocketRateLimit(userId, 'class:join'))) return;
     try {
       // Check user has an active enrollment, teacher assignment, or school membership
       // for the school that owns this class — applies to ALL roles including SUPER_ADMIN
@@ -860,6 +868,8 @@ io.on('connection', (socket) => {
     if (socket.userRole === 'SUPER_ADMIN') return;
     // socket.userSchoolId is set from the JWT at connection time — never from client payload
     if (socket.userSchoolId !== schoolId) return; // cross-school guard
+    // SOCKET-RL-001: Per-user rate limit — prevents DB hammering via tight-loop join calls.
+    if (!(await checkSocketRateLimit(userId, 'feed:join:school'))) return;
     // REM-002: Re-verify active SchoolMembership so suspended/deleted members
     // cannot receive SCHOOL_ONLY post events.
     try {

@@ -198,6 +198,10 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // services required. Mocks replace all DB / Redis / LiveKit calls.
   // Starts the real Express+Socket.IO server on a random port with socket.io-client.
   'src/tests/socket-revocation-e2e.test.js',
+  // SOCKET-RL-001: Per-user socket rate limiter — SAFE
+  // Justification: Pure unit tests. Redis is mocked; no DB, no network, no
+  // external services. Also reads app.js source text for wiring verification.
+  'src/tests/socket-rate-limiter.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
