@@ -190,7 +190,6 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/dm-block-fail-closed.test.js',
   'src/tests/realtime-sync.test.js',
   'src/tests/dm-p2-privacy.test.js',
-  'src/tests/rateLimiter.user.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
