@@ -22,7 +22,7 @@
     "@expo/vector-icons": "~15.0.3",
     "@livekit/react-native": "^2.11.1",
     "@livekit/react-native-expo-plugin": "^1.1.0",
-    "@livekit/react-native-webrtc": "^144.1.1",
+    "@livekit/react-native-webrtc": "^150.2.0",
     "@config-plugins/react-native-webrtc": "^15.0.2",
     "@react-native-community/datetimepicker": "8.4.4",
     "@react-native-community/netinfo": "11.4.1",
