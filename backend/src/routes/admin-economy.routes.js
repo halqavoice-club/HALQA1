@@ -8,8 +8,10 @@ const router = require('express').Router();
 const { query } = require('express-validator');
 const validate   = require('../middleware/validate');
 const { authenticate, authorize } = require('../middleware/auth.middleware');
+const ipAllowlist = require('../middleware/ipAllowlist');
 const ctrl = require('../controllers/admin-economy.controller');
 
+router.use(ipAllowlist);  // IP-01 FIX: align with other SUPER_ADMIN admin routes
 router.use(authenticate);
 router.use(authorize('SUPER_ADMIN'));
 

@@ -10,6 +10,7 @@ const router   = require('express').Router();
 const { body } = require('express-validator');
 const validate = require('../middleware/validate');
 const { authenticate, authorize } = require('../middleware/auth.middleware');
+const ipAllowlist = require('../middleware/ipAllowlist');
 const ctrl     = require('../controllers/pk.admin.controller');
 
 const ADMIN_ROLES = ['SUPER_ADMIN'];
@@ -19,6 +20,7 @@ const ADMIN_ROLES = ['SUPER_ADMIN'];
 // not scoped to a single school. Only HALQA platform admins (SUPER_ADMIN) should
 // control platform-wide PK configuration and match administration.
 
+router.use(ipAllowlist);  // IP-02 FIX: align with other SUPER_ADMIN admin routes
 router.use(authenticate);
 router.use(authorize(...ADMIN_ROLES));
 
