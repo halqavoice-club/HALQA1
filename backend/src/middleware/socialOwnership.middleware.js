@@ -131,8 +131,31 @@ function blockSuperAdminFromSocialEdit(req, res, next) {
   return next();
 }
 
+/**
+ * SUPER_ADMIN story/social creation guard.
+ *
+ * SUPER_ADMIN is a platform administrator — not a social participant.
+ * They cannot create stories, react to content, or perform social actions
+ * that belong to regular users.
+ *
+ * SOC-022: Extracted from story.routes.js so this guard can be imported from
+ * the shared socialOwnership.middleware.js file and tested directly.
+ * story.routes.js now imports this export instead of defining a local copy.
+ */
+function denyIfSuperAdmin(req, res, next) {
+  if (req.user?.role === 'SUPER_ADMIN') {
+    return errorResponse(
+      res,
+      'Platform administrators cannot create social content.',
+      403
+    );
+  }
+  return next();
+}
+
 module.exports = {
   requireSocialSelf,
   blockEducationRolesFromSocialMutation,
   blockSuperAdminFromSocialEdit,
+  denyIfSuperAdmin,
 };

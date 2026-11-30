@@ -286,9 +286,15 @@ async function getSocialCounts(req, res, next) {
     const { userId } = req.params;
     const meId = req.user.id;
 
-    const [followers, following, friends, posts, pendingRequestsCount] = await Promise.all([
+    const [followers, following, friends, posts, pendingRequestsCount, sentRequestsCount] = await Promise.all([
       prisma.follow.count({ where: { followingId: userId } }),
       prisma.follow.count({ where: { followerId: userId } }),
+      // SOC-023: friends count — ACCEPTED FriendRequest rows where userId is sender OR receiver.
+      // The schema stores one canonical row per pair (senderId < receiverId is NOT enforced, but
+      // sendFriendRequest always creates a single row). If legacy data has two accepted rows per
+      // pair (A→B and B→A both ACCEPTED), this query counts 2 for that pair. That is a known
+      // limitation documented in SOC-023; a full dedup would require a subquery or migration.
+      // For clean data (one row per pair) this count is exact.
       prisma.friendRequest.count({
         where: { status: 'ACCEPTED', OR: [{ senderId: userId }, { receiverId: userId }] }
       }),
@@ -299,7 +305,13 @@ async function getSocialCounts(req, res, next) {
       // Correct for 51+ pending where items.length of the first page is wrong.
       prisma.friendRequest.count({
         where: { receiverId: userId, status: 'PENDING' }
-      })
+      }),
+      // SOC-023: authoritative pending-sent count. Only meaningful when meId === userId
+      // (viewing own profile), but returned unconditionally so callers never need a
+      // separate request. Always a DB COUNT — never page-length-capped.
+      prisma.friendRequest.count({
+        where: { senderId: userId, status: 'PENDING' }
+      }),
     ]);
 
     let isFollowing = false;
@@ -321,6 +333,10 @@ async function getSocialCounts(req, res, next) {
     }
 
     // Mutual friends count
+    // SOC-023 / SOC-015: mutualFriends loads ALL accepted friendship rows for both users
+    // into memory. This is acceptable for typical friend-list sizes but becomes expensive
+    // when users have thousands of friends. A future optimisation (tracked as SOC-015)
+    // should replace this with a SQL COUNT using a self-join or subquery.
     let mutualFriends = 0;
     if (meId !== userId) {
       const [myFR, theirFR] = await Promise.all([
@@ -338,7 +354,12 @@ async function getSocialCounts(req, res, next) {
       mutualFriends  = [...myIds].filter(id => theirIds.has(id) && id !== meId && id !== userId).length;
     }
 
-    return successResponse(res, { followers, following, friends, posts, isFollowing, friendStatus, mutualFriends, pendingRequestsCount });
+    return successResponse(res, {
+      followers, following, friends, posts,
+      isFollowing, friendStatus, mutualFriends,
+      pendingRequestsCount,
+      sentRequestsCount,
+    });
   } catch (err) { next(err); }
 }
 

@@ -12,6 +12,7 @@ const {
 } = require('../controllers/report-block.controller');
 const { body } = require('express-validator');
 const validate = require('../middleware/validate');
+const { validateUserId } = require('../middleware/validators/social.validators');
 
 // ── Rate limiters ─────────────────────────────────────────────────────────────
 // Follow/unfollow: 30 per minute
@@ -39,21 +40,22 @@ router.use(authenticate);
 router.get('/search', searchUsers);
 
 // ── Follow ────────────────────────────────────────────────────────────────────
-router.post('/follow/:userId',    followLimit, followUser);
-router.delete('/follow/:userId',  followLimit, unfollowUser);
-router.get('/followers/:userId',  getFollowers);
-router.get('/following/:userId',  getFollowing);
-router.get('/counts/:userId',     getSocialCounts);
+// SOC-021: validateUserId rejects malformed/non-UUID :userId before any DB lookup.
+router.post('/follow/:userId',    ...validateUserId, followLimit, followUser);
+router.delete('/follow/:userId',  ...validateUserId, followLimit, unfollowUser);
+router.get('/followers/:userId',  ...validateUserId, getFollowers);
+router.get('/following/:userId',  ...validateUserId, getFollowing);
+router.get('/counts/:userId',     ...validateUserId, getSocialCounts);
 
 // ── Friends ───────────────────────────────────────────────────────────────────
 router.get('/friends',                    getFriends);
 router.get('/friends/requests',           getIncomingRequests);
 router.get('/friends/requests/sent',      getSentRequests);
-router.post('/friends/request/:userId',   friendLimit, sendFriendRequest);
-router.post('/friends/accept/:userId',    acceptFriendRequest);
-router.post('/friends/reject/:userId',    rejectFriendRequest);
-router.delete('/friends/request/:userId', cancelFriendRequest);   // cancel own sent request
-router.delete('/friends/:userId',         removeFriend);
+router.post('/friends/request/:userId',   ...validateUserId, friendLimit, sendFriendRequest);
+router.post('/friends/accept/:userId',    ...validateUserId, acceptFriendRequest);
+router.post('/friends/reject/:userId',    ...validateUserId, rejectFriendRequest);
+router.delete('/friends/request/:userId', ...validateUserId, cancelFriendRequest);   // cancel own sent request
+router.delete('/friends/:userId',         ...validateUserId, removeFriend);
 
 // ── Report ────────────────────────────────────────────────────────────────────
 router.post('/report/:userId',
@@ -84,9 +86,9 @@ router.patch('/reports/:id/review',
 );
 
 // ── Block ─────────────────────────────────────────────────────────────────────
-router.post('/block/:userId',      blockUser);
-router.delete('/block/:userId',    unblockUser);
-router.get('/blocked',             getBlockedUsers);
-router.get('/block/:userId/status', getBlockStatus);
+router.post('/block/:userId',       ...validateUserId, blockUser);
+router.delete('/block/:userId',     ...validateUserId, unblockUser);
+router.get('/blocked',              getBlockedUsers);
+router.get('/block/:userId/status', ...validateUserId, getBlockStatus);
 
 module.exports = router;

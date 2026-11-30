@@ -1703,7 +1703,12 @@ model UserReport {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  @@unique([reporterId, reportedId])   // one PENDING report per pair (enforced in code)
+  // SOC-020: @@unique([reporterId, reportedId]) was removed.
+  // Migration 20260821_fix_user_report_constraint dropped this constraint at the DB level
+  // (allowing multiple reports per pair, one per incident). Keeping the annotation would
+  // cause Prisma to re-add the constraint on the next `migrate dev`. The application-level
+  // guard (one PENDING report per pair at a time) is enforced in code and supported by the
+  // composite index below.
   @@index([reporterId])
   @@index([reportedId])
   @@index([reporterId, reportedId, status])  // app-level pending check

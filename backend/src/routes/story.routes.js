@@ -12,7 +12,10 @@ const ctrl = require('../controllers/story.controller');
 const {
   blockSuperAdminFromSocialEdit,
   blockEducationRolesFromSocialMutation,
+  denyIfSuperAdmin,
 } = require('../middleware/socialOwnership.middleware');
+// SOC-022: denyIfSuperAdmin is now imported from socialOwnership.middleware.js.
+// The local function definition that previously lived in this file has been removed.
 
 const createLimit = rateLimit({
   windowMs: 60 * 60 * 1000, max: 30,   // 30 stories per hour
@@ -21,18 +24,6 @@ const createLimit = rateLimit({
 });
 
 router.use(authenticate);
-
-// ─── SUPER_ADMIN content-action guard ────────────────────────────────────────
-// SUPER_ADMIN = Platform Administration ONLY. Cannot create stories.
-function denyIfSuperAdmin(req, res, next) {
-  if (req.user?.role === 'SUPER_ADMIN') {
-    return res.status(403).json({
-      success: false,
-      message: 'Platform administrators cannot create social content.'
-    });
-  }
-  return next();
-}
 
 // Feed: stories from followed users (grouped by author)
 router.get('/feed', ctrl.getStoriesFeed);

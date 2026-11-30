@@ -210,6 +210,9 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // Justification: Pure unit tests. All Prisma calls are mocked; no DB, no network,
   // no external services. Tests getFriends/getIncomingRequests/getSentRequests/getBlockedUsers.
   'src/tests/social-pagination.test.js',
+  // Phase 2C: Social consistency unit tests — SOC-021/022/023 (UUID validation, middleware
+  // export contract, getSocialCounts). All Prisma calls are mocked; no DB, no network.
+  'src/tests/social-consistency-phase2c.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
