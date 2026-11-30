@@ -55,6 +55,24 @@ router.post('/avatar', avatarUpload.single('avatar'), async (req, res, next) => 
   } catch (error) { next(error); }
 });
 
+// ─── PATCH /users/settings — update account behaviour settings ───────────────
+// Currently: allowPublicFollowers (Boolean)
+// Own-account only — authenticate() ensures req.user.id.
+router.patch('/settings', async (req, res, next) => {
+  try {
+    const { allowPublicFollowers } = req.body;
+    if (typeof allowPublicFollowers !== 'boolean') {
+      return errorResponse(res, 'allowPublicFollowers must be a boolean', 400);
+    }
+    const updated = await prisma.user.update({
+      where: { id: req.user.id },
+      data: { allowPublicFollowers },
+      select: { id: true, allowPublicFollowers: true }
+    });
+    return successResponse(res, updated, 'Settings updated');
+  } catch (err) { next(err); }
+});
+
 // ─── PUT /users/profile — update personal info ────────────────────────────────
 // Must come BEFORE /:id to avoid Express matching "profile" as an ID
 

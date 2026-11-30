@@ -240,6 +240,10 @@ model User {
   language        String     @default("en")
   timezone        String     @default("America/New_York")
   bio             String?    @db.Text   // short personal description
+  // allowPublicFollowers — controls whether non-friends can create a new follow relationship.
+  // Default TRUE: existing accounts receive the same open-follow behavior as before.
+  // Set to FALSE to prevent new non-friend follow relationships (existing follows are unaffected).
+  allowPublicFollowers Boolean @default(true)
   // username — unique handle for @mention matching (e.g. @john_doe).
   // Nullable so existing users are not broken by this additive migration.
   // Users set their username on first login or via the profile settings page.

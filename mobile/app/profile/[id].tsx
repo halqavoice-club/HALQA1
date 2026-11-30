@@ -30,6 +30,8 @@ interface UserProfile {
   isFollowing: boolean;
   /** Backend returns friendStatus enum, not a boolean isFriend */
   friendStatus: 'none' | 'pending_sent' | 'pending_received' | 'friends';
+  /** Whether the target allows new non-friend public follows */
+  targetAllowsPublicFollowers: boolean;
   role: string;
   createdAt: string;
 }
@@ -108,6 +110,7 @@ export default function PublicProfileScreen() {
         friendsCount: c.friends ?? 0,
         isFollowing: c.isFollowing ?? false,
         friendStatus: (c.friendStatus ?? 'none') as UserProfile['friendStatus'],
+        targetAllowsPublicFollowers: c.targetAllowsPublicFollowers ?? true,
       } as UserProfile;
     },
     enabled: !!id,
@@ -237,18 +240,21 @@ export default function PublicProfileScreen() {
         {/* Action buttons */}
         {!isOwnProfile && (
           <View style={styles.actions}>
-            <TouchableOpacity
-              style={[styles.btn, profile.isFollowing ? styles.btnSecondary : styles.btnPrimary]}
-              onPress={() => followMutation.mutate()}
-              disabled={followMutation.isPending}
-            >
-              {followMutation.isPending
-                ? <ActivityIndicator size="small" color={profile.isFollowing ? '#4f46e5' : '#fff'} />
-                : <Text style={profile.isFollowing ? styles.btnSecondaryText : styles.btnPrimaryText}>
-                    {profile.isFollowing ? 'Unfollow' : 'Follow'}
-                  </Text>
-              }
-            </TouchableOpacity>
+            {/* Follow button: hidden when target disallows public followers and viewer is not following and not friends */}
+            {(profile.isFollowing || profile.friendStatus === 'friends' || profile.targetAllowsPublicFollowers) && (
+              <TouchableOpacity
+                style={[styles.btn, profile.isFollowing ? styles.btnSecondary : styles.btnPrimary]}
+                onPress={() => followMutation.mutate()}
+                disabled={followMutation.isPending}
+              >
+                {followMutation.isPending
+                  ? <ActivityIndicator size="small" color={profile.isFollowing ? '#4f46e5' : '#fff'} />
+                  : <Text style={profile.isFollowing ? styles.btnSecondaryText : styles.btnPrimaryText}>
+                      {profile.isFollowing ? 'Unfollow' : 'Follow'}
+                    </Text>
+                }
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={[
                 styles.btn,

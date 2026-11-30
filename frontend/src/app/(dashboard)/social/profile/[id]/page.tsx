@@ -36,6 +36,7 @@ interface SocialCounts {
   isFollowing: boolean
   friendStatus: 'none' | 'pending_sent' | 'pending_received' | 'friends'
   mutualFriends: number
+  targetAllowsPublicFollowers: boolean
 }
 
 interface ProfileUser {
@@ -200,6 +201,7 @@ export default function UserProfilePage() {
                   userId={id}
                   isFollowing={counts.isFollowing}
                   friendStatus={counts.friendStatus}
+                  targetAllowsPublicFollowers={counts.targetAllowsPublicFollowers ?? true}
                   onUpdate={() => {
                     queryClient.invalidateQueries({ queryKey: ['social-counts', id] })
                     queryClient.invalidateQueries({ queryKey: ['profile-followers', id] })

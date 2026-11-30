@@ -137,6 +137,30 @@ async function followUser(req, res, next) {
       // 3. Block check inside the transaction (after pair locks are held).
       await assertNotBlocked(tx, followerId, followingId);
 
+      // 3b. Check target's allowPublicFollowers — INSIDE transaction using tx client.
+      // Friends can always follow each other regardless of this setting.
+      const targetUser = await tx.user.findUnique({
+        where: { id: followingId },
+        select: { allowPublicFollowers: true }
+      });
+      if (!targetUser.allowPublicFollowers) {
+        // Check if they are already friends — friends can always follow each other.
+        const isFriend = await tx.friendRequest.findFirst({
+          where: {
+            status: 'ACCEPTED',
+            OR: [
+              { senderId: followerId, receiverId: followingId },
+              { senderId: followingId, receiverId: followerId }
+            ]
+          }
+        });
+        if (!isFriend) {
+          const err = new Error('This user does not allow public followers');
+          err.status = 403;
+          throw err;
+        }
+      }
+
       // 4. Idempotent: return early if already following.
       const existing = await tx.follow.findUnique({
         where: { followerId_followingId: { followerId, followingId } }
@@ -354,11 +378,18 @@ async function getSocialCounts(req, res, next) {
       mutualFriends  = [...myIds].filter(id => theirIds.has(id) && id !== meId && id !== userId).length;
     }
 
+    // Fetch target's allowPublicFollowers so the UI can decide whether to show the Follow button.
+    const targetUserSettings = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { allowPublicFollowers: true }
+    });
+
     return successResponse(res, {
       followers, following, friends, posts,
       isFollowing, friendStatus, mutualFriends,
       pendingRequestsCount,
       sentRequestsCount,
+      targetAllowsPublicFollowers: targetUserSettings?.allowPublicFollowers ?? true,
     });
   } catch (err) { next(err); }
 }
@@ -374,6 +405,7 @@ async function sendFriendRequest(req, res, next) {
     // Phase 2A: Wrap the entire sendFriendRequest mutation in a transaction with pair locks.
     // Socket emits happen AFTER the transaction resolves.
     let emitEvents = null; // { targetId, event, payload } or null
+    let emitFollowEvent = false; // set inside tx, consumed after commit
 
     await prisma.$transaction(async (tx) => {
       // 1. Acquire pair locks (serializes against concurrent block/follow/request mutations).
@@ -420,6 +452,22 @@ async function sendFriendRequest(req, res, next) {
         await tx.friendRequest.create({ data: { id: uuidv4(), senderId, receiverId } });
       }
 
+      // Auto-follow A→B if recipient allows public followers — INSIDE transaction using tx client.
+      // Contract §3: automatic follow is persistent, not a UI state.
+      // Does NOT apply when _acceptRequestTx ran (reverse-pending path already returned above).
+      const targetUserSettings = await tx.user.findUnique({
+        where: { id: receiverId },
+        select: { allowPublicFollowers: true }
+      });
+      if (targetUserSettings && targetUserSettings.allowPublicFollowers) {
+        await tx.follow.upsert({
+          where: { followerId_followingId: { followerId: senderId, followingId: receiverId } },
+          create: { id: uuidv4(), followerId: senderId, followingId: receiverId },
+          update: {}
+        });
+        emitFollowEvent = true;
+      }
+
       emitEvents = { type: 'request', targetId: receiverId };
     });
 
@@ -434,6 +482,10 @@ async function sendFriendRequest(req, res, next) {
           friend: { id: req.user.id, firstName: req.user.firstName, lastName: req.user.lastName, avatarUrl: req.user.avatarUrl }
         });
       }
+    }
+    // Emit follow event after commit — only when auto-follow was created inside the tx.
+    if (emitFollowEvent) {
+      emitToUser(emitEvents.targetId, 'social:followed', { followerId: senderId });
     }
 
     // Return 'accepted' when the reverse-pending auto-accept path ran.

@@ -10,11 +10,12 @@ interface Props {
   userId: string
   isFollowing: boolean
   friendStatus: 'none' | 'pending_sent' | 'pending_received' | 'friends'
+  targetAllowsPublicFollowers?: boolean
   onUpdate?: () => void
   size?: 'sm' | 'md'
 }
 
-export function SocialButton({ userId, isFollowing, friendStatus, onUpdate, size = 'md' }: Props) {
+export function SocialButton({ userId, isFollowing, friendStatus, targetAllowsPublicFollowers = true, onUpdate, size = 'md' }: Props) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const [loadingFollow, setLoadingFollow] = useState(false)
@@ -80,12 +81,22 @@ export function SocialButton({ userId, isFollowing, friendStatus, onUpdate, size
     friendStatus === 'pending_received' ? 'bg-green-600 text-white hover:bg-green-700' :
                                           'bg-white border border-gray-300 text-gray-700 hover:border-indigo-400 hover:text-indigo-600'
 
+  // Per contract §1 & §7: hide Follow button when target disallows public followers
+  // AND the viewer is not already following AND they are not already friends.
+  // Friends can always follow each other (enforced server-side); button remains visible for them.
+  const showFollowButton =
+    isFollowing ||
+    friendStatus === 'friends' ||
+    targetAllowsPublicFollowers
+
   return (
     <div className="flex items-center gap-2">
-      <button className={cn(btnBase, followCls)} onClick={handleFollow} disabled={loadingFollow}>
-        {loadingFollow ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-        {followLabel}
-      </button>
+      {showFollowButton && (
+        <button className={cn(btnBase, followCls)} onClick={handleFollow} disabled={loadingFollow}>
+          {loadingFollow ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+          {followLabel}
+        </button>
+      )}
       <button
         className={cn(btnBase, friendCls)}
         onClick={friendStatus === 'pending_sent' ? undefined : handleFriend}

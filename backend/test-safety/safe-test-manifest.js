@@ -213,6 +213,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // Phase 2C: Social consistency unit tests — SOC-021/022/023 (UUID validation, middleware
   // export contract, getSocialCounts). All Prisma calls are mocked; no DB, no network.
   'src/tests/social-consistency-phase2c.test.js',
+  // Phase 2D: Public Follow Contract unit tests — allowPublicFollowers enforcement — SAFE
+  // Justification: Pure unit tests. All Prisma calls are mocked; no DB, no network,
+  // no external services. Tests the 12 acceptance criteria for the public-follow contract:
+  // allowPublicFollowers flag on followUser/sendFriendRequest/acceptFriendRequest,
+  // getSocialCounts targetAllowsPublicFollowers field, PATCH /users/settings endpoint.
+  'src/tests/social-public-follow.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
