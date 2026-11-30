@@ -16,7 +16,9 @@
  *  - Lock order is always lower UUID first to prevent deadlocks
  *
  * Table name: `users` (from @@map("users") in schema.prisma)
- * Soft-delete column: `deleted_at` (Prisma camelCase `deletedAt` maps to snake_case `deleted_at`)
+ * Soft-delete column: `deletedAt` — Prisma for MySQL preserves camelCase field names as-is in the
+ * database when no @map annotation is set on the field. The column in the `users` table is literally
+ * `deletedAt`, not the snake_case `deleted_at` that Prisma would generate for PostgreSQL.
  *
  * Why this works with InnoDB/MariaDB:
  *  - SELECT ... FOR UPDATE acquires exclusive row locks on the targeted records.
@@ -52,10 +54,10 @@ async function acquirePairLock(tx, userAId, userBId) {
   // Lock each row individually to avoid Prisma IN-list parameter issues.
   // Both queries run within the same transaction, holding row locks until commit.
   const row1 = await tx.$queryRaw(
-    Prisma.sql`SELECT id FROM users WHERE id = ${firstId} AND deleted_at IS NULL FOR UPDATE`
+    Prisma.sql`SELECT id FROM users WHERE id = ${firstId} AND deletedAt IS NULL FOR UPDATE`
   );
   const row2 = await tx.$queryRaw(
-    Prisma.sql`SELECT id FROM users WHERE id = ${secondId} AND deleted_at IS NULL FOR UPDATE`
+    Prisma.sql`SELECT id FROM users WHERE id = ${secondId} AND deletedAt IS NULL FOR UPDATE`
   );
 
   if (row1.length === 0 || row2.length === 0) {
