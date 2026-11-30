@@ -16,6 +16,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { showMessage } from 'react-native-flash-message';
 import api from '@/lib/api';
 import { avatarUrl } from '@/lib/avatar';
+import { useSocialSocket } from '@/hooks/useSocialSocket';
 
 const PAGE_LIMIT = 50;
 
@@ -174,6 +175,9 @@ export default function FriendRequestsScreen() {
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<'incoming' | 'sent'>('incoming');
   const [loadingId, setLoadingId] = useState<string | null>(null);
+
+  // SOC-019: realtime sync — invalidates friend-requests on socket events
+  useSocialSocket();
 
   // Each tab has fully independent pagination state
   const incomingState = usePaginatedRequests('/social/friends/requests',      tab === 'incoming');

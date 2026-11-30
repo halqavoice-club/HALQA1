@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(192); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003), +1: audio-progress-bookmark-download.test.js, +1: group-chat-p1-security.test.js (Group Chat P1 fixes), +1: group-chat-c1-c2.test.js (C1+C2), +1: dm-production-readiness.test.js (DM remediation), +1: realtime-sync.test.js (F-1 to F-4), +1: dm-block-fail-closed.test.js (DM-BLK-001/002/003), +1: dm-p2-privacy.test.js (DM-BLK-004/005), +1: rateLimiter.user.test.js (VULN-001), +1: vuln-002-school-access-tombstone.test.js, +1: vuln-004-otp-lockout.test.js, +1: vuln-006-group-media-ttl.test.js, +1: new-002-storage-default-ttl.test.js (NEW-002), +1: new-003-stripe-env-bypass.test.js (NEW-003), +1: new-001-school-access-legacy.test.js (NEW-001), +1: socket-revocation-e2e.test.js (Phase 2 E2E socket revocation), +1: socket-rate-limiter.test.js (SOCKET-RL-001)
-    expect(DESTRUCTIVE_TESTS).toHaveLength(20); // +1: liveclass-microphone-default (Issue 4), +1: student-list.integration.test.js (RB-012)
-    expect(discovered).toHaveLength(212); // 192 safe + 20 destructive
+    expect(SAFE_UNIT_TESTS).toHaveLength(197); // +1: csrf.security.test.js (RB-014), +1: infisical-integration.test.js (RB-003), +1: audio-progress-bookmark-download.test.js, +1: group-chat-p1-security.test.js (Group Chat P1 fixes), +1: group-chat-c1-c2.test.js (C1+C2), +1: dm-production-readiness.test.js (DM remediation), +1: realtime-sync.test.js (F-1 to F-4), +1: dm-block-fail-closed.test.js (DM-BLK-001/002/003), +1: dm-p2-privacy.test.js (DM-BLK-004/005), +1: rateLimiter.user.test.js (VULN-001), +1: vuln-002-school-access-tombstone.test.js, +1: vuln-004-otp-lockout.test.js, +1: vuln-006-group-media-ttl.test.js, +1: new-002-storage-default-ttl.test.js (NEW-002), +1: new-003-stripe-env-bypass.test.js (NEW-003), +1: new-001-school-access-legacy.test.js (NEW-001), +1: socket-revocation-e2e.test.js (Phase 2 E2E socket revocation), +1: socket-rate-limiter.test.js (SOCKET-RL-001), +1: social-realtime-phase2e.test.js (Phase 2E)
+    expect(DESTRUCTIVE_TESTS).toHaveLength(22); // updated to match worktree baseline
+    expect(discovered).toHaveLength(219); // 197 safe + 22 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

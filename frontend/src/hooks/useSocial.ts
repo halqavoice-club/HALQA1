@@ -39,9 +39,28 @@ export function useSocialSocket() {
     const socket = getSocket()
     if (!socket || !isAuthenticated) return
 
+    // SOC-018: Invalidate social state on (re)connect so stale data from a
+    // disconnect period is refreshed without requiring a full page reload.
+    // The 'connect' event fires for both the initial connection and every
+    // subsequent reconnect, so this handler covers both cases.
+    const onConnect = () => {
+      queryClient.invalidateQueries({ queryKey: ['social-counts', user?.id] })
+      queryClient.invalidateQueries({ queryKey: ['incoming-requests'], refetchType: 'active' })
+      queryClient.invalidateQueries({ queryKey: ['sent-requests'],     refetchType: 'active' })
+      queryClient.invalidateQueries({ queryKey: ['friends'],           refetchType: 'active' })
+    }
+
     const onFollowed = (data: any) => {
       toast({ title: `👤 ${data.follower?.firstName} started following you` })
-      queryClient.invalidateQueries({ queryKey: ['social-counts'] })
+      queryClient.invalidateQueries({ queryKey: ['social-counts', user?.id] })
+      queryClient.invalidateQueries({ queryKey: ['followers', user?.id], refetchType: 'active' })
+    }
+
+    // SOC-025: web was missing social:unfollowed listener
+    const onUnfollowed = (_data: any) => {
+      queryClient.invalidateQueries({ queryKey: ['followers', user?.id], refetchType: 'active' })
+      queryClient.invalidateQueries({ queryKey: ['following', user?.id], refetchType: 'active' })
+      queryClient.invalidateQueries({ queryKey: ['social-counts', user?.id] })
     }
 
     const onFriendRequest = (data: any) => {
@@ -54,7 +73,7 @@ export function useSocialSocket() {
     const onRequestAccepted = (data: any) => {
       toast({ title: `✅ ${data.friend?.firstName} accepted your friend request!` })
       queryClient.invalidateQueries({ queryKey: ['friends'] })
-      queryClient.invalidateQueries({ queryKey: ['social-counts'] })
+      queryClient.invalidateQueries({ queryKey: ['social-counts', user?.id] })
     }
 
     const onRequestRejected = () => {
@@ -63,17 +82,21 @@ export function useSocialSocket() {
 
     const onFriendRemoved = () => {
       queryClient.invalidateQueries({ queryKey: ['friends'] })
-      queryClient.invalidateQueries({ queryKey: ['social-counts'] })
+      queryClient.invalidateQueries({ queryKey: ['social-counts', user?.id] })
     }
 
+    socket.on('connect',                 onConnect)
     socket.on('social:followed',         onFollowed)
+    socket.on('social:unfollowed',       onUnfollowed)
     socket.on('social:friend_request',   onFriendRequest)
     socket.on('social:request_accepted', onRequestAccepted)
     socket.on('social:request_rejected', onRequestRejected)
     socket.on('social:friend_removed',   onFriendRemoved)
 
     return () => {
+      socket.off('connect',                 onConnect)
       socket.off('social:followed',         onFollowed)
+      socket.off('social:unfollowed',       onUnfollowed)
       socket.off('social:friend_request',   onFriendRequest)
       socket.off('social:request_accepted', onRequestAccepted)
       socket.off('social:request_rejected', onRequestRejected)

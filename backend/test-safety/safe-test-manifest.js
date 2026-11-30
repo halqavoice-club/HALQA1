@@ -219,6 +219,11 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // allowPublicFollowers flag on followUser/sendFriendRequest/acceptFriendRequest,
   // getSocialCounts targetAllowsPublicFollowers field, PATCH /users/settings endpoint.
   'src/tests/social-public-follow.test.js',
+  // Phase 2E: Social Realtime unit tests — SOC-018/019/025 socket emit ordering — SAFE
+  // Justification: Pure unit tests. All Prisma calls and Socket.IO are mocked; no DB,
+  // no network, no external services. Tests that social events are emitted post-commit,
+  // payloads contain no email, and blocked/no-allowPublicFollowers paths suppress emits.
+  'src/tests/social-realtime-phase2e.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

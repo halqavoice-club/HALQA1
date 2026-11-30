@@ -14,6 +14,7 @@ import api from '@/lib/api';
 import { avatarUrl } from '@/lib/avatar';
 import { useAuthStore } from '@/store/auth.store';
 import { useDebounce } from '@/hooks/useDebounce';
+import { useSocialSocket } from '@/hooks/useSocialSocket';
 
 type User = { id: string; firstName: string; lastName: string; avatarUrl?: string; role: string; bio?: string; iFollowThem?: boolean; };
 
@@ -23,6 +24,9 @@ export default function FollowersScreen() {
   const qc         = useQueryClient();
   const [search, setSearch] = useState('');
   const debounced  = useDebounce(search, 300);
+
+  // SOC-019: realtime sync — invalidates followers/social-counts on socket events
+  useSocialSocket();
 
   // Pagination state
   const [items, setItems]           = useState<User[]>([]);

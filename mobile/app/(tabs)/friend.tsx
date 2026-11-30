@@ -22,6 +22,7 @@ import { useRouter } from 'expo-router';
 import api from '@/lib/api';
 import { useAuthStore } from '@/store/auth.store';
 import { getAvatarUrl } from '@/lib/avatar';
+import { useSocialSocket } from '@/hooks/useSocialSocket';
 
 type User = {
   id: string; firstName: string; lastName: string;
@@ -52,6 +53,9 @@ export default function FriendScreen() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<'requests' | 'friends' | 'discover'>('requests');
   const [search, setSearch] = useState('');
+
+  // SOC-019: realtime sync — invalidates friend-requests/friends-list on socket events
+  useSocialSocket();
 
   // ── Pending friend requests ──────────────────────────────────────────────
   // Backend: GET /social/friends/requests → { items: [{ requestId, user, sentAt }], nextCursor, hasMore }
