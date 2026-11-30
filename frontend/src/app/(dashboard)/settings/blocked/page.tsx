@@ -31,7 +31,10 @@ export default function BlockedUsersPage() {
 
   const { data: blocked = [], isLoading } = useQuery<BlockedUser[]>({
     queryKey: ['blocked-users'],
-    queryFn:  () => api.get('/social/blocked').then(r => r.data.data),
+    queryFn:  () => api.get('/social/blocked').then(r => {
+      const d = r.data.data
+      return Array.isArray(d) ? d : (d?.items ?? [])
+    }),
   })
 
   const unblockMutation = useMutation({
