@@ -1,10 +1,13 @@
 /**
  * HALQA Mobile — My Followers Screen
+ * SOC-011 FIX (Phase 2B): Unpack paginated envelope { items, nextCursor, hasMore }
+ * from getFollowers response. Adds cursor-based load-more, pull-to-refresh cursor
+ * reset, footer ActivityIndicator, and deduplication by id.
  */
-import React, { useState } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import { View, Text, FlatList, Image, TouchableOpacity, StyleSheet, SafeAreaView, ActivityIndicator, TextInput } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { showMessage } from 'react-native-flash-message';
 import { Ionicons } from '@expo/vector-icons';
 import api from '@/lib/api';
@@ -21,11 +24,61 @@ export default function FollowersScreen() {
   const [search, setSearch] = useState('');
   const debounced  = useDebounce(search, 300);
 
-  const { data = [], isLoading } = useQuery<User[]>({
-    queryKey: ['followers', user?.id],
-    queryFn:  () => api.get(`/social/followers/${user?.id}`, { params: { limit: 100 } }).then(r => r.data.data ?? []),
-    enabled:  !!user?.id,
-  });
+  // Pagination state
+  const [items, setItems]           = useState<User[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore]       = useState(true);
+  const [isLoading, setIsLoading]   = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const isFetchingMore = useRef(false);
+
+  const fetchPage = useCallback(async (cursor: string | null, reset = false) => {
+    if (!user?.id) return;
+    if (isFetchingMore.current) return;
+    isFetchingMore.current = true;
+    if (reset) setIsLoading(true);
+
+    try {
+      const params: Record<string, string> = { limit: '50' };
+      if (cursor) params.cursor = cursor;
+      const r = await api.get(`/social/followers/${user.id}`, { params });
+      const data = r.data.data as { items: User[]; nextCursor: string | null; hasMore: boolean };
+      const newItems = data?.items ?? [];
+
+      setItems(prev => {
+        const merged = reset ? newItems : [...prev, ...newItems];
+        // Dedupe by id
+        const seen = new Set<string>();
+        return merged.filter(u => { if (seen.has(u.id)) return false; seen.add(u.id); return true; });
+      });
+      setNextCursor(data?.nextCursor ?? null);
+      setHasMore(data?.hasMore ?? false);
+    } catch (err: any) {
+      showMessage({ message: err?.response?.data?.message || 'Failed to load', type: 'danger' });
+    } finally {
+      isFetchingMore.current = false;
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
+  }, [user?.id]);
+
+  // Initial load
+  React.useEffect(() => {
+    fetchPage(null, true);
+  }, [fetchPage]);
+
+  const onRefresh = useCallback(() => {
+    setIsRefreshing(true);
+    setNextCursor(null);
+    setHasMore(true);
+    fetchPage(null, true);
+  }, [fetchPage]);
+
+  const onEndReached = useCallback(() => {
+    if (hasMore && nextCursor && !isFetchingMore.current) {
+      fetchPage(nextCursor);
+    }
+  }, [hasMore, nextCursor, fetchPage]);
 
   const followMutation = useMutation({
     mutationFn: ({ id, following }: { id: string; following: boolean }) =>
@@ -35,21 +88,25 @@ export default function FollowersScreen() {
   });
 
   const filtered = debounced
-    ? data.filter(u => `${u.firstName} ${u.lastName}`.toLowerCase().includes(debounced.toLowerCase()))
-    : data;
+    ? items.filter(u => `${u.firstName} ${u.lastName}`.toLowerCase().includes(debounced.toLowerCase()))
+    : items;
 
   return (
     <>
-      <Stack.Screen options={{ title: `Followers (${data.length})`, headerShown: true, headerTintColor: '#4f46e5' }} />
+      <Stack.Screen options={{ title: `Followers (${items.length})`, headerShown: true, headerTintColor: '#4f46e5' }} />
       <SafeAreaView style={styles.container}>
         <View style={styles.searchBar}>
           <Ionicons name="search-outline" size={16} color="#94a3b8" />
           <TextInput style={styles.searchInput} value={search} onChangeText={setSearch} placeholder="Search followers…" placeholderTextColor="#94a3b8" />
         </View>
-        {isLoading ? <ActivityIndicator size="large" color="#6366f1" style={{ marginTop: 40 }} /> : (
+        {isLoading && items.length === 0 ? <ActivityIndicator size="large" color="#6366f1" style={{ marginTop: 40 }} /> : (
           <FlatList
             data={filtered}
             keyExtractor={u => u.id}
+            refreshing={isRefreshing}
+            onRefresh={onRefresh}
+            onEndReached={onEndReached}
+            onEndReachedThreshold={0.3}
             renderItem={({ item: u }) => (
               <TouchableOpacity style={styles.row} onPress={() => router.push({ pathname: '/profile/[id]', params: { id: u.id } } as any)}>
                 <Image source={{ uri: avatarUrl(u.avatarUrl, `${u.firstName} ${u.lastName}`) }} style={styles.avatar} />
@@ -69,6 +126,7 @@ export default function FollowersScreen() {
                 )}
               </TouchableOpacity>
             )}
+            ListFooterComponent={hasMore && !isLoading ? <ActivityIndicator size="small" color="#6366f1" style={{ marginVertical: 12 }} /> : null}
             ListEmptyComponent={<View style={styles.empty}><Ionicons name="people-outline" size={48} color="#d1d5db" /><Text style={styles.emptyText}>{debounced ? 'No results' : 'No followers yet'}</Text></View>}
           />
         )}

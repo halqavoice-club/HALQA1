@@ -188,9 +188,14 @@ async function getFollowers(req, res, next) {
     const where = { followingId: userId };
     if (cursor) {
       const [cursorTime, cursorId] = cursor.split('_');
+      const cursorDate = new Date(cursorTime);
+      // Guard: malformed cursor returns 400 instead of propagating Invalid Date to Prisma
+      if (isNaN(cursorDate.getTime()) || !cursorId) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
       where.OR = [
-        { createdAt: { lt: new Date(cursorTime) } },
-        { createdAt: new Date(cursorTime), id: { lt: cursorId } }
+        { createdAt: { lt: cursorDate } },
+        { createdAt: cursorDate, id: { lt: cursorId } }
       ];
     }
 
@@ -231,9 +236,14 @@ async function getFollowing(req, res, next) {
     const where = { followerId: userId };
     if (cursor) {
       const [cursorTime, cursorId] = cursor.split('_');
+      const cursorDate = new Date(cursorTime);
+      // Guard: malformed cursor returns 400 instead of propagating Invalid Date to Prisma
+      if (isNaN(cursorDate.getTime()) || !cursorId) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
       where.OR = [
-        { createdAt: { lt: new Date(cursorTime) } },
-        { createdAt: new Date(cursorTime), id: { lt: cursorId } }
+        { createdAt: { lt: cursorDate } },
+        { createdAt: cursorDate, id: { lt: cursorId } }
       ];
     }
 
@@ -469,55 +479,161 @@ async function removeFriend(req, res, next) {
 
 async function getFriends(req, res, next) {
   try {
-    const meId = req.user.id;
-    const { limit = 100, search } = req.query;
+    const meId     = req.user.id;
+    const rawLimit = req.query.limit;
+    const cursor   = req.query.cursor;
 
-    // SOC-002 FIX: Use PUBLIC_USER_SELECT — email removed from friends list response.
-    const requests = await prisma.friendRequest.findMany({
-      where: { status: 'ACCEPTED', OR: [{ senderId: meId }, { receiverId: meId }] },
-      include: { sender: { select: PUBLIC_USER_SELECT }, receiver: { select: PUBLIC_USER_SELECT } },
-      orderBy: { updatedAt: 'desc' },
-      take: Math.min(parseInt(limit), 200)
-    });
+    // Default 50, max 100. Invalid/negative values clamp to 50 (consistent with
+    // getFollowers/getFollowing — not a 400).
+    const limit = rawLimit === undefined
+      ? 50
+      : Math.max(1, Math.min(parseInt(rawLimit, 10) || 50, 100));
 
-    let friends = requests.map(r => r.senderId === meId ? r.receiver : r.sender);
+    const where = {
+      status: 'ACCEPTED',
+      OR: [{ senderId: meId }, { receiverId: meId }]
+    };
 
-    if (search) {
-      const q = search.toLowerCase();
-      friends = friends.filter(f =>
-        f.firstName.toLowerCase().includes(q) || f.lastName.toLowerCase().includes(q)
-      );
+    if (cursor) {
+      const [cursorTime, cursorId] = cursor.split('_');
+      const cursorDate = new Date(cursorTime);
+      if (isNaN(cursorDate.getTime()) || !cursorId) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      // Keyset: rows where updatedAt < cursorDate, OR same updatedAt with id < cursorId
+      where.AND = [{
+        OR: [
+          { updatedAt: { lt: cursorDate } },
+          { updatedAt: cursorDate, id: { lt: cursorId } }
+        ]
+      }];
     }
 
-    return successResponse(res, friends);
+    // SOC-002 FIX: Use PUBLIC_USER_SELECT — no email, no schoolId (see constant above).
+    // Phase 2B: cursor pagination replaces the 200-row hard cap (SOC-014).
+    // @@unique([senderId, receiverId]) guarantees at most one row per pair — no in-memory
+    // deduplication is needed.
+    const rows = await prisma.friendRequest.findMany({
+      where,
+      include: {
+        sender:   { select: PUBLIC_USER_SELECT },
+        receiver: { select: PUBLIC_USER_SELECT }
+      },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1
+    });
+
+    const hasMore = rows.length > limit;
+    const items   = hasMore ? rows.slice(0, limit) : rows;
+
+    // PUBLIC_USER_SELECT — no email, no schoolId
+    const friends = items.map(r => r.senderId === meId ? r.receiver : r.sender);
+
+    const nextCursor = hasMore && items.length > 0
+      ? `${items[items.length - 1].updatedAt.toISOString()}_${items[items.length - 1].id}`
+      : null;
+
+    return successResponse(res, { items: friends, nextCursor, hasMore });
   } catch (err) { next(err); }
 }
 
 async function getIncomingRequests(req, res, next) {
   try {
-    // SOC-003 FIX: Use PUBLIC_USER_SELECT — email removed from incoming request sender data.
-    const requests = await prisma.friendRequest.findMany({
-      where: { receiverId: req.user.id, status: 'PENDING' },
+    const rawLimit = req.query.limit;
+    const cursor   = req.query.cursor;
+
+    const limit = rawLimit === undefined
+      ? 50
+      : Math.max(1, Math.min(parseInt(rawLimit, 10) || 50, 100));
+
+    const where = { receiverId: req.user.id, status: 'PENDING' };
+
+    if (cursor) {
+      const [cursorTime, cursorId] = cursor.split('_');
+      const cursorDate = new Date(cursorTime);
+      if (isNaN(cursorDate.getTime()) || !cursorId) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      where.AND = [{
+        OR: [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: cursorId } }
+        ]
+      }];
+    }
+
+    // SOC-003 FIX: Use PUBLIC_USER_SELECT — no email, no schoolId.
+    // Phase 2B: bounded with cursor pagination (SOC-013) — take: limit + 1, no unbounded findMany.
+    const rows = await prisma.friendRequest.findMany({
+      where,
       include: { sender: { select: PUBLIC_USER_SELECT } },
-      orderBy: { createdAt: 'desc' }
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1
     });
-    return successResponse(res, requests.map(r => ({
-      requestId: r.id, user: r.sender, sentAt: r.createdAt
-    })));
+
+    const hasMore = rows.length > limit;
+    const items   = hasMore ? rows.slice(0, limit) : rows;
+
+    const nextCursor = hasMore && items.length > 0
+      ? `${items[items.length - 1].createdAt.toISOString()}_${items[items.length - 1].id}`
+      : null;
+
+    // PUBLIC_USER_SELECT — no email, no schoolId
+    return successResponse(res, {
+      items:      items.map(r => ({ requestId: r.id, user: r.sender, sentAt: r.createdAt })),
+      nextCursor,
+      hasMore
+    });
   } catch (err) { next(err); }
 }
 
 async function getSentRequests(req, res, next) {
   try {
-    // SOC-004 FIX: Use PUBLIC_USER_SELECT — email removed from sent request receiver data.
-    const requests = await prisma.friendRequest.findMany({
-      where: { senderId: req.user.id, status: 'PENDING' },
+    const rawLimit = req.query.limit;
+    const cursor   = req.query.cursor;
+
+    const limit = rawLimit === undefined
+      ? 50
+      : Math.max(1, Math.min(parseInt(rawLimit, 10) || 50, 100));
+
+    const where = { senderId: req.user.id, status: 'PENDING' };
+
+    if (cursor) {
+      const [cursorTime, cursorId] = cursor.split('_');
+      const cursorDate = new Date(cursorTime);
+      if (isNaN(cursorDate.getTime()) || !cursorId) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      where.AND = [{
+        OR: [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: cursorId } }
+        ]
+      }];
+    }
+
+    // SOC-004 FIX: Use PUBLIC_USER_SELECT — no email, no schoolId.
+    // Phase 2B: bounded with cursor pagination (SOC-013) — take: limit + 1, no unbounded findMany.
+    const rows = await prisma.friendRequest.findMany({
+      where,
       include: { receiver: { select: PUBLIC_USER_SELECT } },
-      orderBy: { createdAt: 'desc' }
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1
     });
-    return successResponse(res, requests.map(r => ({
-      requestId: r.id, user: r.receiver, sentAt: r.createdAt
-    })));
+
+    const hasMore = rows.length > limit;
+    const items   = hasMore ? rows.slice(0, limit) : rows;
+
+    const nextCursor = hasMore && items.length > 0
+      ? `${items[items.length - 1].createdAt.toISOString()}_${items[items.length - 1].id}`
+      : null;
+
+    // PUBLIC_USER_SELECT — no email, no schoolId
+    return successResponse(res, {
+      items:      items.map(r => ({ requestId: r.id, user: r.receiver, sentAt: r.createdAt })),
+      nextCursor,
+      hasMore
+    });
   } catch (err) { next(err); }
 }
 

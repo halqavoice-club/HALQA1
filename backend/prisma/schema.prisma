@@ -1670,6 +1670,11 @@ model FriendRequest {
   @@index([senderId])
   @@index([receiverId])
   @@index([status])
+  // Phase 2B — keyset pagination composite indexes (SOC-013/014)
+  @@index([receiverId, status, createdAt])  // getIncomingRequests cursor
+  @@index([senderId, status, createdAt])    // getSentRequests cursor
+  @@index([senderId, status, updatedAt])    // getFriends (caller as sender) cursor
+  @@index([receiverId, status, updatedAt])  // getFriends (caller as receiver) cursor
   @@map("friend_requests")
 }
 
@@ -1749,6 +1754,8 @@ model UserBlock {
   @@unique([blockerId, blockedId])
   @@index([blockerId])
   @@index([blockedId])
+  // Phase 2B — keyset pagination index (SOC-016)
+  @@index([blockerId, createdAt])           // getBlockedUsers cursor
   @@map("user_blocks")
 }
 

@@ -684,7 +684,7 @@ describe('Friend Requests', () => {
   // ── getFriends ────────────────────────────────────────────────────────────
 
   // @ts-ignore
-  test('getFriends — returns accepted friends list', async () => {
+  test('getFriends — returns accepted friends list (paginated envelope)', async () => {
     asUser('me-friends');
     const sender = makeUser('friend-a', 'Alice');
     const receiver = makeUser('friend-b', 'Bob');
@@ -701,13 +701,18 @@ describe('Friend Requests', () => {
 
     // @ts-ignore
     expect(res.status).toBe(200);
+    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
-    expect(Array.isArray(res.body.data)).toBe(true);
+    expect(Array.isArray(res.body.data.items)).toBe(true);
     // @ts-ignore
-    expect(res.body.data.length).toBe(2);
+    expect(res.body.data.items.length).toBe(2);
+    // @ts-ignore
+    expect(res.body.data).toHaveProperty('nextCursor');
+    // @ts-ignore
+    expect(res.body.data).toHaveProperty('hasMore');
     // For senderId === me, return receiver; otherwise return sender
     // @ts-ignore
-    const ids = res.body.data.map(f => f.id).sort();
+    const ids = res.body.data.items.map(f => f.id).sort();
     // @ts-ignore
     expect(ids).toContain('friend-a');
     // @ts-ignore
@@ -717,11 +722,11 @@ describe('Friend Requests', () => {
   // ── getIncomingRequests ───────────────────────────────────────────────────
 
   // @ts-ignore
-  test('getIncomingRequests — returns shape { requestId, user, sentAt }', async () => {
+  test('getIncomingRequests — returns shape { requestId, user, sentAt } (paginated envelope)', async () => {
     asUser('me-incoming');
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([
-      { id: 'fr-inc-1', status: 'PENDING', receiverId: 'me-incoming', senderId: 'stranger-1', createdAt: new Date(), sender: makeUser('stranger-1', 'Stranger') },
+      { id: 'fr-inc-1', status: 'PENDING', receiverId: 'me-incoming', senderId: 'stranger-1', createdAt: new Date(), updatedAt: new Date(), sender: makeUser('stranger-1', 'Stranger') },
     ]);
 
     // @ts-ignore
@@ -731,9 +736,10 @@ describe('Friend Requests', () => {
 
     // @ts-ignore
     expect(res.status).toBe(200);
+    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
-    expect(Array.isArray(res.body.data)).toBe(true);
-    const item = res.body.data[0];
+    expect(Array.isArray(res.body.data.items)).toBe(true);
+    const item = res.body.data.items[0];
     // @ts-ignore
     expect(item).toHaveProperty('requestId', 'fr-inc-1');
     // @ts-ignore
@@ -747,11 +753,11 @@ describe('Friend Requests', () => {
   // ── getSentRequests ───────────────────────────────────────────────────────
 
   // @ts-ignore
-  test('getSentRequests — returns shape { requestId, user, sentAt }', async () => {
+  test('getSentRequests — returns shape { requestId, user, sentAt } (paginated envelope)', async () => {
     asUser('me-sent');
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([
-      { id: 'fr-sent-1', status: 'PENDING', senderId: 'me-sent', receiverId: 'target-sent', createdAt: new Date(), receiver: makeUser('target-sent', 'Target') },
+      { id: 'fr-sent-1', status: 'PENDING', senderId: 'me-sent', receiverId: 'target-sent', createdAt: new Date(), updatedAt: new Date(), receiver: makeUser('target-sent', 'Target') },
     ]);
 
     // @ts-ignore
@@ -761,9 +767,10 @@ describe('Friend Requests', () => {
 
     // @ts-ignore
     expect(res.status).toBe(200);
+    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
-    expect(Array.isArray(res.body.data)).toBe(true);
-    const item = res.body.data[0];
+    expect(Array.isArray(res.body.data.items)).toBe(true);
+    const item = res.body.data.items[0];
     // @ts-ignore
     expect(item).toHaveProperty('requestId', 'fr-sent-1');
     // @ts-ignore

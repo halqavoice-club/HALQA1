@@ -4,15 +4,38 @@ export const socialApi = {
   // Follow
   follow:      (userId: string) => api.post(`/social/follow/${userId}`),
   unfollow:    (userId: string) => api.delete(`/social/follow/${userId}`),
-  followers:   (userId: string, limit = 50) => api.get(`/social/followers/${userId}?limit=${limit}`),
-  following:   (userId: string, limit = 50) => api.get(`/social/following/${userId}?limit=${limit}`),
+  followers:   (userId: string, limit = 50, cursor?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (cursor) params.set('cursor', cursor)
+    return api.get(`/social/followers/${userId}?${params}`)
+  },
+  following:   (userId: string, limit = 50, cursor?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (cursor) params.set('cursor', cursor)
+    return api.get(`/social/following/${userId}?${params}`)
+  },
   counts:      (userId: string) => api.get(`/social/counts/${userId}`),
   search:      (q: string, limit = 20) => api.get(`/social/search?q=${encodeURIComponent(q)}&limit=${limit}`),
 
   // Friends
-  friends:          (search = '') => api.get(`/social/friends?search=${encodeURIComponent(search)}`),
-  incomingRequests: () => api.get('/social/friends/requests'),
-  sentRequests:     () => api.get('/social/friends/requests/sent'),
+  friends:          (cursor?: string) => {
+    const params = new URLSearchParams()
+    if (cursor) params.set('cursor', cursor)
+    const qs = params.toString()
+    return api.get(`/social/friends${qs ? '?' + qs : ''}`)
+  },
+  incomingRequests: (cursor?: string) => {
+    const params = new URLSearchParams()
+    if (cursor) params.set('cursor', cursor)
+    const qs = params.toString()
+    return api.get(`/social/friends/requests${qs ? '?' + qs : ''}`)
+  },
+  sentRequests:     (cursor?: string) => {
+    const params = new URLSearchParams()
+    if (cursor) params.set('cursor', cursor)
+    const qs = params.toString()
+    return api.get(`/social/friends/requests/sent${qs ? '?' + qs : ''}`)
+  },
   sendRequest:      (userId: string) => api.post(`/social/friends/request/${userId}`),
   acceptRequest:    (userId: string) => api.post(`/social/friends/accept/${userId}`),
   rejectRequest:    (userId: string) => api.post(`/social/friends/reject/${userId}`),
@@ -26,6 +49,11 @@ export const socialApi = {
   // Block
   blockUser:       (userId: string) => api.post(`/social/block/${userId}`),
   unblockUser:     (userId: string) => api.delete(`/social/block/${userId}`),
-  blockedUsers:    () => api.get('/social/blocked'),
+  blockedUsers:    (cursor?: string) => {
+    const params = new URLSearchParams()
+    if (cursor) params.set('cursor', cursor)
+    const qs = params.toString()
+    return api.get(`/social/blocked${qs ? '?' + qs : ''}`)
+  },
   blockStatus:     (userId: string) => api.get(`/social/block/${userId}/status`),
 }

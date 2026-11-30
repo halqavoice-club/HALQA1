@@ -334,6 +334,7 @@ describe('Privacy — request & friends list (SOC-002/003/004)', () => {
         receiverId: 'recv-p4',
         senderId: 'sender-p4',
         createdAt: new Date(),
+        updatedAt: new Date(),
         sender: { id: 'sender-p4', firstName: 'Eve', lastName: 'Green', avatarUrl: null, role: 'MEMBER', bio: null },
       },
     ]);
@@ -345,10 +346,11 @@ describe('Privacy — request & friends list (SOC-002/003/004)', () => {
 
     // @ts-ignore
     expect(res.status).toBe(200);
+    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
-    expect(Array.isArray(res.body.data)).toBe(true);
+    expect(Array.isArray(res.body.data.items)).toBe(true);
     // @ts-ignore
-    expect(res.body.data[0].user).not.toHaveProperty('email');
+    expect(res.body.data.items[0].user).not.toHaveProperty('email');
   });
 
   // Test 5: getSentRequests — no email in receiver
@@ -363,6 +365,7 @@ describe('Privacy — request & friends list (SOC-002/003/004)', () => {
         senderId: 'sender-p5',
         receiverId: 'recv-p5',
         createdAt: new Date(),
+        updatedAt: new Date(),
         receiver: { id: 'recv-p5', firstName: 'Frank', lastName: 'Blue', avatarUrl: null, role: 'MEMBER', bio: null },
       },
     ]);
@@ -374,10 +377,11 @@ describe('Privacy — request & friends list (SOC-002/003/004)', () => {
 
     // @ts-ignore
     expect(res.status).toBe(200);
+    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
-    expect(Array.isArray(res.body.data)).toBe(true);
+    expect(Array.isArray(res.body.data.items)).toBe(true);
     // @ts-ignore
-    expect(res.body.data[0].user).not.toHaveProperty('email');
+    expect(res.body.data.items[0].user).not.toHaveProperty('email');
   });
 
   // Test 6: getFriends — no email in friend objects
@@ -406,10 +410,11 @@ describe('Privacy — request & friends list (SOC-002/003/004)', () => {
 
     // @ts-ignore
     expect(res.status).toBe(200);
+    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
-    expect(Array.isArray(res.body.data)).toBe(true);
+    expect(Array.isArray(res.body.data.items)).toBe(true);
     // @ts-ignore
-    expect(res.body.data[0]).not.toHaveProperty('email');
+    expect(res.body.data.items[0]).not.toHaveProperty('email');
   });
 });
 

@@ -84,7 +84,10 @@ export default function FriendsPage() {
 
   const { data: friends = [], isLoading } = useQuery<SocialUser[]>({
     queryKey: ['friends'],
-    queryFn: () => socialApi.friends().then(r => r.data.data)
+    queryFn: () => socialApi.friends().then(r => {
+      const d = r.data.data
+      return Array.isArray(d) ? d : (d?.items ?? [])
+    })
   })
 
   const filtered = friends

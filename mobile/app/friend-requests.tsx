@@ -86,12 +86,18 @@ export default function FriendRequestsScreen() {
 
   const { data: incoming = [], isLoading: loadIn, refetch: refetchIn } = useQuery<FriendRequest[]>({
     queryKey: ['friend-requests-incoming'],
-    queryFn: () => api.get('/social/friends/requests').then(r => r.data.data ?? []),
+    queryFn: () => api.get('/social/friends/requests').then(r => {
+      const d = r.data.data;
+      return Array.isArray(d) ? d : (d?.items ?? []);
+    }),
   });
 
   const { data: sent = [], isLoading: loadSent, refetch: refetchSent } = useQuery<FriendRequest[]>({
     queryKey: ['friend-requests-sent'],
-    queryFn: () => api.get('/social/friends/requests/sent').then(r => r.data.data ?? []),
+    queryFn: () => api.get('/social/friends/requests/sent').then(r => {
+      const d = r.data.data;
+      return Array.isArray(d) ? d : (d?.items ?? []);
+    }),
     enabled: tab === 'sent',
   });
 

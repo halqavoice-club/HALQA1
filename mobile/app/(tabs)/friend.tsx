@@ -54,12 +54,12 @@ export default function FriendScreen() {
   const [search, setSearch] = useState('');
 
   // ── Pending friend requests ──────────────────────────────────────────────
-  // Backend: GET /social/friends/requests → { requestId, user, sentAt }[]
+  // Backend: GET /social/friends/requests → { items: [{ requestId, user, sentAt }], nextCursor, hasMore }
   const { data: requests = [], isLoading: loadingReq, refetch: refetchReq } = useQuery<FriendRequest[]>({
     queryKey: ['friend-requests'],
     queryFn: () => api.get('/social/friends/requests').then(r => {
       const d = r.data.data;
-      return Array.isArray(d) ? d : [];
+      return Array.isArray(d) ? d : (d?.items ?? []);
     }),
     staleTime: 30_000,
   });
@@ -69,7 +69,7 @@ export default function FriendScreen() {
     queryKey: ['friends-list'],
     queryFn: () => api.get('/social/friends').then(r => {
       const d = r.data.data;
-      return Array.isArray(d) ? d : (d?.friends ?? []);
+      return Array.isArray(d) ? d : (d?.items ?? d?.friends ?? []);
     }),
     enabled: tab === 'friends',
     staleTime: 60_000,

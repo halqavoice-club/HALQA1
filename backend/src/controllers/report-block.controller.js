@@ -309,19 +309,51 @@ async function unblockUser(req, res, next) {
 async function getBlockedUsers(req, res, next) {
   try {
     const blockerId = req.user.id;
-    const { limit = 50 } = req.query;
+    const rawLimit  = req.query.limit;
+    const cursor    = req.query.cursor;
 
-    const blocks = await prisma.userBlock.findMany({
-      where: { blockerId },
+    // Default 50, max 100 — consistent with social pagination contract (SOC-016).
+    const limit = rawLimit === undefined
+      ? 50
+      : Math.max(1, Math.min(parseInt(rawLimit, 10) || 50, 100));
+
+    const where = { blockerId };
+
+    if (cursor) {
+      const [cursorTime, cursorId] = cursor.split('_');
+      const cursorDate = new Date(cursorTime);
+      if (isNaN(cursorDate.getTime()) || !cursorId) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      where.AND = [{
+        OR: [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: cursorId } }
+        ]
+      }];
+    }
+
+    // USER_SELECT omits email (no email field in USER_SELECT — privacy-safe).
+    // Phase 2B: cursor pagination replaces the 200-row hard cap (SOC-016).
+    const rows = await prisma.userBlock.findMany({
+      where,
       include: { blocked: { select: USER_SELECT } },
-      orderBy: { createdAt: 'desc' },
-      take: Math.min(parseInt(limit), 200),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
     });
 
-    return successResponse(res, blocks.map(b => ({
-      ...b.blocked,
-      blockedAt: b.createdAt,
-    })));
+    const hasMore = rows.length > limit;
+    const items   = hasMore ? rows.slice(0, limit) : rows;
+
+    const nextCursor = hasMore && items.length > 0
+      ? `${items[items.length - 1].createdAt.toISOString()}_${items[items.length - 1].id}`
+      : null;
+
+    return successResponse(res, {
+      items:      items.map(b => ({ ...b.blocked, blockedAt: b.createdAt })),
+      nextCursor,
+      hasMore,
+    });
   } catch (error) { next(error); }
 }
 

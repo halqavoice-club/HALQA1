@@ -28,12 +28,18 @@ export default function SocialPage() {
 
   const { data: friends = [] } = useQuery<SocialUser[]>({
     queryKey: ['friends'],
-    queryFn: () => socialApi.friends().then(r => r.data.data)
+    queryFn: () => socialApi.friends().then(r => {
+      const d = r.data.data
+      return Array.isArray(d) ? d : (d?.items ?? [])
+    })
   })
 
   const { data: incoming = [] } = useQuery<FriendRequest[]>({
     queryKey: ['friend-requests-incoming'],
-    queryFn: () => socialApi.incomingRequests().then(r => r.data.data)
+    queryFn: () => socialApi.incomingRequests().then(r => {
+      const d = r.data.data
+      return Array.isArray(d) ? d : (d?.items ?? [])
+    })
   })
 
   const { data: counts } = useQuery({

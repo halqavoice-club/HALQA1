@@ -22,7 +22,11 @@ export function useSocialSocket() {
     if (!isAuthenticated || !user?.id || fetchedRef.current) return
     fetchedRef.current = true
     socialApi.incomingRequests()
-      .then(r => setPendingCount((r.data.data as any[]).length))
+      .then(r => {
+        const d = r.data.data
+        const count = Array.isArray(d) ? d.length : (d?.items?.length ?? 0)
+        setPendingCount(count)
+      })
       .catch(() => {}) // non-fatal
     return () => {
       fetchedRef.current = false

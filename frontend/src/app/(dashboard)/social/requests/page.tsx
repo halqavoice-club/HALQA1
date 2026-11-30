@@ -69,12 +69,18 @@ export default function FriendRequestsPage() {
 
   const { data: incoming = [], isLoading: loadingIn } = useQuery<FriendRequest[]>({
     queryKey: ['friend-requests-incoming'],
-    queryFn: () => socialApi.incomingRequests().then(r => r.data.data)
+    queryFn: () => socialApi.incomingRequests().then(r => {
+      const d = r.data.data
+      return Array.isArray(d) ? d : (d?.items ?? [])
+    })
   })
 
   const { data: sent = [], isLoading: loadingSent } = useQuery<FriendRequest[]>({
     queryKey: ['friend-requests-sent'],
-    queryFn: () => socialApi.sentRequests().then(r => r.data.data)
+    queryFn: () => socialApi.sentRequests().then(r => {
+      const d = r.data.data
+      return Array.isArray(d) ? d : (d?.items ?? [])
+    })
   })
 
   const invalidate = () => {

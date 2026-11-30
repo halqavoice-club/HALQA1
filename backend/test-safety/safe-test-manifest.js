@@ -206,6 +206,10 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // Justification: Pure unit tests. All Prisma calls are mocked; no DB, no network,
   // no external services. Tests SOC-001/002/003/004/005/006/007/008/009/026 fixes.
   'src/tests/social-privacy-block.test.js',
+  // Phase 2B: Social pagination unit tests — SOC-013/014/016 bounded cursor pagination — SAFE
+  // Justification: Pure unit tests. All Prisma calls are mocked; no DB, no network,
+  // no external services. Tests getFriends/getIncomingRequests/getSentRequests/getBlockedUsers.
+  'src/tests/social-pagination.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
@@ -217,6 +221,9 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   // Skips automatically when env var is absent or does not point to a test DB.
   // Uses isolated test-prefixed records; never modifies production data.
   'src/tests/integration/social-race.integration.test.js',
+  // Phase 2B: Social pagination integration tests — requires SOCIAL_TEST_DATABASE_URL
+  // Skips automatically when env var is absent. Uses isolated test-prefixed records.
+  'src/tests/integration/social-pagination.integration.test.js',
   'src/tests/integration/autoPromote.integration.test.js',
   'src/tests/integration/community.integration.test.js',
   'src/tests/integration/constraints.integration.test.js',
