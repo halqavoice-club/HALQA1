@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 import { getSocket } from '@/lib/socket'
 import { useSocialStore } from '@/store/social.store'
 import { useToast } from '@/components/ui/use-toast'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, useQuery } from '@tanstack/react-query'
 import { socialApi } from '@/lib/social'
 import { useAuthStore } from '@/store/auth.store'
 
@@ -14,24 +14,25 @@ export function useSocialSocket() {
   const { isAuthenticated, user } = useAuthStore()
   const queryClient = useQueryClient()
 
-  // Guard against Strict Mode double-invoke
-  const fetchedRef = useRef(false)
-
-  // Load initial pending friend-request count — once per authenticated session
-  useEffect(() => {
-    if (!isAuthenticated || !user?.id || fetchedRef.current) return
-    fetchedRef.current = true
-    socialApi.incomingRequests()
-      .then(r => {
-        const d = r.data.data
-        const count = Array.isArray(d) ? d.length : (d?.items?.length ?? 0)
-        setPendingCount(count)
-      })
-      .catch(() => {}) // non-fatal
-    return () => {
-      fetchedRef.current = false
-    }
-  }, [isAuthenticated, user?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Phase 2B.1: use the authoritative pendingRequestsCount from GET /social/counts/:userId.
+  // This is a single DB COUNT query on the backend — correct for 51+ pending requests
+  // where items.length from the first page would be capped at 50.
+  useQuery({
+    queryKey: ['social-counts', user?.id],
+    queryFn: () => user
+      ? socialApi.counts(user.id).then(r => {
+          const counts = r.data.data
+          // pendingRequestsCount is added in Phase 2B.1 — fall back to 0 if absent
+          // (older backend before this migration).
+          const count = counts?.pendingRequestsCount ?? 0
+          setPendingCount(count)
+          return counts
+        })
+      : null,
+    enabled: !!isAuthenticated && !!user?.id,
+    // Refresh every 60s so the badge stays accurate without a full refetch
+    refetchInterval: 60_000,
+  })
 
   // Socket event listeners
   useEffect(() => {
@@ -46,7 +47,8 @@ export function useSocialSocket() {
     const onFriendRequest = (data: any) => {
       toast({ title: `🤝 ${data.sender?.firstName} sent you a friend request` })
       incrementPending()
-      queryClient.invalidateQueries({ queryKey: ['friend-requests-incoming'] })
+      queryClient.invalidateQueries({ queryKey: ['incoming-requests'] })
+      queryClient.invalidateQueries({ queryKey: ['social-counts', user?.id] })
     }
 
     const onRequestAccepted = (data: any) => {
@@ -56,7 +58,7 @@ export function useSocialSocket() {
     }
 
     const onRequestRejected = () => {
-      queryClient.invalidateQueries({ queryKey: ['friend-requests-sent'] })
+      queryClient.invalidateQueries({ queryKey: ['sent-requests'] })
     }
 
     const onFriendRemoved = () => {

@@ -1,8 +1,8 @@
 'use client'
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import api from '@/lib/api'
+import { socialApi } from '@/lib/social'
 import { useToast } from '@/components/ui/use-toast'
 import { getAvatarUrl } from '@/lib/avatar'
 import { ShieldCheck, ArrowLeft, Loader2, UserX } from 'lucide-react'
@@ -17,6 +17,12 @@ interface BlockedUser {
   blockedAt: string
 }
 
+interface BlockedPage {
+  items:      BlockedUser[]
+  nextCursor: string | null
+  hasMore:    boolean
+}
+
 function timeAgo(iso: string) {
   const diff = Date.now() - new Date(iso).getTime()
   const d = Math.floor(diff / 86400000)
@@ -29,21 +35,43 @@ export default function BlockedUsersPage() {
   const { toast }   = useToast()
   const queryClient = useQueryClient()
 
-  const { data: blocked = [], isLoading } = useQuery<BlockedUser[]>({
+  const {
+    data,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isLoading,
+  } = useInfiniteQuery<BlockedPage>({
     queryKey: ['blocked-users'],
-    queryFn:  () => api.get('/social/blocked').then(r => {
-      const d = r.data.data
-      return Array.isArray(d) ? d : (d?.items ?? [])
-    }),
+    queryFn:  ({ pageParam }) =>
+      socialApi.blockedUsers(pageParam as string | undefined).then(r => {
+        const d = r.data.data
+        return {
+          items:      Array.isArray(d) ? d : (d?.items ?? []),
+          nextCursor: d?.nextCursor ?? null,
+          hasMore:    d?.hasMore    ?? false,
+        }
+      }),
+    initialPageParam: undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   })
 
+  // Flatten pages, dedup by id
+  const blocked: BlockedUser[] = []
+  const seen = new Set<string>()
+  for (const page of data?.pages ?? []) {
+    for (const u of page.items) {
+      if (!seen.has(u.id)) {
+        seen.add(u.id)
+        blocked.push(u)
+      }
+    }
+  }
+
   const unblockMutation = useMutation({
-    mutationFn: (userId: string) => api.delete(`/social/block/${userId}`),
+    mutationFn: (userId: string) => socialApi.unblockUser(userId),
     onSuccess: (_, userId) => {
       toast({ title: 'User unblocked' })
-      queryClient.setQueryData<BlockedUser[]>(['blocked-users'], prev =>
-        (prev ?? []).filter(u => u.id !== userId)
-      )
       queryClient.invalidateQueries({ queryKey: ['blocked-users'] })
     },
     onError: (e: any) => toast({ title: e?.response?.data?.message || 'Failed', variant: 'destructive' }),
@@ -62,7 +90,7 @@ export default function BlockedUsersPage() {
             Blocked Users
           </h1>
           <p className="text-sm text-gray-400">
-            Blocked users can't follow you, send friend requests, or message you.
+            Blocked users can&apos;t follow you, send friend requests, or message you.
           </p>
         </div>
       </div>
@@ -123,6 +151,21 @@ export default function BlockedUsersPage() {
           </div>
         )}
       </div>
+
+      {/* Load more */}
+      {hasNextPage && (
+        <div className="flex justify-center">
+          <button
+            onClick={() => fetchNextPage()}
+            disabled={isFetchingNextPage}
+            className="flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-200 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60 transition-colors"
+          >
+            {isFetchingNextPage
+              ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading…</>
+              : 'Load more'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

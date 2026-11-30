@@ -1,15 +1,21 @@
 'use client'
 import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import { socialApi } from '@/lib/social'
 import { getAvatarUrl } from '@/lib/avatar'
 import { useToast } from '@/components/ui/use-toast'
 import { useSocialStore } from '@/store/social.store'
 import { cn } from '@/lib/utils'
-import { UserCheck, UserX, Clock, Users, X } from 'lucide-react'
+import { UserCheck, UserX, Clock, Loader2, X } from 'lucide-react'
 import Link from 'next/link'
 import type { FriendRequest } from '@/store/social.store'
+
+interface RequestPage {
+  items:      FriendRequest[]
+  nextCursor: string | null
+  hasMore:    boolean
+}
 
 function RequestCard({ req, onAccept, onReject, loading }: {
   req: FriendRequest
@@ -67,35 +73,84 @@ export default function FriendRequestsPage() {
   const [loadingId, setLoadingId] = useState<string | null>(null)
   const [tab, setTab] = useState<'incoming' | 'sent'>('incoming')
 
-  const { data: incoming = [], isLoading: loadingIn } = useQuery<FriendRequest[]>({
-    queryKey: ['friend-requests-incoming'],
-    queryFn: () => socialApi.incomingRequests().then(r => {
-      const d = r.data.data
-      return Array.isArray(d) ? d : (d?.items ?? [])
-    })
+  // ── Incoming: independent infinite query ──────────────────────────────────
+  const {
+    data: incomingData,
+    fetchNextPage: fetchMoreIncoming,
+    hasNextPage: hasMoreIncoming,
+    isFetchingNextPage: loadingMoreIncoming,
+    isLoading: loadingIn,
+  } = useInfiniteQuery<RequestPage>({
+    queryKey: ['incoming-requests'],
+    queryFn: ({ pageParam }) =>
+      socialApi.incomingRequests(pageParam as string | undefined).then(r => {
+        const d = r.data.data
+        return {
+          items:      Array.isArray(d) ? d : (d?.items ?? []),
+          nextCursor: d?.nextCursor ?? null,
+          hasMore:    d?.hasMore    ?? false,
+        }
+      }),
+    initialPageParam: undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   })
 
-  const { data: sent = [], isLoading: loadingSent } = useQuery<FriendRequest[]>({
-    queryKey: ['friend-requests-sent'],
-    queryFn: () => socialApi.sentRequests().then(r => {
-      const d = r.data.data
-      return Array.isArray(d) ? d : (d?.items ?? [])
-    })
-  })
-
-  const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ['friend-requests-incoming'] })
-    queryClient.invalidateQueries({ queryKey: ['friends'] })
-    queryClient.invalidateQueries({ queryKey: ['social-counts'] })
+  // Flatten incoming pages, dedup by requestId
+  const incoming: FriendRequest[] = []
+  const incomingSeen = new Set<string>()
+  for (const page of incomingData?.pages ?? []) {
+    for (const r of page.items) {
+      if (!incomingSeen.has(r.requestId)) {
+        incomingSeen.add(r.requestId)
+        incoming.push(r)
+      }
+    }
   }
 
+  // ── Sent: independent infinite query ──────────────────────────────────────
+  const {
+    data: sentData,
+    fetchNextPage: fetchMoreSent,
+    hasNextPage: hasMoreSent,
+    isFetchingNextPage: loadingMoreSent,
+    isLoading: loadingSent,
+  } = useInfiniteQuery<RequestPage>({
+    queryKey: ['sent-requests'],
+    queryFn: ({ pageParam }) =>
+      socialApi.sentRequests(pageParam as string | undefined).then(r => {
+        const d = r.data.data
+        return {
+          items:      Array.isArray(d) ? d : (d?.items ?? []),
+          nextCursor: d?.nextCursor ?? null,
+          hasMore:    d?.hasMore    ?? false,
+        }
+      }),
+    initialPageParam: undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+  })
+
+  // Flatten sent pages, dedup by requestId
+  const sent: FriendRequest[] = []
+  const sentSeen = new Set<string>()
+  for (const page of sentData?.pages ?? []) {
+    for (const r of page.items) {
+      if (!sentSeen.has(r.requestId)) {
+        sentSeen.add(r.requestId)
+        sent.push(r)
+      }
+    }
+  }
+
+  // ── Mutations: each invalidates only its own query ─────────────────────────
   const handleAccept = async (userId: string) => {
     setLoadingId(userId)
     try {
       await socialApi.acceptRequest(userId)
       toast({ title: '✅ Now friends!' })
       decrementPending()
-      invalidate()
+      queryClient.invalidateQueries({ queryKey: ['incoming-requests'] })
+      queryClient.invalidateQueries({ queryKey: ['friends'] })
+      queryClient.invalidateQueries({ queryKey: ['social-counts'] })
     } catch (e: any) {
       toast({ title: e?.response?.data?.message || 'Failed', variant: 'destructive' })
     } finally { setLoadingId(null) }
@@ -107,7 +162,7 @@ export default function FriendRequestsPage() {
       await socialApi.rejectRequest(userId)
       toast({ title: 'Request rejected' })
       decrementPending()
-      invalidate()
+      queryClient.invalidateQueries({ queryKey: ['incoming-requests'] })
     } finally { setLoadingId(null) }
   }
 
@@ -116,7 +171,8 @@ export default function FriendRequestsPage() {
     try {
       await socialApi.cancelRequest(userId)
       toast({ title: 'Request cancelled' })
-      queryClient.invalidateQueries({ queryKey: ['friend-requests-sent'] })
+      // Invalidate only the sent-requests query — not incoming
+      queryClient.invalidateQueries({ queryKey: ['sent-requests'] })
     } catch (e: any) {
       toast({ title: e?.response?.data?.message || 'Failed', variant: 'destructive' })
     } finally { setLoadingId(null) }
@@ -149,6 +205,7 @@ export default function FriendRequestsPage() {
         ))}
       </div>
 
+      {/* Incoming tab */}
       {tab === 'incoming' && (
         <div className="space-y-2">
           {loadingIn ? (
@@ -159,21 +216,35 @@ export default function FriendRequestsPage() {
               <p className="text-sm">No pending requests</p>
             </div>
           ) : (
-            <AnimatePresence>
-              {incoming.map(req => (
-                <RequestCard
-                  key={req.requestId}
-                  req={req}
-                  loading={loadingId === req.user.id}
-                  onAccept={() => handleAccept(req.user.id)}
-                  onReject={() => handleReject(req.user.id)}
-                />
-              ))}
-            </AnimatePresence>
+            <>
+              <AnimatePresence>
+                {incoming.map(req => (
+                  <RequestCard
+                    key={req.requestId}
+                    req={req}
+                    loading={loadingId === req.user.id}
+                    onAccept={() => handleAccept(req.user.id)}
+                    onReject={() => handleReject(req.user.id)}
+                  />
+                ))}
+              </AnimatePresence>
+              {hasMoreIncoming && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    onClick={() => fetchMoreIncoming()}
+                    disabled={loadingMoreIncoming}
+                    className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60 transition-colors"
+                  >
+                    {loadingMoreIncoming ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading…</> : 'Load more'}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
 
+      {/* Sent tab */}
       {tab === 'sent' && (
         <div className="space-y-2">
           {loadingSent ? (
@@ -184,36 +255,49 @@ export default function FriendRequestsPage() {
               <p className="text-sm">No sent requests</p>
             </div>
           ) : (
-            <div className="space-y-2">
-              {sent.map(req => {
-                const u = req.user
-                const src = getAvatarUrl(u.avatarUrl)
-                return (
-                  <div key={req.requestId} className="flex items-center gap-3 p-3 bg-white rounded-2xl border border-gray-100">
-                    <div className="w-10 h-10 rounded-full overflow-hidden bg-indigo-100 flex-shrink-0 flex items-center justify-center font-bold text-indigo-600 text-sm">
-                      {src ? <img src={src} alt="" className="w-full h-full object-cover" /> : `${u.firstName[0]}${u.lastName[0]}`}
+            <>
+              <div className="space-y-2">
+                {sent.map(req => {
+                  const u = req.user
+                  const src = getAvatarUrl(u.avatarUrl)
+                  return (
+                    <div key={req.requestId} className="flex items-center gap-3 p-3 bg-white rounded-2xl border border-gray-100">
+                      <div className="w-10 h-10 rounded-full overflow-hidden bg-indigo-100 flex-shrink-0 flex items-center justify-center font-bold text-indigo-600 text-sm">
+                        {src ? <img src={src} alt="" className="w-full h-full object-cover" /> : `${u.firstName[0]}${u.lastName[0]}`}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-semibold text-gray-900 text-sm">{u.firstName} {u.lastName}</p>
+                        <p className="text-xs text-gray-400">Pending…</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full font-medium">
+                          Requested
+                        </span>
+                        <button
+                          onClick={() => handleCancel(u.id)}
+                          disabled={loadingId === u.id}
+                          className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+                          title="Cancel request"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-semibold text-gray-900 text-sm">{u.firstName} {u.lastName}</p>
-                      <p className="text-xs text-gray-400">Pending…</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full font-medium">
-                        Requested
-                      </span>
-                      <button
-                        onClick={() => handleCancel(u.id)}
-                        disabled={loadingId === u.id}
-                        className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
-                        title="Cancel request"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+                  )
+                })}
+              </div>
+              {hasMoreSent && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    onClick={() => fetchMoreSent()}
+                    disabled={loadingMoreSent}
+                    className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60 transition-colors"
+                  >
+                    {loadingMoreSent ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading…</> : 'Load more'}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

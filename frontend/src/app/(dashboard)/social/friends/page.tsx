@@ -1,15 +1,32 @@
 'use client'
-import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState, useRef, useEffect } from 'react'
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import { socialApi } from '@/lib/social'
 import { getAvatarUrl } from '@/lib/avatar'
 import { useToast } from '@/components/ui/use-toast'
-import { cn } from '@/lib/utils'
-import { Users, Search, UserMinus, MessageSquare, Mic } from 'lucide-react'
+import { Users, Search, UserMinus, MessageSquare, Loader2 } from 'lucide-react'
 import Link from 'next/link'
 import type { SocialUser } from '@/store/social.store'
-import { useDebounce } from '@/hooks/useDebounce'
+
+// Simple 300ms debounce — avoids hammering the backend on every keystroke.
+// useDebounce is imported if the hook exists in this project.
+function useDebounceValue(value: string, ms: number) {
+  const [debounced, setDebounced] = useState(value)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(() => setDebounced(value), ms)
+    return () => { if (timer.current) clearTimeout(timer.current) }
+  }, [value, ms])
+  return debounced
+}
+
+interface FriendsPage {
+  items:      SocialUser[]
+  nextCursor: string | null
+  hasMore:    boolean
+}
 
 function FriendCard({ user, onRemove }: { user: SocialUser; onRemove: () => void }) {
   const src = getAvatarUrl(user.avatarUrl)
@@ -79,27 +96,50 @@ function FriendCard({ user, onRemove }: { user: SocialUser; onRemove: () => void
 
 export default function FriendsPage() {
   const [search, setSearch] = useState('')
-  const debouncedSearch = useDebounce(search, 300)
-  const [removed, setRemoved] = useState<Set<string>>(new Set())
+  // Debounce: when searchQuery changes the queryKey changes → useInfiniteQuery auto-resets
+  const searchQuery = useDebounceValue(search, 300)
 
-  const { data: friends = [], isLoading } = useQuery<SocialUser[]>({
-    queryKey: ['friends'],
-    queryFn: () => socialApi.friends().then(r => {
-      const d = r.data.data
-      return Array.isArray(d) ? d : (d?.items ?? [])
-    })
+  // useInfiniteQuery: queryKey includes searchQuery so a new series starts on search change
+  const {
+    data,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isLoading,
+  } = useInfiniteQuery<FriendsPage>({
+    queryKey: ['friends', searchQuery],
+    queryFn: ({ pageParam }) =>
+      socialApi.friends({
+        limit:  50,
+        cursor: pageParam as string | undefined,
+        search: searchQuery || undefined,
+      }).then(r => {
+        const d = r.data.data
+        return {
+          items:      Array.isArray(d) ? d : (d?.items ?? []),
+          nextCursor: d?.nextCursor ?? null,
+          hasMore:    d?.hasMore    ?? false,
+        }
+      }),
+    initialPageParam: undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   })
 
-  const filtered = friends
-    .filter(f => !removed.has(f.id))
-    .filter(f => {
-      if (!debouncedSearch) return true
-      const q = debouncedSearch.toLowerCase()
-      return (
-        f.firstName.toLowerCase().includes(q) ||
-        f.lastName.toLowerCase().includes(q)
-      )
-    })
+  // Flatten pages and dedup by id (guards against in-flight race duplicates)
+  const allFriends: SocialUser[] = []
+  const seen = new Set<string>()
+  for (const page of data?.pages ?? []) {
+    for (const f of page.items) {
+      if (!seen.has(f.id)) {
+        seen.add(f.id)
+        allFriends.push(f)
+      }
+    }
+  }
+
+  // Local removed set for optimistic remove without full refetch flash
+  const [removed, setRemoved] = useState<Set<string>>(new Set())
+  const displayed = allFriends.filter(f => !removed.has(f.id))
 
   return (
     <div className="max-w-2xl mx-auto space-y-4">
@@ -107,7 +147,7 @@ export default function FriendsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-gray-900">Friends</h1>
-          <p className="text-sm text-gray-400">{friends.length} friend{friends.length !== 1 ? 's' : ''}</p>
+          <p className="text-sm text-gray-400">{displayed.length} friend{displayed.length !== 1 ? 's' : ''}</p>
         </div>
         <Link
           href="/social/requests"
@@ -117,7 +157,7 @@ export default function FriendsPage() {
         </Link>
       </div>
 
-      {/* Search */}
+      {/* Search — server-side: firstName/lastName only, no email */}
       <div className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
         <input
@@ -135,30 +175,47 @@ export default function FriendsPage() {
             <div key={i} className="h-40 bg-gray-100 rounded-2xl animate-pulse" />
           ))}
         </div>
-      ) : filtered.length === 0 ? (
+      ) : displayed.length === 0 ? (
         <div className="text-center py-16 text-gray-400">
           <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
           <p className="font-medium text-gray-500">
-            {debouncedSearch ? `No friends matching "${debouncedSearch}"` : 'No friends yet'}
+            {searchQuery ? `No results for "${searchQuery}"` : 'No friends yet'}
           </p>
-          {!debouncedSearch && (
+          {!searchQuery && (
             <Link href="/social/people" className="mt-3 inline-block text-sm text-indigo-600 hover:underline">
               Find people to add →
             </Link>
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          <AnimatePresence>
-            {filtered.map(user => (
-              <FriendCard
-                key={user.id}
-                user={user}
-                onRemove={() => setRemoved(s => new Set([...s, user.id]))}
-              />
-            ))}
-          </AnimatePresence>
-        </div>
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <AnimatePresence>
+              {displayed.map(user => (
+                <FriendCard
+                  key={user.id}
+                  user={user}
+                  onRemove={() => setRemoved(s => new Set([...s, user.id]))}
+                />
+              ))}
+            </AnimatePresence>
+          </div>
+
+          {/* Load more */}
+          {hasNextPage && (
+            <div className="flex justify-center pt-2">
+              <button
+                onClick={() => fetchNextPage()}
+                disabled={isFetchingNextPage}
+                className="flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-200 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60 transition-colors"
+              >
+                {isFetchingNextPage
+                  ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading…</>
+                  : 'Load more'}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )

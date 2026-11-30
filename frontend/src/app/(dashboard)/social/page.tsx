@@ -6,7 +6,7 @@ import { useAuthStore } from '@/store/auth.store'
 import { getAvatarUrl } from '@/lib/avatar'
 import { Users, UserPlus, Search, Bell } from 'lucide-react'
 import Link from 'next/link'
-import type { SocialUser, FriendRequest } from '@/store/social.store'
+import type { SocialUser } from '@/store/social.store'
 
 function QuickCard({ href, icon, label, count, color }: {
   href: string; icon: React.ReactNode; label: string; count?: number; color: string
@@ -26,29 +26,27 @@ export default function SocialPage() {
   const { user } = useAuthStore()
   const { pendingCount } = useSocialStore()
 
-  const { data: friends = [] } = useQuery<SocialUser[]>({
-    queryKey: ['friends'],
-    queryFn: () => socialApi.friends().then(r => {
+  // Dashboard preview — bounded to 8 items. NOT a full list.
+  // The authoritative total comes from counts.friends below.
+  const { data: recentFriends = [] } = useQuery<SocialUser[]>({
+    queryKey: ['friends-preview'],
+    queryFn: () => socialApi.friends({ limit: 8 }).then(r => {
       const d = r.data.data
       return Array.isArray(d) ? d : (d?.items ?? [])
     })
   })
 
-  const { data: incoming = [] } = useQuery<FriendRequest[]>({
-    queryKey: ['friend-requests-incoming'],
-    queryFn: () => socialApi.incomingRequests().then(r => {
-      const d = r.data.data
-      return Array.isArray(d) ? d : (d?.items ?? [])
-    })
-  })
-
+  // Authoritative counts: friends total, followers, following, pendingRequestsCount
   const { data: counts } = useQuery({
     queryKey: ['social-counts', user?.id],
     queryFn: () => user ? socialApi.counts(user.id).then(r => r.data.data) : null,
     enabled: !!user
   })
 
-  const recentFriends = friends.slice(0, 8)
+  // Use authoritative count from backend for all labels.
+  // pendingRequestsCount is correct even when >50 pending.
+  const friendsTotal = counts?.friends              ?? recentFriends.length
+  const pendingTotal = counts?.pendingRequestsCount ?? pendingCount
 
   return (
     <div className="max-w-lg mx-auto space-y-5">
@@ -57,11 +55,11 @@ export default function SocialPage() {
         <p className="text-sm text-gray-400">Connect with people in your school</p>
       </div>
 
-      {/* Quick stats */}
+      {/* Quick stats — counts from authoritative backend totals */}
       <div className="grid grid-cols-3 gap-3">
-        <QuickCard href="/social/friends"  icon={<Users className="w-6 h-6" />}    label="Friends"   count={friends.length}          color="bg-indigo-500" />
-        <QuickCard href="/social/requests" icon={<Bell className="w-6 h-6" />}     label="Requests"  count={incoming.length}         color={incoming.length > 0 ? 'bg-red-500' : 'bg-gray-400'} />
-        <QuickCard href="/social/people"   icon={<Search className="w-6 h-6" />}   label="Find"      color="bg-purple-500" />
+        <QuickCard href="/social/friends"  icon={<Users className="w-6 h-6" />}  label="Friends"  count={friendsTotal}  color="bg-indigo-500" />
+        <QuickCard href="/social/requests" icon={<Bell className="w-6 h-6" />}   label="Requests" count={pendingTotal}   color={pendingTotal > 0 ? 'bg-red-500' : 'bg-gray-400'} />
+        <QuickCard href="/social/people"   icon={<Search className="w-6 h-6" />} label="Find"     color="bg-purple-500" />
       </div>
 
       {/* My stats */}
@@ -91,15 +89,15 @@ export default function SocialPage() {
         </div>
       )}
 
-      {/* Pending requests banner */}
-      {incoming.length > 0 && (
+      {/* Pending requests banner — count from authoritative backend total */}
+      {pendingTotal > 0 && (
         <Link href="/social/requests" className="flex items-center gap-3 p-4 bg-indigo-50 border border-indigo-200 rounded-2xl hover:bg-indigo-100 transition-colors">
           <div className="w-10 h-10 bg-indigo-600 rounded-full flex items-center justify-center flex-shrink-0">
             <Bell className="w-5 h-5 text-white" />
           </div>
           <div className="flex-1">
             <p className="font-semibold text-indigo-900 text-sm">
-              {incoming.length} pending friend request{incoming.length > 1 ? 's' : ''}
+              {pendingTotal} pending friend request{pendingTotal > 1 ? 's' : ''}
             </p>
             <p className="text-xs text-indigo-600">Tap to review</p>
           </div>
@@ -107,12 +105,14 @@ export default function SocialPage() {
         </Link>
       )}
 
-      {/* Recent friends */}
+      {/* Recent friends preview — up to 8, with "See all" link to full paginated list */}
       {recentFriends.length > 0 && (
         <div className="bg-white rounded-2xl border border-gray-100 p-4">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-bold text-gray-700">Friends</h3>
-            <Link href="/social/friends" className="text-xs text-indigo-600 hover:underline">See all</Link>
+            <h3 className="text-sm font-bold text-gray-700">
+              Friends{friendsTotal > 0 ? ` (${friendsTotal} total)` : ''}
+            </h3>
+            <Link href="/social/friends" className="text-xs text-indigo-600 hover:underline">See all →</Link>
           </div>
           <div className="flex flex-wrap gap-3">
             {recentFriends.map(u => {
@@ -137,7 +137,7 @@ export default function SocialPage() {
       )}
 
       {/* Empty state */}
-      {friends.length === 0 && incoming.length === 0 && (
+      {recentFriends.length === 0 && pendingTotal === 0 && (
         <div className="text-center py-12 text-gray-400">
           <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
           <p className="font-medium text-gray-500">No connections yet</p>

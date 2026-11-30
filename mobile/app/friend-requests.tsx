@@ -1,20 +1,23 @@
 /**
  * HALQA Mobile — Friend Requests
- * Incoming: accept / reject
- * Sent: cancel pending requests
+ * Incoming: accept / reject — with independent cursor-based load-more
+ * Sent: cancel pending requests — with independent cursor-based load-more
+ * Each tab has completely independent pagination state.
  */
-import React, { useState, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   Image, ActivityIndicator, RefreshControl
 } from 'react-native';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { showMessage } from 'react-native-flash-message';
 import api from '@/lib/api';
 import { avatarUrl } from '@/lib/avatar';
+
+const PAGE_LIMIT = 50;
 
 interface FriendUser {
   id: string; firstName: string; lastName: string;
@@ -23,10 +26,8 @@ interface FriendUser {
 interface FriendRequest {
   requestId: string;
   user: FriendUser;
-  createdAt?: string;
+  sentAt?: string;
 }
-
-const TAB_COLORS = { incoming: '#4f46e5', sent: '#f59e0b' };
 
 function RequestRow({ req, mode, onAction, loading }: {
   req: FriendRequest;
@@ -65,9 +66,7 @@ function RequestRow({ req, mode, onAction, loading }: {
         </View>
       ) : (
         <View style={s.actions}>
-          <View style={s.pendingBadge}>
-            <Text style={s.pendingTxt}>Pending</Text>
-          </View>
+          <View style={s.pendingBadge}><Text style={s.pendingTxt}>Pending</Text></View>
           <TouchableOpacity style={s.cancelBtn} onPress={() => onAction('cancel')}>
             <Ionicons name="close" size={14} color="#ef4444" />
           </TouchableOpacity>
@@ -77,6 +76,98 @@ function RequestRow({ req, mode, onAction, loading }: {
   );
 }
 
+// ── Generic paginated tab state ───────────────────────────────────────────────
+function usePaginatedRequests(endpoint: string, enabled: boolean) {
+  const [items, setItems]           = useState<FriendRequest[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
+  const [hasMore, setHasMore]       = useState(false);
+  const [isLoading, setIsLoading]   = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [isRefreshing, setIsRefreshing]   = useState(false);
+  // Ref-based guard: prevents duplicate onEndReached calls while loading more
+  const isFetchingMore = useRef(false);
+
+  const fetchPage = useCallback(async (cursor?: string): Promise<{
+    items: FriendRequest[]; nextCursor?: string; hasMore: boolean;
+  }> => {
+    const params: Record<string, string | number> = { limit: PAGE_LIMIT };
+    if (cursor) params.cursor = cursor;
+    const r = await api.get(endpoint, { params });
+    const d = r.data.data;
+    return {
+      items:      Array.isArray(d) ? d : (d?.items ?? []),
+      nextCursor: d?.nextCursor   ?? undefined,
+      hasMore:    d?.hasMore      ?? false,
+    };
+  }, [endpoint]);
+
+  const loadInitial = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const page = await fetchPage();
+      const seen = new Set<string>();
+      setItems(page.items.filter(r => { if (seen.has(r.requestId)) return false; seen.add(r.requestId); return true; }));
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch (err: any) {
+      showMessage({ message: err?.response?.data?.message || 'Failed to load', type: 'danger' });
+    } finally {
+      setIsLoading(false);
+    }
+  }, [fetchPage]);
+
+  const loadMore = useCallback(async () => {
+    if (!hasMore || isFetchingMore.current || isLoadingMore) return;
+    isFetchingMore.current = true;
+    setIsLoadingMore(true);
+    try {
+      const page = await fetchPage(nextCursor);
+      setItems(prev => {
+        const existingIds = new Set(prev.map(r => r.requestId));
+        return [...prev, ...page.items.filter(r => !existingIds.has(r.requestId))];
+      });
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch (err: any) {
+      showMessage({ message: err?.response?.data?.message || 'Failed to load more', type: 'danger' });
+    } finally {
+      setIsLoadingMore(false);
+      isFetchingMore.current = false;
+    }
+  }, [hasMore, isLoadingMore, nextCursor, fetchPage]);
+
+  const refresh = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      const page = await fetchPage();
+      const seen = new Set<string>();
+      setItems(page.items.filter(r => { if (seen.has(r.requestId)) return false; seen.add(r.requestId); return true; }));
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch { /* non-fatal */ } finally {
+      setIsRefreshing(false);
+    }
+  }, [fetchPage]);
+
+  const removeItem = useCallback((requestId: string) => {
+    setItems(prev => prev.filter(r => r.requestId !== requestId));
+  }, []);
+
+  // Load on mount or when tab becomes enabled
+  const loaded = useRef(false);
+  useEffect(() => {
+    if (!enabled || loaded.current) return;
+    loaded.current = true;
+    loadInitial();
+  }, [enabled, loadInitial]);
+
+  // Reset loaded flag when endpoint changes (tab switch reuses hook)
+  useEffect(() => { loaded.current = false; }, [endpoint]);
+
+  return { items, hasMore, isLoading, isLoadingMore, isRefreshing, loadMore, refresh, removeItem, reload: loadInitial };
+}
+
+// ── Main screen ───────────────────────────────────────────────────────────────
 export default function FriendRequestsScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -84,55 +175,49 @@ export default function FriendRequestsScreen() {
   const [tab, setTab] = useState<'incoming' | 'sent'>('incoming');
   const [loadingId, setLoadingId] = useState<string | null>(null);
 
-  const { data: incoming = [], isLoading: loadIn, refetch: refetchIn } = useQuery<FriendRequest[]>({
-    queryKey: ['friend-requests-incoming'],
-    queryFn: () => api.get('/social/friends/requests').then(r => {
-      const d = r.data.data;
-      return Array.isArray(d) ? d : (d?.items ?? []);
-    }),
-  });
+  // Each tab has fully independent pagination state
+  const incomingState = usePaginatedRequests('/social/friends/requests',      tab === 'incoming');
+  const sentState     = usePaginatedRequests('/social/friends/requests/sent', tab === 'sent');
 
-  const { data: sent = [], isLoading: loadSent, refetch: refetchSent } = useQuery<FriendRequest[]>({
-    queryKey: ['friend-requests-sent'],
-    queryFn: () => api.get('/social/friends/requests/sent').then(r => {
-      const d = r.data.data;
-      return Array.isArray(d) ? d : (d?.items ?? []);
-    }),
-    enabled: tab === 'sent',
-  });
-
-  const invalidate = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['friend-requests-incoming'] });
-    queryClient.invalidateQueries({ queryKey: ['friend-requests-sent'] });
-    queryClient.invalidateQueries({ queryKey: ['friends'] });
-    queryClient.invalidateQueries({ queryKey: ['social-counts'] });
-  }, [queryClient]);
-
-  const handleAction = useCallback(async (userId: string, action: 'accept' | 'reject' | 'cancel') => {
+  const handleAction = useCallback(async (
+    userId: string,
+    requestId: string,
+    action: 'accept' | 'reject' | 'cancel'
+  ) => {
     setLoadingId(userId);
     try {
       if (action === 'accept') {
         await api.post(`/social/friends/accept/${userId}`);
         showMessage({ message: '✅ Now friends!', type: 'success' });
+        incomingState.removeItem(requestId);
+        queryClient.invalidateQueries({ queryKey: ['friends'] });
+        queryClient.invalidateQueries({ queryKey: ['social-counts'] });
       } else if (action === 'reject') {
         await api.post(`/social/friends/reject/${userId}`);
         showMessage({ message: 'Request rejected', type: 'info' });
+        incomingState.removeItem(requestId);
       } else {
         await api.delete(`/social/friends/request/${userId}`);
         showMessage({ message: 'Request cancelled', type: 'info' });
+        sentState.removeItem(requestId);
       }
-      invalidate();
     } catch (e: any) {
       showMessage({ message: e?.response?.data?.message ?? 'Failed', type: 'danger' });
     } finally {
       setLoadingId(null);
     }
-  }, [invalidate]);
+  }, [incomingState, sentState, queryClient]);
 
-  const data = tab === 'incoming' ? incoming : sent;
-  const loading = tab === 'incoming' ? loadIn : loadSent;
-  const emptyIcon = tab === 'incoming' ? 'person-add-outline' : 'time-outline';
-  const emptyText = tab === 'incoming' ? 'No pending requests' : 'No sent requests';
+  const activeState  = tab === 'incoming' ? incomingState : sentState;
+  const emptyIcon    = tab === 'incoming' ? 'person-add-outline' : 'time-outline';
+  const emptyText    = tab === 'incoming' ? 'No pending requests' : 'No sent requests';
+
+  const ListFooter = () => {
+    if (activeState.isLoadingMore) return <ActivityIndicator size="small" color="#4f46e5" style={{ marginVertical: 12 }} />;
+    if (!activeState.hasMore && activeState.items.length > 0)
+      return <Text style={s.endText}>End of list</Text>;
+    return null;
+  };
 
   return (
     <>
@@ -156,33 +241,36 @@ export default function FriendRequestsScreen() {
             >
               <Text style={[s.tabTxt, tab === t && s.tabTxtActive]}>
                 {t === 'incoming'
-                  ? `Incoming${incoming.length > 0 ? ` (${incoming.length})` : ''}`
-                  : `Sent${sent.length > 0 ? ` (${sent.length})` : ''}`}
+                  ? `Incoming${incomingState.items.length > 0 ? ` (${incomingState.items.length}${incomingState.hasMore ? '+' : ''})` : ''}`
+                  : `Sent${sentState.items.length > 0 ? ` (${sentState.items.length}${sentState.hasMore ? '+' : ''})` : ''}`}
               </Text>
             </TouchableOpacity>
           ))}
         </View>
 
-        {loading ? (
+        {activeState.isLoading ? (
           <ActivityIndicator size="large" color="#4f46e5" style={{ marginTop: 40 }} />
         ) : (
           <FlatList
-            data={data}
+            data={activeState.items}
             keyExtractor={r => r.requestId}
             contentContainerStyle={{ padding: 12, paddingBottom: 40 + insets.bottom }}
             refreshControl={
               <RefreshControl
-                refreshing={false}
-                onRefresh={() => tab === 'incoming' ? refetchIn() : refetchSent()}
+                refreshing={activeState.isRefreshing}
+                onRefresh={activeState.refresh}
                 tintColor="#4f46e5"
               />
             }
+            onEndReached={() => activeState.loadMore()}
+            onEndReachedThreshold={0.3}
+            ListFooterComponent={<ListFooter />}
             renderItem={({ item }) => (
               <RequestRow
                 req={item}
                 mode={tab}
                 loading={loadingId === item.user.id}
-                onAction={action => handleAction(item.user.id, action)}
+                onAction={action => handleAction(item.user.id, item.requestId, action)}
               />
             )}
             ListEmptyComponent={
@@ -221,5 +309,5 @@ const s = StyleSheet.create({
   cancelBtn:    { width: 28, height: 28, borderRadius: 8, backgroundColor: '#fef2f2', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: '#fee2e2' },
   empty:        { alignItems: 'center', paddingTop: 60, gap: 8 },
   emptyTxt:     { fontSize: 15, color: '#94a3b8', marginTop: 12 },
+  endText:      { textAlign: 'center', color: '#94a3b8', fontSize: 12, paddingVertical: 12 },
 });
-

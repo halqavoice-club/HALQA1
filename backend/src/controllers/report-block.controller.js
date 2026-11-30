@@ -320,9 +320,16 @@ async function getBlockedUsers(req, res, next) {
     const where = { blockerId };
 
     if (cursor) {
-      const [cursorTime, cursorId] = cursor.split('_');
+      // Cursor format: "isoDate_uuid" — ISO 8601 (T:.-Z) and UUID v4 (hyphens, 36
+      // chars) contain no underscores, so the first '_' is the sole separator.
+      const underscoreIdx = cursor.indexOf('_');
+      if (underscoreIdx === -1) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      const cursorTime = cursor.slice(0, underscoreIdx);
+      const cursorId   = cursor.slice(underscoreIdx + 1);
       const cursorDate = new Date(cursorTime);
-      if (isNaN(cursorDate.getTime()) || !cursorId) {
+      if (isNaN(cursorDate.getTime()) || !cursorId || cursorId.length !== 36) {
         return errorResponse(res, 'Invalid cursor', 400);
       }
       where.AND = [{

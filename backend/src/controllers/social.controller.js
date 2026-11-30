@@ -187,10 +187,16 @@ async function getFollowers(req, res, next) {
 
     const where = { followingId: userId };
     if (cursor) {
-      const [cursorTime, cursorId] = cursor.split('_');
+      // Cursor format: "isoDate_uuid" — ISO 8601 (T:.-Z) and UUID v4 (hyphens, 36
+      // chars) contain no underscores, so the first '_' is the sole separator.
+      const underscoreIdx = cursor.indexOf('_');
+      if (underscoreIdx === -1) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      const cursorTime = cursor.slice(0, underscoreIdx);
+      const cursorId   = cursor.slice(underscoreIdx + 1);
       const cursorDate = new Date(cursorTime);
-      // Guard: malformed cursor returns 400 instead of propagating Invalid Date to Prisma
-      if (isNaN(cursorDate.getTime()) || !cursorId) {
+      if (isNaN(cursorDate.getTime()) || !cursorId || cursorId.length !== 36) {
         return errorResponse(res, 'Invalid cursor', 400);
       }
       where.OR = [
@@ -235,10 +241,16 @@ async function getFollowing(req, res, next) {
 
     const where = { followerId: userId };
     if (cursor) {
-      const [cursorTime, cursorId] = cursor.split('_');
+      // Cursor format: "isoDate_uuid" — ISO 8601 (T:.-Z) and UUID v4 (hyphens, 36
+      // chars) contain no underscores, so the first '_' is the sole separator.
+      const underscoreIdx = cursor.indexOf('_');
+      if (underscoreIdx === -1) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      const cursorTime = cursor.slice(0, underscoreIdx);
+      const cursorId   = cursor.slice(underscoreIdx + 1);
       const cursorDate = new Date(cursorTime);
-      // Guard: malformed cursor returns 400 instead of propagating Invalid Date to Prisma
-      if (isNaN(cursorDate.getTime()) || !cursorId) {
+      if (isNaN(cursorDate.getTime()) || !cursorId || cursorId.length !== 36) {
         return errorResponse(res, 'Invalid cursor', 400);
       }
       where.OR = [
@@ -274,14 +286,20 @@ async function getSocialCounts(req, res, next) {
     const { userId } = req.params;
     const meId = req.user.id;
 
-    const [followers, following, friends, posts] = await Promise.all([
+    const [followers, following, friends, posts, pendingRequestsCount] = await Promise.all([
       prisma.follow.count({ where: { followingId: userId } }),
       prisma.follow.count({ where: { followerId: userId } }),
       prisma.friendRequest.count({
         where: { status: 'ACCEPTED', OR: [{ senderId: userId }, { receiverId: userId }] }
       }),
       // Count published (non-draft, non-deleted) posts for profile stat display
-      prisma.post.count({ where: { authorId: userId, deletedAt: null, isDraft: false } })
+      prisma.post.count({ where: { authorId: userId, deletedAt: null, isDraft: false } }),
+      // Phase 2B.1: authoritative pending-incoming count for the badge.
+      // Single COUNT query — never a findMany of every pending row.
+      // Correct for 51+ pending where items.length of the first page is wrong.
+      prisma.friendRequest.count({
+        where: { receiverId: userId, status: 'PENDING' }
+      })
     ]);
 
     let isFollowing = false;
@@ -320,7 +338,7 @@ async function getSocialCounts(req, res, next) {
       mutualFriends  = [...myIds].filter(id => theirIds.has(id) && id !== meId && id !== userId).length;
     }
 
-    return successResponse(res, { followers, following, friends, posts, isFollowing, friendStatus, mutualFriends });
+    return successResponse(res, { followers, following, friends, posts, isFollowing, friendStatus, mutualFriends, pendingRequestsCount });
   } catch (err) { next(err); }
 }
 
@@ -496,9 +514,19 @@ async function getFriends(req, res, next) {
     };
 
     if (cursor) {
-      const [cursorTime, cursorId] = cursor.split('_');
+      // Cursor format: "isoDate_uuid"
+      // Safety: ISO 8601 timestamps use T, :, ., -, Z — none of which are underscores.
+      // Prisma UUID v4 fields are 36 chars (xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx) —
+      // hyphens only, no underscores. Splitting on '_' is therefore unambiguous.
+      const underscoreIdx = cursor.indexOf('_');
+      if (underscoreIdx === -1) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      const cursorTime = cursor.slice(0, underscoreIdx);
+      const cursorId   = cursor.slice(underscoreIdx + 1);
       const cursorDate = new Date(cursorTime);
-      if (isNaN(cursorDate.getTime()) || !cursorId) {
+      // Guard: reject non-date, missing ID, or non-UUID-length ID (must be 36 chars)
+      if (isNaN(cursorDate.getTime()) || !cursorId || cursorId.length !== 36) {
         return errorResponse(res, 'Invalid cursor', 400);
       }
       // Keyset: rows where updatedAt < cursorDate, OR same updatedAt with id < cursorId
@@ -537,8 +565,6 @@ async function getFriends(req, res, next) {
 
     // SOC-002 FIX: Use PUBLIC_USER_SELECT — no email, no schoolId (see constant above).
     // Phase 2B: cursor pagination replaces the 200-row hard cap (SOC-014).
-    // @@unique([senderId, receiverId]) guarantees at most one row per pair — no in-memory
-    // deduplication is needed.
     const rows = await prisma.friendRequest.findMany({
       where,
       include: {
@@ -552,9 +578,26 @@ async function getFriends(req, res, next) {
     const hasMore = rows.length > limit;
     const items   = hasMore ? rows.slice(0, limit) : rows;
 
-    // PUBLIC_USER_SELECT — no email, no schoolId
-    const friends = items.map(r => r.senderId === meId ? r.receiver : r.sender);
+    // ── FriendRequest directional-uniqueness dedup (Phase 2B.1) ──────────────
+    // @@unique([senderId, receiverId]) is directional: (A→B) and (B→A) can
+    // coexist as two ACCEPTED rows for the same pair (e.g. legacy data before
+    // the reverse-pending auto-accept path existed). Dedup by the OTHER user's
+    // id so each friend appears once, regardless of which direction the row is.
+    const seenIds = new Set();
+    const deduped = items.filter(r => {
+      const otherId = r.senderId === meId ? r.receiverId : r.senderId;
+      if (seenIds.has(otherId)) return false;
+      seenIds.add(otherId);
+      return true;
+    });
 
+    // PUBLIC_USER_SELECT — no email, no schoolId
+    const friends = deduped.map(r => r.senderId === meId ? r.receiver : r.sender);
+
+    // IMPORTANT: nextCursor is derived from the LAST RAW ROW (items), NOT from
+    // `deduped`. The keyset pagination boundary is the last raw row returned by
+    // the DB — deriving it from the deduped list would skip rows between the
+    // last-kept and last-raw positions on the next page.
     const nextCursor = hasMore && items.length > 0
       ? `${items[items.length - 1].updatedAt.toISOString()}_${items[items.length - 1].id}`
       : null;
@@ -575,9 +618,16 @@ async function getIncomingRequests(req, res, next) {
     const where = { receiverId: req.user.id, status: 'PENDING' };
 
     if (cursor) {
-      const [cursorTime, cursorId] = cursor.split('_');
+      // Cursor format: "isoDate_uuid" — ISO 8601 (T:.-Z) and UUID v4 (hyphens, 36
+      // chars) contain no underscores, so the first '_' is the sole separator.
+      const underscoreIdx = cursor.indexOf('_');
+      if (underscoreIdx === -1) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      const cursorTime = cursor.slice(0, underscoreIdx);
+      const cursorId   = cursor.slice(underscoreIdx + 1);
       const cursorDate = new Date(cursorTime);
-      if (isNaN(cursorDate.getTime()) || !cursorId) {
+      if (isNaN(cursorDate.getTime()) || !cursorId || cursorId.length !== 36) {
         return errorResponse(res, 'Invalid cursor', 400);
       }
       where.AND = [{
@@ -625,9 +675,16 @@ async function getSentRequests(req, res, next) {
     const where = { senderId: req.user.id, status: 'PENDING' };
 
     if (cursor) {
-      const [cursorTime, cursorId] = cursor.split('_');
+      // Cursor format: "isoDate_uuid" — ISO 8601 (T:.-Z) and UUID v4 (hyphens, 36
+      // chars) contain no underscores, so the first '_' is the sole separator.
+      const underscoreIdx = cursor.indexOf('_');
+      if (underscoreIdx === -1) {
+        return errorResponse(res, 'Invalid cursor', 400);
+      }
+      const cursorTime = cursor.slice(0, underscoreIdx);
+      const cursorId   = cursor.slice(underscoreIdx + 1);
       const cursorDate = new Date(cursorTime);
-      if (isNaN(cursorDate.getTime()) || !cursorId) {
+      if (isNaN(cursorDate.getTime()) || !cursorId || cursorId.length !== 36) {
         return errorResponse(res, 'Invalid cursor', 400);
       }
       where.AND = [{

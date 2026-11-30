@@ -1,11 +1,15 @@
 /**
  * HALQA Mobile — Friends Screen
- * Shows accepted friends with unfriend + message actions.
+ * Full cursor-paginated friends list with server-side search, load-more,
+ * pull-to-refresh, dedup, and unfriend + message actions.
  */
-import React, { useState } from 'react';
-import { View, Text, FlatList, Image, TouchableOpacity, StyleSheet, SafeAreaView, ActivityIndicator, TextInput, Alert } from 'react-native';
+import React, { useState, useRef, useCallback } from 'react';
+import {
+  View, Text, FlatList, Image, TouchableOpacity, StyleSheet,
+  SafeAreaView, ActivityIndicator, TextInput, Alert
+} from 'react-native';
 import { Stack, useRouter } from 'expo-router';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { showMessage } from 'react-native-flash-message';
 import { Ionicons } from '@expo/vector-icons';
 import api from '@/lib/api';
@@ -13,39 +17,143 @@ import { avatarUrl } from '@/lib/avatar';
 import { useAuthStore } from '@/store/auth.store';
 import { useDebounce } from '@/hooks/useDebounce';
 
-type Friend = { id: string; firstName: string; lastName: string; avatarUrl?: string; role: string; bio?: string; };
+const PAGE_LIMIT = 50;
+
+type Friend = {
+  id: string; firstName: string; lastName: string;
+  avatarUrl?: string; role: string; bio?: string;
+};
 
 export default function FriendsScreen() {
-  const router   = useRouter();
+  const router = useRouter();
   const { user } = useAuthStore();
-  const qc       = useQueryClient();
+  const qc = useQueryClient();
+
+  // ── Pagination state ──────────────────────────────────────────────────────
+  const [items, setItems]           = useState<Friend[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
+  const [hasMore, setHasMore]       = useState(false);
+  const [isLoading, setIsLoading]   = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [isRefreshing, setIsRefreshing]   = useState(false);
+
+  // ── Search state (server-side: firstName/lastName only) ──────────────────
   const [search, setSearch] = useState('');
-  const debounced = useDebounce(search, 300);
+  const debouncedSearch = useDebounce(search, 300);
 
-  const { data = [], isLoading } = useQuery<Friend[]>({
-    queryKey: ['friends'],
-    queryFn:  () => api.get('/social/friends', { params: { limit: 100 } }).then(r => {
-      // Phase 2B: getFriends now returns { items, nextCursor, hasMore } envelope.
-      const d = r.data.data;
-      return Array.isArray(d) ? d : (d?.items ?? []);
-    }),
-    staleTime: 60 * 1000,
-  });
+  // Guard ref: prevents duplicate onEndReached calls while loading more
+  const isFetchingMore = useRef(false);
 
+  // ── Fetch helpers ─────────────────────────────────────────────────────────
+  const fetchPage = useCallback(async (cursor?: string, searchTerm?: string): Promise<{
+    items: Friend[]; nextCursor?: string; hasMore: boolean;
+  }> => {
+    const params: Record<string, string | number> = { limit: PAGE_LIMIT };
+    if (cursor)     params.cursor = cursor;
+    if (searchTerm) params.search = searchTerm;
+    const r = await api.get('/social/friends', { params });
+    const d = r.data.data;
+    return {
+      items:      Array.isArray(d) ? d : (d?.items ?? []),
+      nextCursor: d?.nextCursor   ?? undefined,
+      hasMore:    d?.hasMore      ?? false,
+    };
+  }, []);
+
+  const loadInitial = useCallback(async (searchTerm?: string) => {
+    setIsLoading(true);
+    try {
+      const page = await fetchPage(undefined, searchTerm);
+      // Dedup by id on initial load
+      const seen = new Set<string>();
+      const deduped = page.items.filter(f => { if (seen.has(f.id)) return false; seen.add(f.id); return true; });
+      setItems(deduped);
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch (err: any) {
+      showMessage({ message: err?.response?.data?.message || 'Failed to load friends', type: 'danger' });
+    } finally {
+      setIsLoading(false);
+    }
+  }, [fetchPage]);
+
+  const loadMore = useCallback(async () => {
+    if (!hasMore || isFetchingMore.current || isLoadingMore) return;
+    isFetchingMore.current = true;
+    setIsLoadingMore(true);
+    try {
+      const page = await fetchPage(nextCursor, debouncedSearch || undefined);
+      setItems(prev => {
+        // Dedup against existing list
+        const existingIds = new Set(prev.map(f => f.id));
+        const newItems = page.items.filter(f => !existingIds.has(f.id));
+        return [...prev, ...newItems];
+      });
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch (err: any) {
+      showMessage({ message: err?.response?.data?.message || 'Failed to load more', type: 'danger' });
+    } finally {
+      setIsLoadingMore(false);
+      isFetchingMore.current = false;
+    }
+  }, [hasMore, isLoadingMore, nextCursor, debouncedSearch, fetchPage]);
+
+  const onRefresh = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      const page = await fetchPage(undefined, debouncedSearch || undefined);
+      const seen = new Set<string>();
+      const deduped = page.items.filter(f => { if (seen.has(f.id)) return false; seen.add(f.id); return true; });
+      setItems(deduped);
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch {
+      // non-fatal
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [debouncedSearch, fetchPage]);
+
+  // Load initial data once on mount
+  const mountedRef = useRef(false);
+  React.useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      loadInitial();
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reset + reload when search changes
+  const prevSearch = useRef(debouncedSearch);
+  React.useEffect(() => {
+    if (!mountedRef.current) return;
+    if (debouncedSearch === prevSearch.current) return;
+    prevSearch.current = debouncedSearch;
+    setNextCursor(undefined);
+    setHasMore(false);
+    setItems([]);
+    loadInitial(debouncedSearch || undefined);
+  }, [debouncedSearch, loadInitial]);
+
+  // ── Mutations ─────────────────────────────────────────────────────────────
   const removeMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/social/friends/${id}`),
-    onSuccess:  (_, id) => {
-      qc.setQueryData<Friend[]>(['friends'], prev => (prev ?? []).filter(f => f.id !== id));
+    onSuccess: (_, id) => {
+      setItems(prev => prev.filter(f => f.id !== id));
       showMessage({ message: 'Friend removed', type: 'info', duration: 2000 });
     },
-    onError: (err: any) => showMessage({ message: err?.response?.data?.message || 'Failed', type: 'danger' }),
+    onError: (err: any) =>
+      showMessage({ message: err?.response?.data?.message || 'Failed', type: 'danger' }),
   });
 
   const handleMessage = async (friend: Friend) => {
     try {
       const res = await api.get(`/dm/conversations/${friend.id}`);
       router.push({ pathname: '/dm/[id]', params: { id: res.data.data.id } } as any);
-    } catch { showMessage({ message: 'Could not open conversation', type: 'danger' }); }
+    } catch {
+      showMessage({ message: 'Could not open conversation', type: 'danger' });
+    }
   };
 
   const handleRemove = (friend: Friend) => {
@@ -55,13 +163,18 @@ export default function FriendsScreen() {
     ]);
   };
 
-  const filtered = debounced
-    ? data.filter(f => `${f.firstName} ${f.lastName}`.toLowerCase().includes(debounced.toLowerCase()))
-    : data;
+  const ListFooter = () => {
+    if (isLoadingMore) return <ActivityIndicator size="small" color="#6366f1" style={{ marginVertical: 16 }} />;
+    if (!hasMore && items.length > 0) return <Text style={styles.endText}>No more friends</Text>;
+    return null;
+  };
 
   return (
     <>
-      <Stack.Screen options={{ title: `Friends (${data.length})`, headerShown: true, headerTintColor: '#4f46e5',
+      <Stack.Screen options={{
+        title: `Friends (${items.length}${hasMore ? '+' : ''})`,
+        headerShown: true,
+        headerTintColor: '#4f46e5',
         headerRight: () => (
           <TouchableOpacity onPress={() => router.push('/friend-requests' as any)} style={{ padding: 6 }}>
             <Ionicons name="person-add-outline" size={20} color="#4f46e5" />
@@ -71,18 +184,36 @@ export default function FriendsScreen() {
       <SafeAreaView style={styles.container}>
         <View style={styles.searchBar}>
           <Ionicons name="search-outline" size={16} color="#94a3b8" />
-          <TextInput style={styles.searchInput} value={search} onChangeText={setSearch} placeholder="Search friends…" placeholderTextColor="#94a3b8" />
+          <TextInput
+            style={styles.searchInput}
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search friends…"
+            placeholderTextColor="#94a3b8"
+          />
         </View>
-        {isLoading ? <ActivityIndicator size="large" color="#6366f1" style={{ marginTop: 40 }} /> : (
+
+        {isLoading ? (
+          <ActivityIndicator size="large" color="#6366f1" style={{ marginTop: 40 }} />
+        ) : (
           <FlatList
-            data={filtered}
+            data={items}
             keyExtractor={f => f.id}
             renderItem={({ item: f }) => (
-              <TouchableOpacity style={styles.row} onPress={() => router.push({ pathname: '/profile/[id]', params: { id: f.id } } as any)}>
-                <Image source={{ uri: avatarUrl(f.avatarUrl, `${f.firstName} ${f.lastName}`) }} style={styles.avatar} />
+              <TouchableOpacity
+                style={styles.row}
+                onPress={() => router.push({ pathname: '/profile/[id]', params: { id: f.id } } as any)}
+              >
+                <Image
+                  source={{ uri: avatarUrl(f.avatarUrl, `${f.firstName} ${f.lastName}`) }}
+                  style={styles.avatar}
+                />
                 <View style={styles.info}>
                   <Text style={styles.name}>{f.firstName} {f.lastName}</Text>
-                  {f.bio ? <Text style={styles.bio} numberOfLines={1}>{f.bio}</Text> : <Text style={styles.role}>{f.role?.replace(/_/g, ' ')?.toLowerCase()}</Text>}
+                  {f.bio
+                    ? <Text style={styles.bio} numberOfLines={1}>{f.bio}</Text>
+                    : <Text style={styles.role}>{f.role?.replace(/_/g, ' ')?.toLowerCase()}</Text>
+                  }
                 </View>
                 <View style={styles.actions}>
                   <TouchableOpacity style={styles.msgBtn} onPress={() => handleMessage(f)}>
@@ -94,13 +225,25 @@ export default function FriendsScreen() {
                 </View>
               </TouchableOpacity>
             )}
+            onEndReached={() => loadMore()}
+            onEndReachedThreshold={0.3}
+            refreshing={isRefreshing}
+            onRefresh={onRefresh}
+            ListFooterComponent={<ListFooter />}
             ListEmptyComponent={
               <View style={styles.empty}>
                 <Ionicons name="people-outline" size={48} color="#d1d5db" />
-                <Text style={styles.emptyText}>{debounced ? 'No results' : 'No friends yet'}</Text>
-                <TouchableOpacity style={styles.findBtn} onPress={() => router.push('/(tabs)/explore' as any)}>
-                  <Text style={styles.findBtnText}>Find people →</Text>
-                </TouchableOpacity>
+                <Text style={styles.emptyText}>
+                  {debouncedSearch ? 'No results' : 'No friends yet'}
+                </Text>
+                {!debouncedSearch && (
+                  <TouchableOpacity
+                    style={styles.findBtn}
+                    onPress={() => router.push('/(tabs)/explore' as any)}
+                  >
+                    <Text style={styles.findBtnText}>Find people →</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             }
           />
@@ -127,4 +270,5 @@ const styles = StyleSheet.create({
   emptyText:   { color: '#94a3b8', fontSize: 15, marginTop: 12 },
   findBtn:     { marginTop: 16, paddingHorizontal: 20, paddingVertical: 10, backgroundColor: '#6366f1', borderRadius: 20 },
   findBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  endText:     { textAlign: 'center', color: '#94a3b8', fontSize: 12, paddingVertical: 16 },
 });
