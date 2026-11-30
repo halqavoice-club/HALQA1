@@ -236,7 +236,7 @@ export function UserProfileSheet({
         } : c)
         toast({ title: `✅ You and ${participant.firstName} are now friends!` })
         queryClient.invalidateQueries({ queryKey: ['friends'] })
-        queryClient.invalidateQueries({ queryKey: ['friend-requests-incoming'] })
+        queryClient.invalidateQueries({ queryKey: ['incoming-requests'] })
       } else if (status === 'friends') {
         await socialApi.removeFriend(participant.userId)
         setLocalCounts(c => c ? { ...c, friendStatus: 'none', friends: c.friends - 1 } : c)
