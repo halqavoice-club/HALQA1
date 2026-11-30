@@ -24,7 +24,11 @@ export default function FriendsScreen() {
 
   const { data = [], isLoading } = useQuery<Friend[]>({
     queryKey: ['friends'],
-    queryFn:  () => api.get('/social/friends', { params: { limit: 200 } }).then(r => r.data.data ?? []),
+    queryFn:  () => api.get('/social/friends', { params: { limit: 100 } }).then(r => {
+      // Phase 2B: getFriends now returns { items, nextCursor, hasMore } envelope.
+      const d = r.data.data;
+      return Array.isArray(d) ? d : (d?.items ?? []);
+    }),
     staleTime: 60 * 1000,
   });
 

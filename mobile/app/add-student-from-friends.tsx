@@ -83,12 +83,17 @@ function SelectFriendStep({
     debounceRef.current = setTimeout(() => setDebouncedQuery(text), 300);
   };
 
+  // Phase 2B: getFriends returns { items, nextCursor, hasMore } envelope.
+  // Server-side name search is reinstated — pass search param and unpack envelope.
   const { data: friends = [], isLoading } = useQuery<Friend[]>({
     queryKey: ['admin-friends-search', debouncedQuery],
     queryFn: () =>
       api.get('/social/friends', {
         params: { search: debouncedQuery.trim() || undefined, limit: 30 },
-      }).then(r => r.data.data ?? []),
+      }).then(r => {
+        const d = r.data.data;
+        return Array.isArray(d) ? d : (d?.items ?? []);
+      }),
     enabled: true,
     staleTime: 30_000,
   });

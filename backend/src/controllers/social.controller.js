@@ -482,6 +482,7 @@ async function getFriends(req, res, next) {
     const meId     = req.user.id;
     const rawLimit = req.query.limit;
     const cursor   = req.query.cursor;
+    const search   = req.query.search?.trim();
 
     // Default 50, max 100. Invalid/negative values clamp to 50 (consistent with
     // getFollowers/getFollowing — not a 400).
@@ -507,6 +508,31 @@ async function getFriends(req, res, next) {
           { updatedAt: cursorDate, id: { lt: cursorId } }
         ]
       }];
+    }
+
+    // Server-side name search: filter friend rows where the other user's name matches.
+    // Prisma does not support filtering on included relations in findMany directly,
+    // so we filter on the sender/receiver relation depending on direction.
+    // We use an OR across both directions: either the sender (when receiver = me) or
+    // the receiver (when sender = me) has a matching name.
+    // This preserves correct pagination — only matching rows are counted toward the limit.
+    if (search && search.length >= 1) {
+      const nameFilter = {
+        OR: [
+          { firstName: { contains: search } },
+          { lastName:  { contains: search } }
+        ]
+      };
+      // Rows where I am receiver and sender matches, OR I am sender and receiver matches
+      where.AND = [
+        ...(where.AND ?? []),
+        {
+          OR: [
+            { senderId: meId,   receiver: nameFilter },
+            { receiverId: meId, sender:   nameFilter }
+          ]
+        }
+      ];
     }
 
     // SOC-002 FIX: Use PUBLIC_USER_SELECT — no email, no schoolId (see constant above).
