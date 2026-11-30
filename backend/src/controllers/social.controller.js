@@ -8,24 +8,62 @@ const { successResponse, errorResponse } = require('../utils/response');
 
 const USER_SELECT = {
   id: true, firstName: true, lastName: true,
-  // email is included for the "add friend as student" flow — a School Admin who is
-  // already friends with a user needs their email to create the student account.
-  // This is intentional: friendship implies a trusted relationship.
   email: true,
   avatarUrl: true, role: true, schoolId: true, bio: true
 };
 
-// CF-10 FIX: Public user select — omits email for list endpoints (followers/following).
-// Email must not be exposed to arbitrary callers who can enumerate followers.
-// Friend/search endpoints retain USER_SELECT (email intentionally included there).
+// CF-10 FIX: Public user select — omits email for list endpoints.
+// SOC-001/002/003/004/026 FIX: All social list responses (search, friends,
+// incoming requests, sent requests) must not expose email or schoolId.
+// A friendship does not automatically authorize bulk disclosure of email.
+//
+// SOC-002 NOTE — mobile contact-import screens (add-student/teacher/guardian-from-friends.tsx):
+// These screens read friend.email to pre-fill creation forms but already handle
+// email being absent (email?: string optional type, "⚠️ No email" fallback UI,
+// and "backend resolves from linkedUserId if missing" comment in add-student flow).
+// Email is therefore safe to remove from the general friends-list response.
+// If a future feature requires explicit email sharing, it must use a separate
+// authorized endpoint with explicit consent semantics — PRODUCT DECISION PENDING.
 const PUBLIC_USER_SELECT = {
   id: true, firstName: true, lastName: true,
-  avatarUrl: true, role: true, schoolId: true, bio: true
+  avatarUrl: true, role: true, bio: true
+};
+
+// SOCIAL_SEARCH_SELECT — also drops schoolId from search results (SOC-001/026).
+const SOCIAL_SEARCH_SELECT = {
+  id: true, firstName: true, lastName: true,
+  avatarUrl: true, role: true, bio: true
 };
 
 function emitToUser(userId, event, data) {
   const io = getIo();
   if (io) io.to(`user:${userId}`).emit(event, data);
+}
+
+// ── BLOCK CHECK HELPER ────────────────────────────────────────────────────────
+
+/**
+ * SOC-005/006/007 FIX: Bilateral block enforcement helper.
+ * Checks both directions: A blocks B, or B blocks A.
+ * Throws a 403-shaped error if any block exists. Does not leak which direction.
+ * @param {object} client - Prisma client or transaction client
+ * @param {string} userAId
+ * @param {string} userBId
+ */
+async function assertNotBlocked(client, userAId, userBId) {
+  const block = await client.userBlock.findFirst({
+    where: {
+      OR: [
+        { blockerId: userAId, blockedId: userBId },
+        { blockerId: userBId, blockedId: userAId },
+      ],
+    },
+  });
+  if (block) {
+    const err = new Error('Action not permitted');
+    err.status = 403;
+    throw err;
+  }
 }
 
 // ── FOLLOW ────────────────────────────────────────────────────────────────────
@@ -36,8 +74,11 @@ async function followUser(req, res, next) {
     const followingId = req.params.userId;
     if (followerId === followingId) return errorResponse(res, 'Cannot follow yourself', 400);
 
-    const target = await prisma.user.findUnique({ where: { id: followingId }, select: USER_SELECT });
+    const target = await prisma.user.findUnique({ where: { id: followingId }, select: PUBLIC_USER_SELECT });
     if (!target) return errorResponse(res, 'User not found', 404);
+
+    // SOC-005 FIX: Enforce bilateral block before creating follow.
+    await assertNotBlocked(prisma, followerId, followingId);
 
     const existing = await prisma.follow.findUnique({
       where: { followerId_followingId: { followerId, followingId } }
@@ -205,8 +246,11 @@ async function sendFriendRequest(req, res, next) {
     const receiverId = req.params.userId;
     if (senderId === receiverId) return errorResponse(res, 'Cannot add yourself', 400);
 
-    const receiver = await prisma.user.findUnique({ where: { id: receiverId }, select: USER_SELECT });
+    const receiver = await prisma.user.findUnique({ where: { id: receiverId }, select: PUBLIC_USER_SELECT });
     if (!receiver) return errorResponse(res, 'User not found', 404);
+
+    // SOC-006 FIX: Enforce bilateral block before creating friend request.
+    await assertNotBlocked(prisma, senderId, receiverId);
 
     const existing = await prisma.friendRequest.findFirst({
       where: { OR: [{ senderId, receiverId }, { senderId: receiverId, receiverId: senderId }] }
@@ -244,33 +288,54 @@ async function acceptFriendRequest(req, res, next) {
     const receiverId = req.user.id;
     const senderId = req.params.userId;
 
-    const request = await prisma.friendRequest.findFirst({
-      where: { senderId, receiverId, status: 'PENDING' }
-    });
-    if (!request) return errorResponse(res, 'Request not found', 404);
+    // SOC-007 + SOC-008 FIX: Wrap in an interactive transaction so the status
+    // update and both follow upserts are atomic. Block check is re-evaluated
+    // inside the transaction to close the TOCTOU window.
+    // emitToUser calls are placed OUTSIDE the transaction callback.
+    let emitTargetId = null;
+    let emitPayload = null;
 
-    await prisma.friendRequest.update({
-      where: { id: request.id },
-      data: { status: 'ACCEPTED', updatedAt: new Date() }
-    });
+    await prisma.$transaction(async (tx) => {
+      const request = await tx.friendRequest.findFirst({
+        where: { senderId, receiverId, status: 'PENDING' }
+      });
+      if (!request) {
+        const err = new Error('Request not found');
+        err.status = 404;
+        throw err;
+      }
 
-    // Auto-follow each other
-    await Promise.all([
-      prisma.follow.upsert({
-        where: { followerId_followingId: { followerId: receiverId, followingId: senderId } },
-        create: { id: uuidv4(), followerId: receiverId, followingId: senderId },
+      // SOC-007 FIX: Re-check bilateral block inside the transaction.
+      await assertNotBlocked(tx, senderId, receiverId);
+
+      await tx.friendRequest.update({
+        where: { id: request.id },
+        data: { status: 'ACCEPTED', updatedAt: new Date() }
+      });
+
+      // Deterministic lock ordering to avoid deadlocks: process lower userId first.
+      const [firstId, secondId] = [receiverId, senderId].sort();
+      await tx.follow.upsert({
+        where: { followerId_followingId: { followerId: firstId, followingId: secondId } },
+        create: { id: uuidv4(), followerId: firstId, followingId: secondId },
         update: {}
-      }),
-      prisma.follow.upsert({
-        where: { followerId_followingId: { followerId: senderId, followingId: receiverId } },
-        create: { id: uuidv4(), followerId: senderId, followingId: receiverId },
+      });
+      await tx.follow.upsert({
+        where: { followerId_followingId: { followerId: secondId, followingId: firstId } },
+        create: { id: uuidv4(), followerId: secondId, followingId: firstId },
         update: {}
-      })
-    ]);
+      });
 
-    emitToUser(senderId, 'social:request_accepted', {
-      friend: { id: req.user.id, firstName: req.user.firstName, lastName: req.user.lastName, avatarUrl: req.user.avatarUrl }
+      emitTargetId = senderId;
+      emitPayload = {
+        friend: { id: req.user.id, firstName: req.user.firstName, lastName: req.user.lastName, avatarUrl: req.user.avatarUrl }
+      };
     });
+
+    // Emit socket event OUTSIDE the transaction.
+    if (emitTargetId) {
+      emitToUser(emitTargetId, 'social:request_accepted', emitPayload);
+    }
 
     return successResponse(res, { status: 'accepted' }, 'Friend request accepted');
   } catch (err) { next(err); }
@@ -318,9 +383,10 @@ async function getFriends(req, res, next) {
     const meId = req.user.id;
     const { limit = 100, search } = req.query;
 
+    // SOC-002 FIX: Use PUBLIC_USER_SELECT — email removed from friends list response.
     const requests = await prisma.friendRequest.findMany({
       where: { status: 'ACCEPTED', OR: [{ senderId: meId }, { receiverId: meId }] },
-      include: { sender: { select: USER_SELECT }, receiver: { select: USER_SELECT } },
+      include: { sender: { select: PUBLIC_USER_SELECT }, receiver: { select: PUBLIC_USER_SELECT } },
       orderBy: { updatedAt: 'desc' },
       take: Math.min(parseInt(limit), 200)
     });
@@ -340,9 +406,10 @@ async function getFriends(req, res, next) {
 
 async function getIncomingRequests(req, res, next) {
   try {
+    // SOC-003 FIX: Use PUBLIC_USER_SELECT — email removed from incoming request sender data.
     const requests = await prisma.friendRequest.findMany({
       where: { receiverId: req.user.id, status: 'PENDING' },
-      include: { sender: { select: USER_SELECT } },
+      include: { sender: { select: PUBLIC_USER_SELECT } },
       orderBy: { createdAt: 'desc' }
     });
     return successResponse(res, requests.map(r => ({
@@ -353,9 +420,10 @@ async function getIncomingRequests(req, res, next) {
 
 async function getSentRequests(req, res, next) {
   try {
+    // SOC-004 FIX: Use PUBLIC_USER_SELECT — email removed from sent request receiver data.
     const requests = await prisma.friendRequest.findMany({
       where: { senderId: req.user.id, status: 'PENDING' },
-      include: { receiver: { select: USER_SELECT } },
+      include: { receiver: { select: PUBLIC_USER_SELECT } },
       orderBy: { createdAt: 'desc' }
     });
     return successResponse(res, requests.map(r => ({
@@ -391,6 +459,9 @@ async function searchUsers(req, res, next) {
       myBlocks.flatMap(b => [b.blockerId, b.blockedId]).filter(id => id !== meId)
     )];
 
+    // SOC-001/026 FIX: Use SOCIAL_SEARCH_SELECT (no email, no schoolId).
+    // Remove email from the WHERE OR clause — email fragment search enables
+    // account enumeration via social discovery.
     const users = await prisma.user.findMany({
       where: {
         deletedAt: null,
@@ -400,10 +471,9 @@ async function searchUsers(req, res, next) {
         OR: [
           { firstName: { contains: q.trim() } },
           { lastName:  { contains: q.trim() } },
-          { email:     { contains: q.trim() } }
         ]
       },
-      select: USER_SELECT,
+      select: SOCIAL_SEARCH_SELECT,
       take: Math.min(parseInt(limit), 50)
     });
 

@@ -202,6 +202,10 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // Justification: Pure unit tests. Redis is mocked; no DB, no network, no
   // external services. Also reads app.js source text for wiring verification.
   'src/tests/socket-rate-limiter.test.js',
+  // social-privacy-block: Phase 1 Privacy & Block Enforcement Remediation — SAFE
+  // Justification: Pure unit tests. All Prisma calls are mocked; no DB, no network,
+  // no external services. Tests SOC-001/002/003/004/005/006/007/008/009/026 fixes.
+  'src/tests/social-privacy-block.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

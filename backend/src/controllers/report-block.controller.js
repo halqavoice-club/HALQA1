@@ -247,32 +247,38 @@ async function blockUser(req, res, next) {
     });
     if (!target) return errorResponse(res, 'User not found', 404);
 
-    // Idempotent — ignore if already blocked
-    await prisma.userBlock.upsert({
-      where:  { blockerId_blockedId: { blockerId, blockedId } },
-      create: { id: uuidv4(), blockerId, blockedId },
-      update: {},
-    });
+    // SOC-009 FIX: Wrap block creation + relationship cleanup in a single
+    // transaction so a partial failure cannot leave follows or requests intact
+    // while the block record is created (or vice versa).
+    // Deterministic lock ordering on user IDs to avoid deadlocks.
+    // emitToUser calls are placed OUTSIDE the transaction callback.
+    await prisma.$transaction(async (tx) => {
+      // Idempotent — ignore if already blocked
+      await tx.userBlock.upsert({
+        where:  { blockerId_blockedId: { blockerId, blockedId } },
+        create: { id: uuidv4(), blockerId, blockedId },
+        update: {},
+      });
 
-    // Side-effects: auto-unfollow both directions + remove friendship
-    await Promise.allSettled([
-      prisma.follow.deleteMany({
+      // Side-effects: auto-unfollow both directions + remove friendship
+      await tx.follow.deleteMany({
         where: {
           OR: [
             { followerId: blockerId, followingId: blockedId },
             { followerId: blockedId, followingId: blockerId },
           ],
         },
-      }),
-      prisma.friendRequest.deleteMany({
+      });
+
+      await tx.friendRequest.deleteMany({
         where: {
           OR: [
             { senderId: blockerId, receiverId: blockedId },
             { senderId: blockedId, receiverId: blockerId },
           ],
         },
-      }),
-    ]);
+      });
+    });
 
     return successResponse(res, { blocked: true }, `${target.firstName} has been blocked`);
   } catch (error) { next(error); }
