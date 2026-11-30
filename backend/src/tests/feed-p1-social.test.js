@@ -227,19 +227,25 @@ describe('CF-10 — getFollowing — email omitted from select', () => {
   });
 });
 
-describe('CF-10 — Friend request endpoints retain email (regression)', () => {
-  it('sendFriendRequest calls user.findUnique with select including email:true', async () => {
+describe('SOC-006 — Friend request endpoints must NOT expose email (privacy regression)', () => {
+  // SOC-006 FIX: The old CF-10 test guarded the broken behavior (email: true in select).
+  // This updated test guards the corrected behavior: email must NOT appear in the
+  // user.findUnique select used by sendFriendRequest (PUBLIC_USER_SELECT is used instead).
+  it('sendFriendRequest calls user.findUnique with select that does NOT include email', async () => {
     prisma.user.findUnique.mockResolvedValueOnce({
       id: 'receiver-1',
       firstName: 'Carol',
       lastName: 'Doe',
-      email: 'carol@example.com',
       avatarUrl: null,
       role: 'STUDENT',
-      schoolId: 'school-1',
       bio: null,
+      // Note: email intentionally absent — PUBLIC_USER_SELECT does not include it
     });
     prisma.friendRequest.findFirst.mockResolvedValueOnce(null);
+    // Ensure userBlock is initialised — this test file predates the block system.
+    if (!prisma.userBlock) prisma.userBlock = {};
+    if (!prisma.userBlock.findFirst) prisma.userBlock.findFirst = jest.fn();
+    prisma.userBlock.findFirst.mockResolvedValueOnce(null); // no block
     prisma.friendRequest.create = jest.fn().mockResolvedValueOnce({ id: 'fr-1' });
 
     const req = {
@@ -254,7 +260,7 @@ describe('CF-10 — Friend request endpoints retain email (regression)', () => {
     expect(prisma.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'receiver-1' },
-        select: expect.objectContaining({ email: true }),
+        select: expect.not.objectContaining({ email: true }),
       })
     );
   });
