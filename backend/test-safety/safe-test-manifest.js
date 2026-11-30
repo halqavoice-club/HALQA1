@@ -213,6 +213,10 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   'src/tests/def005-mute-real-db.test.js',
   'src/tests/google-auth.test.js',
   'src/tests/integration/auth.integration.test.js',
+  // Phase 2A: Social race safety integration tests — requires SOCIAL_TEST_DATABASE_URL
+  // Skips automatically when env var is absent or does not point to a test DB.
+  // Uses isolated test-prefixed records; never modifies production data.
+  'src/tests/integration/social-race.integration.test.js',
   'src/tests/integration/autoPromote.integration.test.js',
   'src/tests/integration/community.integration.test.js',
   'src/tests/integration/constraints.integration.test.js',

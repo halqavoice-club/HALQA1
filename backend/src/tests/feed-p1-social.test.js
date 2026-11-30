@@ -9,22 +9,39 @@
  * 4. sendFriendRequest still uses USER_SELECT (email included) — regression guard
  */
 
-jest.mock('../utils/prisma', () => ({
-  follow: {
-    findMany: jest.fn(),
-    findUnique: jest.fn(),
-    create: jest.fn(),
-    deleteMany: jest.fn().mockResolvedValue({}),
-  },
-  friendRequest: {
-    findFirst: jest.fn().mockResolvedValue(null),
-    findMany:  jest.fn().mockResolvedValue([]),
-    create:    jest.fn(),
-  },
-  user: {
-    findUnique: jest.fn(),
-  },
-}));
+jest.mock('../utils/prisma', () => {
+  // Phase 2A: $queryRaw mock returns two non-empty rows so acquirePairLock succeeds.
+  const queryRawMock = jest.fn().mockResolvedValue([{ id: 'mock-id' }]);
+  // $transaction mock passes the global prisma-mock object as the tx client so
+  // all existing test assertions on prisma.user.findUnique etc. still work.
+  const self = {
+    follow: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      create: jest.fn(),
+      upsert: jest.fn().mockResolvedValue({}),
+      deleteMany: jest.fn().mockResolvedValue({}),
+    },
+    friendRequest: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany:  jest.fn().mockResolvedValue([]),
+      create:    jest.fn(),
+      update:    jest.fn().mockResolvedValue({}),
+    },
+    user: {
+      findUnique: jest.fn(),
+    },
+    userBlock: {
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    $queryRaw: queryRawMock,
+    $transaction: jest.fn().mockImplementation(async (cb) => {
+      if (typeof cb === 'function') return cb(self);
+      return Promise.all(cb);
+    }),
+  };
+  return self;
+});
 
 jest.mock('../sockets', () => ({ getIo: () => null }));
 
@@ -100,6 +117,15 @@ beforeEach(() => {
   prisma.friendRequest.findFirst.mockResolvedValue(null);
   prisma.friendRequest.findMany.mockResolvedValue([]);
   prisma.follow.deleteMany.mockResolvedValue({});
+  // Phase 2A: restore $transaction and $queryRaw after resetAllMocks clears them.
+  prisma.$queryRaw.mockResolvedValue([{ id: 'mock-id' }]);
+  prisma.$transaction.mockImplementation(async (cb) => {
+    if (typeof cb === 'function') return cb(prisma);
+    return Promise.all(cb);
+  });
+  if (prisma.userBlock && prisma.userBlock.findFirst) {
+    prisma.userBlock.findFirst.mockResolvedValue(null);
+  }
 });
 
 // ─── Tests ────────────────────────────────────────────────────────────────────

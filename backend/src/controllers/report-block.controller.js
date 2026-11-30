@@ -19,6 +19,7 @@ const prisma = require('../utils/prisma');
 const { successResponse, errorResponse } = require('../utils/response');
 const { getIo } = require('../sockets');
 const logger = require('../utils/logger');
+const { acquirePairLock } = require('../utils/pairLock');
 
 const USER_SELECT = {
   id: true, firstName: true, lastName: true, avatarUrl: true, role: true
@@ -247,12 +248,16 @@ async function blockUser(req, res, next) {
     });
     if (!target) return errorResponse(res, 'User not found', 404);
 
-    // SOC-009 FIX: Wrap block creation + relationship cleanup in a single
+    // SOC-009 FIX + Phase 2A: Wrap block creation + relationship cleanup in a single
     // transaction so a partial failure cannot leave follows or requests intact
     // while the block record is created (or vice versa).
-    // Deterministic lock ordering on user IDs to avoid deadlocks.
+    // acquirePairLock uses the same deterministic ID-order protocol as followUser,
+    // sendFriendRequest, and acceptFriendRequest — serializing all competing mutations.
     // emitToUser calls are placed OUTSIDE the transaction callback.
     await prisma.$transaction(async (tx) => {
+      // Phase 2A: Acquire pair locks first (same protocol as other relationship mutations).
+      await acquirePairLock(tx, blockerId, blockedId);
+
       // Idempotent — ignore if already blocked
       await tx.userBlock.upsert({
         where:  { blockerId_blockedId: { blockerId, blockedId } },

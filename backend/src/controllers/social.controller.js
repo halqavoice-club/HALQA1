@@ -5,6 +5,7 @@ const { v4: uuidv4 } = require('uuid');
 const prisma = require('../utils/prisma');
 const { getIo } = require('../sockets');
 const { successResponse, errorResponse } = require('../utils/response');
+const { acquirePairLock } = require('../utils/pairLock');
 
 const USER_SELECT = {
   id: true, firstName: true, lastName: true,
@@ -66,33 +67,106 @@ async function assertNotBlocked(client, userAId, userBId) {
   }
 }
 
+// ── INTERNAL: accept friend request inside an open transaction ────────────────
+
+/**
+ * Phase 2A: Extracted inner work of acceptFriendRequest for use inside an
+ * already-open transaction. Does NOT acquire pair locks (caller must have done
+ * so already) and does NOT start a nested transaction.
+ *
+ * @param {object} tx - Active Prisma transaction client
+ * @param {string} senderId - ID of the user who sent the request
+ * @param {string} receiverId - ID of the user who is accepting the request
+ */
+async function _acceptRequestTx(tx, senderId, receiverId) {
+  const request = await tx.friendRequest.findFirst({
+    where: { senderId, receiverId, status: 'PENDING' }
+  });
+  if (!request) {
+    const err = new Error('Request not found');
+    err.status = 404;
+    throw err;
+  }
+
+  await tx.friendRequest.update({
+    where: { id: request.id },
+    data: { status: 'ACCEPTED', updatedAt: new Date() }
+  });
+
+  // Deterministic lock ordering on follow upserts avoids deadlocks.
+  const [firstId, secondId] = [receiverId, senderId].sort();
+  await tx.follow.upsert({
+    where: { followerId_followingId: { followerId: firstId, followingId: secondId } },
+    create: { id: uuidv4(), followerId: firstId, followingId: secondId },
+    update: {}
+  });
+  await tx.follow.upsert({
+    where: { followerId_followingId: { followerId: secondId, followingId: firstId } },
+    create: { id: uuidv4(), followerId: secondId, followingId: firstId },
+    update: {}
+  });
+}
+
 // ── FOLLOW ────────────────────────────────────────────────────────────────────
 
 async function followUser(req, res, next) {
   try {
     const followerId = req.user.id;
     const followingId = req.params.userId;
+
+    // Self-follow guard before the transaction.
     if (followerId === followingId) return errorResponse(res, 'Cannot follow yourself', 400);
 
-    const target = await prisma.user.findUnique({ where: { id: followingId }, select: PUBLIC_USER_SELECT });
-    if (!target) return errorResponse(res, 'User not found', 404);
+    // Phase 2A: Wrap the entire follow mutation in a transaction with pair locks.
+    // Socket emit happens AFTER the transaction resolves.
+    let targetName = null;
 
-    // SOC-005 FIX: Enforce bilateral block before creating follow.
-    await assertNotBlocked(prisma, followerId, followingId);
+    await prisma.$transaction(async (tx) => {
+      // 1. Acquire pair locks (serializes against concurrent block/follow/request mutations).
+      await acquirePairLock(tx, followerId, followingId);
 
-    const existing = await prisma.follow.findUnique({
-      where: { followerId_followingId: { followerId, followingId } }
+      // 2. Verify target user exists (re-read inside tx for consistency).
+      const target = await tx.user.findUnique({ where: { id: followingId }, select: PUBLIC_USER_SELECT });
+      if (!target) {
+        const err = new Error('User not found');
+        err.status = 404;
+        throw err;
+      }
+      targetName = target.firstName;
+
+      // 3. Block check inside the transaction (after pair locks are held).
+      await assertNotBlocked(tx, followerId, followingId);
+
+      // 4. Idempotent: return early if already following.
+      const existing = await tx.follow.findUnique({
+        where: { followerId_followingId: { followerId, followingId } }
+      });
+      if (existing) {
+        // Signal the outer scope that this is an idempotent no-op.
+        targetName = null;
+        const err = new Error('__already_following__');
+        err.status = 200;
+        err.alreadyFollowing = true;
+        throw err;
+      }
+
+      // 5. Create the follow record.
+      await tx.follow.create({ data: { id: uuidv4(), followerId, followingId } });
     });
-    if (existing) return successResponse(res, { following: true }, 'Already following');
 
-    await prisma.follow.create({ data: { id: uuidv4(), followerId, followingId } });
-
+    // 6. Emit socket event AFTER transaction commit.
     emitToUser(followingId, 'social:followed', {
       follower: { id: req.user.id, firstName: req.user.firstName, lastName: req.user.lastName, avatarUrl: req.user.avatarUrl }
     });
 
-    return successResponse(res, { following: true }, `Now following ${target.firstName}`);
-  } catch (err) { next(err); }
+    return successResponse(res, { following: true }, `Now following ${targetName}`);
+  } catch (err) {
+    // Handle the idempotent already-following sentinel.
+    if (err.alreadyFollowing) {
+      return successResponse(res, { following: true }, 'Already following');
+    }
+    next(err);
+  }
 }
 
 async function unfollowUser(req, res, next) {
@@ -244,42 +318,79 @@ async function sendFriendRequest(req, res, next) {
   try {
     const senderId = req.user.id;
     const receiverId = req.params.userId;
+
+    // Self-request guard before the transaction.
     if (senderId === receiverId) return errorResponse(res, 'Cannot add yourself', 400);
 
-    const receiver = await prisma.user.findUnique({ where: { id: receiverId }, select: PUBLIC_USER_SELECT });
-    if (!receiver) return errorResponse(res, 'User not found', 404);
+    // Phase 2A: Wrap the entire sendFriendRequest mutation in a transaction with pair locks.
+    // Socket emits happen AFTER the transaction resolves.
+    let emitEvents = null; // { targetId, event, payload } or null
 
-    // SOC-006 FIX: Enforce bilateral block before creating friend request.
-    await assertNotBlocked(prisma, senderId, receiverId);
+    await prisma.$transaction(async (tx) => {
+      // 1. Acquire pair locks (serializes against concurrent block/follow/request mutations).
+      await acquirePairLock(tx, senderId, receiverId);
 
-    const existing = await prisma.friendRequest.findFirst({
-      where: { OR: [{ senderId, receiverId }, { senderId: receiverId, receiverId: senderId }] }
+      // 2. Verify receiver exists (inside tx for consistency).
+      const receiver = await tx.user.findUnique({ where: { id: receiverId }, select: PUBLIC_USER_SELECT });
+      if (!receiver) {
+        const err = new Error('User not found');
+        err.status = 404;
+        throw err;
+      }
+
+      // 3. Block check inside the transaction (after pair locks are held).
+      await assertNotBlocked(tx, senderId, receiverId);
+
+      const existing = await tx.friendRequest.findFirst({
+        where: { OR: [{ senderId, receiverId }, { senderId: receiverId, receiverId: senderId }] }
+      });
+
+      if (existing) {
+        if (existing.status === 'ACCEPTED') {
+          const err = new Error('Already friends');
+          err.status = 400;
+          throw err;
+        }
+        if (existing.status === 'PENDING') {
+          if (existing.senderId === receiverId) {
+            // 4. Reverse-pending: auto-accept directly inside this transaction (no nested tx).
+            await _acceptRequestTx(tx, receiverId, senderId);
+            emitEvents = { type: 'accepted', targetId: receiverId };
+            return;
+          }
+          const err = new Error('Request already sent');
+          err.status = 400;
+          throw err;
+        }
+        // Was rejected — allow re-send by updating the existing record.
+        await tx.friendRequest.update({
+          where: { id: existing.id },
+          data: { status: 'PENDING', senderId, receiverId, updatedAt: new Date() }
+        });
+      } else {
+        await tx.friendRequest.create({ data: { id: uuidv4(), senderId, receiverId } });
+      }
+
+      emitEvents = { type: 'request', targetId: receiverId };
     });
 
-    if (existing) {
-      if (existing.status === 'ACCEPTED') return errorResponse(res, 'Already friends', 400);
-      if (existing.status === 'PENDING') {
-        // They already sent us a request — auto-accept
-        if (existing.senderId === receiverId) {
-          req.params.userId = receiverId;
-          return acceptFriendRequest(req, res, next);
-        }
-        return errorResponse(res, 'Request already sent', 400);
+    // 5. Emit socket events AFTER transaction commit.
+    if (emitEvents) {
+      if (emitEvents.type === 'request') {
+        emitToUser(emitEvents.targetId, 'social:friend_request', {
+          sender: { id: req.user.id, firstName: req.user.firstName, lastName: req.user.lastName, avatarUrl: req.user.avatarUrl }
+        });
+      } else if (emitEvents.type === 'accepted') {
+        emitToUser(emitEvents.targetId, 'social:request_accepted', {
+          friend: { id: req.user.id, firstName: req.user.firstName, lastName: req.user.lastName, avatarUrl: req.user.avatarUrl }
+        });
       }
-      // Was rejected — allow re-send
-      await prisma.friendRequest.update({
-        where: { id: existing.id },
-        data: { status: 'PENDING', senderId, receiverId, updatedAt: new Date() }
-      });
-    } else {
-      await prisma.friendRequest.create({ data: { id: uuidv4(), senderId, receiverId } });
     }
 
-    emitToUser(receiverId, 'social:friend_request', {
-      sender: { id: req.user.id, firstName: req.user.firstName, lastName: req.user.lastName, avatarUrl: req.user.avatarUrl }
-    });
-
-    return successResponse(res, { status: 'pending' }, 'Friend request sent');
+    // Return 'accepted' when the reverse-pending auto-accept path ran.
+    const responseStatus = emitEvents && emitEvents.type === 'accepted' ? 'accepted' : 'pending';
+    const responseMessage = responseStatus === 'accepted' ? 'Friend request accepted' : 'Friend request sent';
+    return successResponse(res, { status: responseStatus }, responseMessage);
   } catch (err) { next(err); }
 }
 
@@ -288,43 +399,21 @@ async function acceptFriendRequest(req, res, next) {
     const receiverId = req.user.id;
     const senderId = req.params.userId;
 
-    // SOC-007 + SOC-008 FIX: Wrap in an interactive transaction so the status
-    // update and both follow upserts are atomic. Block check is re-evaluated
-    // inside the transaction to close the TOCTOU window.
+    // SOC-007 + SOC-008 + Phase 2A FIX: Wrap in an interactive transaction with pair locks.
+    // The pair lock serializes this operation against concurrent blockUser/followUser/sendFriendRequest.
     // emitToUser calls are placed OUTSIDE the transaction callback.
     let emitTargetId = null;
     let emitPayload = null;
 
     await prisma.$transaction(async (tx) => {
-      const request = await tx.friendRequest.findFirst({
-        where: { senderId, receiverId, status: 'PENDING' }
-      });
-      if (!request) {
-        const err = new Error('Request not found');
-        err.status = 404;
-        throw err;
-      }
+      // 1. Acquire pair locks first.
+      await acquirePairLock(tx, senderId, receiverId);
 
-      // SOC-007 FIX: Re-check bilateral block inside the transaction.
+      // 2. Block check inside the transaction (after pair locks are held).
       await assertNotBlocked(tx, senderId, receiverId);
 
-      await tx.friendRequest.update({
-        where: { id: request.id },
-        data: { status: 'ACCEPTED', updatedAt: new Date() }
-      });
-
-      // Deterministic lock ordering to avoid deadlocks: process lower userId first.
-      const [firstId, secondId] = [receiverId, senderId].sort();
-      await tx.follow.upsert({
-        where: { followerId_followingId: { followerId: firstId, followingId: secondId } },
-        create: { id: uuidv4(), followerId: firstId, followingId: secondId },
-        update: {}
-      });
-      await tx.follow.upsert({
-        where: { followerId_followingId: { followerId: secondId, followingId: firstId } },
-        create: { id: uuidv4(), followerId: secondId, followingId: firstId },
-        update: {}
-      });
+      // 3. Perform the ACCEPTED transition + reciprocal follows via shared inner function.
+      await _acceptRequestTx(tx, senderId, receiverId);
 
       emitTargetId = senderId;
       emitPayload = {
@@ -534,5 +623,7 @@ async function cancelFriendRequest(req, res, next) {
 module.exports = {
   followUser, unfollowUser, getFollowers, getFollowing, getSocialCounts,
   sendFriendRequest, acceptFriendRequest, rejectFriendRequest, removeFriend,
-  cancelFriendRequest, getFriends, getIncomingRequests, getSentRequests, searchUsers
+  cancelFriendRequest, getFriends, getIncomingRequests, getSentRequests, searchUsers,
+  // Export internal helper for direct use in integration tests
+  _acceptRequestTx, assertNotBlocked
 };
