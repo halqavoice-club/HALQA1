@@ -502,56 +502,100 @@ describe('RUNTIME: Social actions — actor is always the authenticated user', (
   beforeAll(() => { app = buildSocialApp(); });
 
   test('POST /social/follow/:userId uses req.user.id as followerId', async () => {
-    asMember('follower-1');
-    if (!prisma.user) prisma.user = {};
-    prisma.user.findUnique = jest.fn()
-      .mockResolvedValueOnce({ id: 'follower-1', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'F', lastName: 'L', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'target-user', firstName: 'T', lastName: 'U', role: 'MEMBER', schoolId: null, bio: null, avatarUrl: null });
+    const FOLLOWER_ID    = 'aaaaaaaa-0001-4000-8000-000000000001';
+    const TARGET_USER_ID = 'aaaaaaaa-0001-4000-8000-000000000002';
+    asMember(FOLLOWER_ID);
+    // Stateful mockImplementation (not mockResolvedValueOnce) so no queued
+    // values leak into later tests' auth lookups.
+    prisma.user.findUnique = jest.fn().mockImplementation(({ where }) => {
+      if (where.id === FOLLOWER_ID) {
+        return Promise.resolve({ id: FOLLOWER_ID, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'F', lastName: 'L', avatarUrl: null, deletedAt: null });
+      }
+      return Promise.resolve({ id: TARGET_USER_ID, firstName: 'T', lastName: 'U', role: 'MEMBER', schoolId: null, bio: null, avatarUrl: null, allowPublicFollowers: true });
+    });
+    if (!prisma.userBlock) prisma.userBlock = {};
+    prisma.userBlock.findFirst = jest.fn().mockResolvedValue(null); // no block
+    if (!prisma.friendRequest) prisma.friendRequest = {};
+    prisma.friendRequest.findFirst = jest.fn().mockResolvedValue(null);
     if (!prisma.follow) prisma.follow = {};
     prisma.follow.findUnique = jest.fn().mockResolvedValue(null);
     prisma.follow.create = jest.fn().mockResolvedValue({ id: 'follow-1' });
+    // Phase 2A: followUser uses prisma.$transaction with acquirePairLock ($queryRaw)
+    prisma.$transaction = jest.fn().mockImplementation(async (cb) => {
+      const tx = {
+        $queryRaw:        jest.fn().mockResolvedValue([{ id: FOLLOWER_ID }, { id: TARGET_USER_ID }]),
+        userBlock:        { findFirst: prisma.userBlock.findFirst },
+        friendRequest:    { findFirst: prisma.friendRequest.findFirst },
+        follow:           { findUnique: prisma.follow.findUnique, create: prisma.follow.create },
+        user:             { findUnique: jest.fn().mockResolvedValue({ id: TARGET_USER_ID, allowPublicFollowers: true }) },
+      };
+      return cb(tx);
+    });
 
     const res = await request(app)
-      .post('/api/v1/social/follow/target-user')
-      .set('Authorization', tok('follower-1'));
+      .post(`/api/v1/social/follow/${TARGET_USER_ID}`)
+      .set('Authorization', tok(FOLLOWER_ID));
 
     expect(res.status).toBe(200);
     // followerId in the follow.create call must be the authenticated user
     const createCall = prisma.follow.create.mock.calls[0][0].data;
-    expect(createCall.followerId).toBe('follower-1');
-    expect(createCall.followerId).not.toBe('target-user');
+    expect(createCall.followerId).toBe(FOLLOWER_ID);
+    expect(createCall.followerId).not.toBe(TARGET_USER_ID);
   });
 
   test('DELETE /social/follow/:userId removes only own follows', async () => {
-    asMember('unfollower-1');
+    const UNFOLLOWER_ID  = 'aaaaaaaa-0001-4000-8000-000000000003';
+    const TARGET_USER_ID = 'aaaaaaaa-0001-4000-8000-000000000004';
+    asMember(UNFOLLOWER_ID);
     if (!prisma.follow) prisma.follow = {};
     prisma.follow.deleteMany = jest.fn().mockResolvedValue({ count: 1 });
 
     const res = await request(app)
-      .delete('/api/v1/social/follow/target-user')
-      .set('Authorization', tok('unfollower-1'));
+      .delete(`/api/v1/social/follow/${TARGET_USER_ID}`)
+      .set('Authorization', tok(UNFOLLOWER_ID));
 
     expect(res.status).toBe(200);
     const deleteCall = prisma.follow.deleteMany.mock.calls[0][0].where;
-    expect(deleteCall.followerId).toBe('unfollower-1');
+    expect(deleteCall.followerId).toBe(UNFOLLOWER_ID);
   });
 
   test('POST /social/friends/request/:userId sends request from authenticated user only', async () => {
-    asMember('sender-1');
-    prisma.user.findUnique = jest.fn()
-      .mockResolvedValueOnce({ id: 'sender-1', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'receiver-1', firstName: 'R', lastName: 'V', role: 'MEMBER', schoolId: null, bio: null, avatarUrl: null });
+    const SENDER_ID   = 'aaaaaaaa-0001-4000-8000-000000000005';
+    const RECEIVER_ID = 'aaaaaaaa-0001-4000-8000-000000000006';
+    asMember(SENDER_ID);
+    // Stateful mockImplementation — auth lookup and target lookup both keyed by where.id
+    prisma.user.findUnique = jest.fn().mockImplementation(({ where }) => {
+      if (where.id === SENDER_ID) {
+        return Promise.resolve({ id: SENDER_ID, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null });
+      }
+      return Promise.resolve({ id: RECEIVER_ID, firstName: 'R', lastName: 'V', role: 'MEMBER', schoolId: null, bio: null, avatarUrl: null, allowPublicFollowers: true });
+    });
+    if (!prisma.userBlock) prisma.userBlock = {};
+    prisma.userBlock.findFirst = jest.fn().mockResolvedValue(null); // no block
     if (!prisma.friendRequest) prisma.friendRequest = {};
-    prisma.friendRequest.findFirst = jest.fn().mockResolvedValue(null);
+    prisma.friendRequest.findFirst = jest.fn().mockResolvedValue(null); // no existing request
     prisma.friendRequest.create = jest.fn().mockResolvedValue({ id: 'fr-1', status: 'PENDING' });
+    if (!prisma.follow) prisma.follow = {};
+    prisma.follow.upsert = jest.fn().mockResolvedValue({ id: 'fol-1' }); // Phase 2D auto-follow
+    // Phase 2A/2D: sendFriendRequest uses prisma.$transaction with acquirePairLock
+    prisma.$transaction = jest.fn().mockImplementation(async (cb) => {
+      const tx = {
+        $queryRaw:        jest.fn().mockResolvedValue([{ id: SENDER_ID }, { id: RECEIVER_ID }]),
+        userBlock:        { findFirst: prisma.userBlock.findFirst },
+        friendRequest:    { findFirst: prisma.friendRequest.findFirst, create: prisma.friendRequest.create },
+        follow:           { upsert: prisma.follow.upsert },
+        user:             { findUnique: jest.fn().mockResolvedValue({ id: RECEIVER_ID, allowPublicFollowers: true }) },
+      };
+      return cb(tx);
+    });
 
     const res = await request(app)
-      .post('/api/v1/social/friends/request/receiver-1')
-      .set('Authorization', tok('sender-1'));
+      .post(`/api/v1/social/friends/request/${RECEIVER_ID}`)
+      .set('Authorization', tok(SENDER_ID));
 
     expect(res.status).toBe(200);
     const createCall = prisma.friendRequest.create.mock.calls[0][0].data;
-    expect(createCall.senderId).toBe('sender-1');
-    expect(createCall.senderId).not.toBe('receiver-1');
+    expect(createCall.senderId).toBe(SENDER_ID);
+    expect(createCall.senderId).not.toBe(RECEIVER_ID);
   });
 });
