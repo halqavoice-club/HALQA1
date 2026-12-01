@@ -1,0 +1,224 @@
+name: Social MariaDB 10.11 Gate
+
+# Manual-only CI compatibility gate for the social graph database layer.
+# Runs the social integration suites (block HTTP enforcement, pair-lock
+# concurrency, pagination) against a real MariaDB 10.11 service — the
+# same image tag used by the deployment configuration (docker-compose.yml).
+#
+# NOT a deployment workflow. No production credentials. Disposable DB only.
+
+on:
+  workflow_dispatch:
+
+# Least-privilege: read code, upload artifacts. No repo writes.
+permissions:
+  contents: read
+
+concurrency:
+  group: social-mariadb-1011-gate
+  cancel-in-progress: false
+
+jobs:
+  social-mariadb-1011:
+    name: Social Integration Gate (MariaDB 10.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # Exact image from HALQA's deployment configuration (docker-compose.yml: mariadb:10.11).
+      mysql:
+        image: mariadb:10.11
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: halqa_test
+          # Test-only disposable credentials. NEVER reuse in real environments.
+          MYSQL_USER: halqa
+          MYSQL_PASSWORD: halqa_test_pw
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=30s
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      # Single disposable database for both migrations and integration tests.
+      # Matches the credential convention whitelisted by test-safety/jest-integration.setup.js.
+      CI_DB_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies (committed lockfile)
+        run: npm ci
+        working-directory: backend
+
+      # ── Database identity and version assertion ──────────────────────────────
+      # Positively identify the target before any write. Must be MariaDB 10.11.x.
+      - name: Verify database identity and version
+        env:
+          MYSQL_PWD: halqa_test_pw
+        run: |
+          echo "=== Identity check ==="
+          mysql -h 127.0.0.1 -P 3306 -u halqa -e "SELECT VERSION(), DATABASE(), @@hostname;" halqa_test
+          VERSION=$(mysql -N -B -h 127.0.0.1 -P 3306 -u halqa -e "SELECT VERSION();" 2>/dev/null)
+          echo "Server version: $VERSION"
+          if ! echo "$VERSION" | grep -qE '^10\.11\.'; then
+            echo "ERROR: Expected MariaDB 10.11.x, got '$VERSION'. Refusing to continue."
+            exit 1
+          fi
+          echo "✅ MariaDB 10.11.x confirmed."
+
+      # ── Schema validation and client generation ───────────────────────────────
+      - name: Validate Prisma schema
+        run: npx prisma validate
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ env.CI_DB_URL }}
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ env.CI_DB_URL }}
+
+      # ── Migration deployment (normal production workflow, disposable target) ─
+      - name: Deploy committed migration chain
+        run: npx prisma migrate deploy
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ env.CI_DB_URL }}
+
+      - name: Verify no pending migrations (drift detection)
+        run: |
+          STATUS=$(npx prisma migrate status 2>&1)
+          echo "$STATUS"
+          if echo "$STATUS" | grep -q "have not yet been applied"; then
+            echo "ERROR: Unapplied migrations detected. Schema and migrations are out of sync."
+            exit 1
+          fi
+          echo "✅ Migration drift check passed."
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ env.CI_DB_URL }}
+
+      # ── Column and index verification (read-only metadata) ───────────────────
+      - name: Verify allowPublicFollowers column
+        env:
+          MYSQL_PWD: halqa_test_pw
+        run: |
+          RESULT=$(mysql -N -B -h 127.0.0.1 -P 3306 -u halqa -e \
+            "SELECT IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA='halqa_test' AND TABLE_NAME='users' \
+             AND COLUMN_NAME='allowPublicFollowers';")
+          echo "Column metadata (IS_NULLABLE, DEFAULT): $RESULT"
+          if [ -z "$RESULT" ]; then
+            echo "ERROR: allowPublicFollowers column does not exist."
+            exit 1
+          fi
+          if ! echo "$RESULT" | grep -q "^NO"; then
+            echo "ERROR: allowPublicFollowers must be NOT NULL."
+            exit 1
+          fi
+          if ! echo "$RESULT" | grep -qE "\b1\b"; then
+            echo "ERROR: allowPublicFollowers default must be 1."
+            exit 1
+          fi
+          echo "✅ allowPublicFollowers: NOT NULL, DEFAULT 1."
+
+      - name: Verify the five pagination indexes
+        env:
+          MYSQL_PWD: halqa_test_pw
+        run: |
+          FR_COUNT=$(mysql -N -B -h 127.0.0.1 -P 3306 -u halqa -e \
+            "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA='halqa_test' AND TABLE_NAME='friend_requests' \
+             AND INDEX_NAME IN ('friend_requests_receiverId_status_createdAt_idx', \
+                                 'friend_requests_senderId_status_createdAt_idx', \
+                                 'friend_requests_senderId_status_updatedAt_idx', \
+                                 'friend_requests_receiverId_status_updatedAt_idx');")
+          UB_COUNT=$(mysql -N -B -h 127.0.0.1 -P 3306 -u halqa -e \
+            "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA='halqa_test' AND TABLE_NAME='user_blocks' \
+             AND INDEX_NAME = 'user_blocks_blockerId_createdAt_idx';")
+          echo "friend_requests composite indexes: $FR_COUNT (expected 4)"
+          echo "user_blocks composite index:       $UB_COUNT (expected 1)"
+          if [ "$FR_COUNT" -ne 4 ] || [ "$UB_COUNT" -ne 1 ]; then
+            echo "ERROR: Pagination index set incomplete."
+            exit 1
+          fi
+          echo "✅ All 5 pagination indexes present."
+
+      # ── Social integration suites (real HTTP + real MariaDB 10.11) ────────────
+      # The safety wrapper requires DATABASE_URL; the social suites read
+      # SOCIAL_TEST_DATABASE_URL. Both point at the same disposable service.
+      - name: Run social integration suites
+        run: |
+          set -o pipefail
+          node test-safety/run-integration.js \
+            --testPathPattern="social-block-http|social-race|social-pagination" \
+            2>&1 | tee /tmp/social-integration.log
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL: ${{ env.CI_DB_URL }}
+          SOCIAL_TEST_DATABASE_URL: ${{ env.CI_DB_URL }}
+          REDIS_URL: 'redis://localhost:6379'
+          JWT_SECRET: 'ci_social_gate_jwt_secret_at_least_32_chars!!'
+          JWT_REFRESH_SECRET: 'ci_social_gate_refresh_secret_32_chars!!'
+          SERVICE_NAME: 'halqa-social-gate-ci'
+          HEALTH_TOKEN: 'ci_health_token_social_gate_only_!!'
+          METRICS_TOKEN: 'ci_metrics_token_social_gate_only_!!'
+          PAYOUT_ENCRYPTION_KEY: 'ci_payout_key_32bytes_placeholder_social!!'
+
+      # ── Fail on skipped suites (a skip is not a pass) ─────────────────────────
+      - name: Verify no social suite was skipped
+        run: |
+          LOG=/tmp/social-integration.log
+          PASS_COUNT=$(grep -c "PASS src/tests/integration/social-" "$LOG" || true)
+          echo "Social suites reported PASS: $PASS_COUNT (expected 3)"
+          if [ "$PASS_COUNT" -ne 3 ]; then
+            echo "ERROR: Expected 3 social integration suites to PASS, got $PASS_COUNT."
+            exit 1
+          fi
+          SKIPPED=$(grep -E "Tests:.*[0-9]+ skipped" "$LOG" || true)
+          if [ -n "$SKIPPED" ]; then
+            echo "ERROR: Skipped tests detected — a skipped test is not a passing test."
+            echo "$SKIPPED"
+            exit 1
+          fi
+          if grep -q "SOCIAL_TEST_DATABASE_URL not set" "$LOG"; then
+            echo "ERROR: A social suite skipped for missing SOCIAL_TEST_DATABASE_URL."
+            exit 1
+          fi
+          TOTAL=$(grep -oE "Tests:[[:space:]]+[0-9]+ passed, [0-9]+ total" "$LOG" | tail -1)
+          echo "Total: $TOTAL"
+          if ! echo "$TOTAL" | grep -qE "2[3-9] passed|[3-9][0-9] passed"; then
+            echo "ERROR: Expected at least 23 social integration tests to pass."
+            exit 1
+          fi
+          echo "✅ All social integration suites executed with zero skips."
+
+      - name: Upload sanitized test log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: social-mariadb-1011-gate-log
+          path: /tmp/social-integration.log
+          if-no-files-found: ignore

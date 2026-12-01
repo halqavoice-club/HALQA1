@@ -300,6 +300,10 @@ jobs:
         env:
           NODE_ENV: test
           DATABASE_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
+          # Social graph integration suites (block HTTP, pair-lock race,
+          # pagination) skip silently without this variable. Point it at the
+          # same disposable MariaDB 10.11 service so they execute in CI.
+          SOCIAL_TEST_DATABASE_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
           REDIS_URL: 'redis://localhost:6379'
           JWT_SECRET: 'ci_integration_jwt_secret_at_least_32_chars!!'
           JWT_REFRESH_SECRET: 'ci_integration_refresh_secret_32_chars!!'
