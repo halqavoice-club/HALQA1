@@ -289,6 +289,9 @@ describe('followUser — allowPublicFollowers = false, no friendship', () => {
 
     // @ts-ignore
     expect(res.status).toBe(403);
+    // The 403 must come from the allowPublicFollowers check, not UUID validation
+    // @ts-ignore
+    expect(res.body.message).not.toMatch(/userId must be a valid UUID/i);
     // @ts-ignore
     expect(prisma.follow.create).not.toHaveBeenCalled();
   });
