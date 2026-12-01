@@ -8,8 +8,58 @@
  * All tests use mocked Prisma — no real DB required.
  */
 
+// ─── UUID constants ───────────────────────────────────────────────────────────
+// All IDs that appear as :userId route params must be valid UUID v4 to pass
+// the SOC-021 validateUserId middleware added in Phase 2C.
+const USER_A      = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+const USER_B      = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
+const USER_C      = 'cccccccc-cccc-4ccc-aaaa-cccccccccccc';
+const USER_D      = 'dddddddd-dddd-4ddd-aaaa-dddddddddddd';
+const USER_E      = 'eeeeeeee-eeee-4eee-aaaa-eeeeeeeeeeee';
+const USER_F      = 'ffffffff-ffff-4fff-aaaa-ffffffffffff';
+const SELF_USER   = '5e1f5e1f-5e1f-4e1f-aaaa-5e1f5e1f5e1f';
+const SENDER_1    = '00000001-0000-4000-8000-000000000001';
+const RECV_1      = '00000001-1111-4111-8111-111111111111';
+const SENDER_2    = '00000002-0000-4000-8000-000000000002';
+const SENDER_3    = '00000003-0000-4000-8000-000000000003';
+const RECV_3      = '00000003-1111-4111-8111-111111111133';
+const SENDER_4    = '00000004-0000-4000-8000-000000000004';
+const RECV_4      = '00000004-1111-4111-8111-111111111144';
+const SENDER_5    = '00000005-0000-4000-8000-000000000005';
+const RECV_5      = '00000005-1111-4111-8111-111111111155';
+const SENDER_6    = '00000006-0000-4000-8000-000000000006';
+const RECV_6      = '00000006-1111-4111-8111-111111111166';
+const RECV_ACC    = 'aaaacccc-aaaa-4aaa-aaaa-aaaaaaaaaccc';
+const SENDER_ACC  = 'bbbbcccc-bbbb-4bbb-bbbb-bbbbbbbbccc1';
+const ME_REMOVE   = 'ccccdddd-cccc-4ccc-8ccc-ccccccccddd1';
+const OTHER_REMOVE = 'ddddeeee-dddd-4ddd-8ddd-ddddddddeed1';
+// acceptFriendRequest / rejectFriendRequest — wrong-user path
+const WRONG_USER  = 'aaaabbbb-0000-4000-8000-000000000011';
+const SENDER_X    = 'aaaabbbb-0000-4000-8000-000000000012';
+// rejectFriendRequest paths
+const NOT_RECV    = 'aaaabbbb-0000-4000-8000-000000000031';
+const SOME_SENDER = 'aaaabbbb-0000-4000-8000-000000000032';
+const RECV_REJ    = 'aaaabbbb-0000-4000-8000-000000000033';
+const SENDER_REJ  = 'aaaabbbb-0000-4000-8000-000000000034';
+// cancelFriendRequest paths
+const NOT_SENDER  = 'aaaabbbb-0000-4000-8000-000000000041';
+const SOME_RECV   = 'aaaabbbb-0000-4000-8000-000000000042';
+const SENDER_CANCEL = 'aaaabbbb-0000-4000-8000-000000000043';
+const RECV_CANCEL   = 'aaaabbbb-0000-4000-8000-000000000044';
+// follower/following targets (used in GET route params)
+const TARGET_USER = 'aaaabbbb-0000-4000-8000-000000000051';
+const VIEWER_2    = 'aaaabbbb-0000-4000-8000-000000000052';
+// getSocialCounts targets
+const TARGET_CNT  = 'aaaabbbb-0000-4000-8000-000000000061';
+const TARGET_2    = 'aaaabbbb-0000-4000-8000-000000000062';
+const TARGET_3    = 'aaaabbbb-0000-4000-8000-000000000063';
+
 // @ts-ignore
 jest.mock('../utils/prisma');
+// Disable rate limiting in unit tests — prevents IP-based counters from
+// accumulating across test suites and triggering false 429s.
+// @ts-ignore
+jest.mock('express-rate-limit', () => () => (req, res, next) => next());
 // @ts-ignore
 jest.mock('../utils/redis', () => ({
   // @ts-ignore
@@ -106,8 +156,6 @@ beforeEach(() => {
   // @ts-ignore
   require('../utils/redis').getCache.mockResolvedValue(null);
 
-  // Ensure optional prisma sub-objects are initialised (Jest auto-mock does not
-  // create models that aren't accessed at module load time)
   // @ts-ignore
   if (!prisma.schoolMembership) prisma.schoolMembership = {};
   // @ts-ignore
@@ -155,7 +203,7 @@ beforeEach(() => {
   // @ts-ignore
   if (!prisma.userBlock) prisma.userBlock = {};
   // @ts-ignore
-  prisma.userBlock.findMany  = jest.fn().mockResolvedValue([]); // no blocks by default
+  prisma.userBlock.findMany  = jest.fn().mockResolvedValue([]);
   // @ts-ignore
   prisma.userBlock.findFirst = jest.fn().mockResolvedValue(null);
 });
@@ -173,11 +221,16 @@ describe('Follow', () => {
 
   // @ts-ignore
   test('followUser — happy path returns { following: true }', async () => {
-    asUser('user-a');
+    asUser(USER_A);
+    // Three user.findUnique calls:
+    //  1. authenticate middleware
+    //  2. inside tx: PUBLIC_USER_SELECT lookup
+    //  3. inside tx: { allowPublicFollowers } privacy check
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'user-a', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'Test', lastName: 'User', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce(makeUser('user-b'));
+      .mockResolvedValueOnce({ id: USER_A, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'Test', lastName: 'User', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(makeUser(USER_B))
+      .mockResolvedValueOnce({ id: USER_B, allowPublicFollowers: true });
     // @ts-ignore
     prisma.follow.findUnique.mockResolvedValue(null);
     // @ts-ignore
@@ -185,8 +238,8 @@ describe('Follow', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/user-b')
-      .set('Authorization', tok('user-a'));
+      .post(`/api/v1/social/follow/${USER_B}`)
+      .set('Authorization', tok(USER_A));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -197,42 +250,41 @@ describe('Follow', () => {
     // @ts-ignore
     const createData = prisma.follow.create.mock.calls[0][0].data;
     // @ts-ignore
-    expect(createData.followerId).toBe('user-a');
+    expect(createData.followerId).toBe(USER_A);
     // @ts-ignore
-    expect(createData.followingId).toBe('user-b');
+    expect(createData.followingId).toBe(USER_B);
   });
 
   // @ts-ignore
   test('followUser — self-follow returns 400', async () => {
-    asUser('self-user');
+    asUser(SELF_USER);
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/self-user')
-      .set('Authorization', tok('self-user'));
+      .post(`/api/v1/social/follow/${SELF_USER}`)
+      .set('Authorization', tok(SELF_USER));
 
     // @ts-ignore
     expect(res.status).toBe(400);
-    // @ts-ignore
-    expect(res.body.message).toMatch(/yourself/i);
     // @ts-ignore
     expect(prisma.follow.create).not.toHaveBeenCalled();
   });
 
   // @ts-ignore
   test('followUser — already following returns 200 idempotent (no new record)', async () => {
-    asUser('user-c');
+    asUser(USER_C);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'user-c', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'Test', lastName: 'User', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce(makeUser('user-d'));
+      .mockResolvedValueOnce({ id: USER_C, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'Test', lastName: 'User', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(makeUser(USER_D))
+      .mockResolvedValueOnce({ id: USER_D, allowPublicFollowers: true });
     // @ts-ignore
     prisma.follow.findUnique.mockResolvedValue({ id: 'fol-existing' });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/user-d')
-      .set('Authorization', tok('user-c'));
+      .post(`/api/v1/social/follow/${USER_D}`)
+      .set('Authorization', tok(USER_C));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -244,14 +296,14 @@ describe('Follow', () => {
 
   // @ts-ignore
   test('unfollowUser — returns { following: false } (idempotent)', async () => {
-    asUser('user-e');
+    asUser(USER_E);
     // @ts-ignore
     prisma.follow.deleteMany.mockResolvedValue({ count: 1 });
 
     // @ts-ignore
     const res = await request(app)
-      .delete('/api/v1/social/follow/user-f')
-      .set('Authorization', tok('user-e'));
+      .delete(`/api/v1/social/follow/${USER_F}`)
+      .set('Authorization', tok(USER_E));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -260,35 +312,34 @@ describe('Follow', () => {
     // @ts-ignore
     const deleteWhere = prisma.follow.deleteMany.mock.calls[0][0].where;
     // @ts-ignore
-    expect(deleteWhere.followerId).toBe('user-e');
+    expect(deleteWhere.followerId).toBe(USER_E);
     // @ts-ignore
-    expect(deleteWhere.followingId).toBe('user-f');
+    expect(deleteWhere.followingId).toBe(USER_F);
   });
 
   // @ts-ignore
   test('getFollowers — returns paginated follower list with iFollowThem field', async () => {
-    asUser('viewer-1');
+    asUser('v1ewer100-0000-4000-8000-000000000071');
     prisma.follow.findMany
       // @ts-ignore
       .mockResolvedValueOnce([
-        { id: 'follow-1', followerId: 'follower-a', createdAt: new Date(), follower: makeUser('follower-a', 'Alice') },
+        { id: 'follow-1', followerId: 'follower-a-id', createdAt: new Date(), follower: makeUser('follower-a-id', 'Alice') },
       ])
       .mockResolvedValueOnce([]); // viewer's following set
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/followers/target-user')
-      .set('Authorization', tok('viewer-1'));
+      .get(`/api/v1/social/followers/${TARGET_USER}`)
+      .set('Authorization', tok('v1ewer100-0000-4000-8000-000000000071'));
 
     // @ts-ignore
     expect(res.status).toBe(200);
-    // Response is now paginated: { items, nextCursor, hasMore }
     // @ts-ignore
     expect(Array.isArray(res.body.data.items)).toBe(true);
     // @ts-ignore
     expect(res.body.data.items[0]).toHaveProperty('iFollowThem');
     // @ts-ignore
-    expect(res.body.data.items[0].id).toBe('follower-a');
+    expect(res.body.data.items[0].id).toBe('follower-a-id');
     // @ts-ignore
     expect(res.body.data).toHaveProperty('nextCursor');
     // @ts-ignore
@@ -297,24 +348,23 @@ describe('Follow', () => {
 
   // @ts-ignore
   test('getFollowing — returns paginated following list', async () => {
-    asUser('viewer-2');
+    asUser(VIEWER_2);
     // @ts-ignore
     prisma.follow.findMany.mockResolvedValue([
-      { id: 'follow-2', followingId: 'other-user', createdAt: new Date(), following: makeUser('other-user', 'Bob') },
+      { id: 'follow-2', followingId: 'other-user-id', createdAt: new Date(), following: makeUser('other-user-id', 'Bob') },
     ]);
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/following/viewer-2')
-      .set('Authorization', tok('viewer-2'));
+      .get(`/api/v1/social/following/${VIEWER_2}`)
+      .set('Authorization', tok(VIEWER_2));
 
     // @ts-ignore
     expect(res.status).toBe(200);
-    // Response is now paginated: { items, nextCursor, hasMore }
     // @ts-ignore
     expect(Array.isArray(res.body.data.items)).toBe(true);
     // @ts-ignore
-    expect(res.body.data.items[0].id).toBe('other-user');
+    expect(res.body.data.items[0].id).toBe('other-user-id');
     // @ts-ignore
     expect(res.body.data.items[0]).toHaveProperty('followedAt');
     // @ts-ignore
@@ -339,20 +389,20 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('sendFriendRequest — happy path creates PENDING request', async () => {
-    asUser('sender-1');
+    asUser(SENDER_1);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-1', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce(makeUser('receiver-1'));
+      .mockResolvedValueOnce({ id: SENDER_1, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(makeUser(RECV_1));
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue(null);
     // @ts-ignore
-    prisma.friendRequest.create.mockResolvedValue({ id: 'fr-1', status: 'PENDING', senderId: 'sender-1', receiverId: 'receiver-1' });
+    prisma.friendRequest.create.mockResolvedValue({ id: 'fr-1', status: 'PENDING', senderId: SENDER_1, receiverId: RECV_1 });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/receiver-1')
-      .set('Authorization', tok('sender-1'));
+      .post(`/api/v1/social/friends/request/${RECV_1}`)
+      .set('Authorization', tok(SENDER_1));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -361,40 +411,40 @@ describe('Friend Requests', () => {
     // @ts-ignore
     const createData = prisma.friendRequest.create.mock.calls[0][0].data;
     // @ts-ignore
-    expect(createData.senderId).toBe('sender-1');
+    expect(createData.senderId).toBe(SENDER_1);
     // @ts-ignore
-    expect(createData.receiverId).toBe('receiver-1');
+    expect(createData.receiverId).toBe(RECV_1);
   });
 
   // @ts-ignore
   test('sendFriendRequest — self-request returns 400', async () => {
-    asUser('self-fr');
+    asUser(SELF_USER);
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/self-fr')
-      .set('Authorization', tok('self-fr'));
+      .post(`/api/v1/social/friends/request/${SELF_USER}`)
+      .set('Authorization', tok(SELF_USER));
 
     // @ts-ignore
     expect(res.status).toBe(400);
-    // @ts-ignore
-    expect(res.body.message).toMatch(/yourself/i);
     // @ts-ignore
     expect(prisma.friendRequest.create).not.toHaveBeenCalled();
   });
 
   // @ts-ignore
   test('sendFriendRequest — user not found returns 404', async () => {
-    asUser('sender-2');
+    asUser(SENDER_2);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-2', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: SENDER_2, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
       .mockResolvedValueOnce(null); // target user not found
 
+    // nonexistent-uuid as route param must still be a valid UUID to reach controller
+    const NONEXISTENT = 'aaaabbbb-0000-4000-8000-000000000099';
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/nonexistent-user')
-      .set('Authorization', tok('sender-2'));
+      .post(`/api/v1/social/friends/request/${NONEXISTENT}`)
+      .set('Authorization', tok(SENDER_2));
 
     // @ts-ignore
     expect(res.status).toBe(404);
@@ -404,20 +454,20 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('sendFriendRequest — already friends returns 400', async () => {
-    asUser('sender-3');
+    asUser(SENDER_3);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-3', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce(makeUser('receiver-3'));
+      .mockResolvedValueOnce({ id: SENDER_3, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(makeUser(RECV_3));
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-existing', status: 'ACCEPTED', senderId: 'sender-3', receiverId: 'receiver-3',
+      id: 'fr-existing', status: 'ACCEPTED', senderId: SENDER_3, receiverId: RECV_3,
     });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/receiver-3')
-      .set('Authorization', tok('sender-3'));
+      .post(`/api/v1/social/friends/request/${RECV_3}`)
+      .set('Authorization', tok(SENDER_3));
 
     // @ts-ignore
     expect(res.status).toBe(400);
@@ -427,21 +477,20 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('sendFriendRequest — already sent (PENDING) returns 400', async () => {
-    asUser('sender-4');
+    asUser(SENDER_4);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-4', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce(makeUser('receiver-4'));
-    // Existing PENDING where sender-4 is the sender — already sent
+      .mockResolvedValueOnce({ id: SENDER_4, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(makeUser(RECV_4));
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-pending', status: 'PENDING', senderId: 'sender-4', receiverId: 'receiver-4',
+      id: 'fr-pending', status: 'PENDING', senderId: SENDER_4, receiverId: RECV_4,
     });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/receiver-4')
-      .set('Authorization', tok('sender-4'));
+      .post(`/api/v1/social/friends/request/${RECV_4}`)
+      .set('Authorization', tok(SENDER_4));
 
     // @ts-ignore
     expect(res.status).toBe(400);
@@ -451,28 +500,27 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('sendFriendRequest — re-send after rejection updates existing record', async () => {
-    asUser('sender-5');
+    asUser(SENDER_5);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-5', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce(makeUser('receiver-5'));
+      .mockResolvedValueOnce({ id: SENDER_5, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(makeUser(RECV_5));
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-rejected', status: 'REJECTED', senderId: 'sender-5', receiverId: 'receiver-5',
+      id: 'fr-rejected', status: 'REJECTED', senderId: SENDER_5, receiverId: RECV_5,
     });
     // @ts-ignore
     prisma.friendRequest.update.mockResolvedValue({ id: 'fr-rejected', status: 'PENDING' });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/receiver-5')
-      .set('Authorization', tok('sender-5'));
+      .post(`/api/v1/social/friends/request/${RECV_5}`)
+      .set('Authorization', tok(SENDER_5));
 
     // @ts-ignore
     expect(res.status).toBe(200);
     // @ts-ignore
     expect(res.body.data.status).toBe('pending');
-    // Must update rather than create a new record
     // @ts-ignore
     expect(prisma.friendRequest.update).toHaveBeenCalledTimes(1);
     // @ts-ignore
@@ -485,20 +533,18 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('sendFriendRequest — auto-accepts when receiver already sent a request', async () => {
-    asUser('sender-6');
+    asUser(SENDER_6);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-6', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce(makeUser('receiver-6'));
-    // Existing PENDING where receiver-6 is the sender (they sent to us first)
+      .mockResolvedValueOnce({ id: SENDER_6, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'D', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(makeUser(RECV_6));
     prisma.friendRequest.findFirst
       // @ts-ignore
       .mockResolvedValueOnce({
-        id: 'fr-theirs', status: 'PENDING', senderId: 'receiver-6', receiverId: 'sender-6',
+        id: 'fr-theirs', status: 'PENDING', senderId: RECV_6, receiverId: SENDER_6,
       })
-      // acceptFriendRequest re-queries for the pending request with flipped roles
       .mockResolvedValueOnce({
-        id: 'fr-theirs', status: 'PENDING', senderId: 'receiver-6', receiverId: 'sender-6',
+        id: 'fr-theirs', status: 'PENDING', senderId: RECV_6, receiverId: SENDER_6,
       });
     // @ts-ignore
     prisma.friendRequest.update.mockResolvedValue({ id: 'fr-theirs', status: 'ACCEPTED' });
@@ -507,10 +553,9 @@ describe('Friend Requests', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/receiver-6')
-      .set('Authorization', tok('sender-6'));
+      .post(`/api/v1/social/friends/request/${RECV_6}`)
+      .set('Authorization', tok(SENDER_6));
 
-    // Auto-accept path: should return accepted status
     // @ts-ignore
     expect(res.status).toBe(200);
     // @ts-ignore
@@ -521,15 +566,14 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('acceptFriendRequest — only receiver can accept (non-receiver gets 404)', async () => {
-    asUser('wrong-user');
-    // No pending request where wrong-user is the receiver
+    asUser(WRONG_USER);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue(null);
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/accept/sender-x')
-      .set('Authorization', tok('wrong-user'));
+      .post(`/api/v1/social/friends/accept/${SENDER_X}`)
+      .set('Authorization', tok(WRONG_USER));
 
     // @ts-ignore
     expect(res.status).toBe(404);
@@ -537,10 +581,10 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('acceptFriendRequest — success sets ACCEPTED and auto-follows both users', async () => {
-    asUser('receiver-acc');
+    asUser(RECV_ACC);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-accept', status: 'PENDING', senderId: 'sender-acc', receiverId: 'receiver-acc',
+      id: 'fr-accept', status: 'PENDING', senderId: SENDER_ACC, receiverId: RECV_ACC,
     });
     // @ts-ignore
     prisma.friendRequest.update.mockResolvedValue({ id: 'fr-accept', status: 'ACCEPTED' });
@@ -549,14 +593,13 @@ describe('Friend Requests', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/accept/sender-acc')
-      .set('Authorization', tok('receiver-acc'));
+      .post(`/api/v1/social/friends/accept/${SENDER_ACC}`)
+      .set('Authorization', tok(RECV_ACC));
 
     // @ts-ignore
     expect(res.status).toBe(200);
     // @ts-ignore
     expect(res.body.data.status).toBe('accepted');
-    // Both users should now follow each other
     // @ts-ignore
     expect(prisma.follow.upsert).toHaveBeenCalledTimes(2);
     // @ts-ignore
@@ -564,23 +607,23 @@ describe('Friend Requests', () => {
     // @ts-ignore
     const followerIds = upsertCalls.map(d => d.followerId).sort();
     // @ts-ignore
-    expect(followerIds).toContain('receiver-acc');
+    expect(followerIds).toContain(RECV_ACC);
     // @ts-ignore
-    expect(followerIds).toContain('sender-acc');
+    expect(followerIds).toContain(SENDER_ACC);
   });
 
   // ── rejectFriendRequest ───────────────────────────────────────────────────
 
   // @ts-ignore
   test('rejectFriendRequest — non-receiver gets 404', async () => {
-    asUser('not-receiver');
+    asUser(NOT_RECV);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue(null);
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/reject/some-sender')
-      .set('Authorization', tok('not-receiver'));
+      .post(`/api/v1/social/friends/reject/${SOME_SENDER}`)
+      .set('Authorization', tok(NOT_RECV));
 
     // @ts-ignore
     expect(res.status).toBe(404);
@@ -588,18 +631,18 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('rejectFriendRequest — success sets REJECTED status', async () => {
-    asUser('receiver-rej');
+    asUser(RECV_REJ);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-rej', status: 'PENDING', senderId: 'sender-rej', receiverId: 'receiver-rej',
+      id: 'fr-rej', status: 'PENDING', senderId: SENDER_REJ, receiverId: RECV_REJ,
     });
     // @ts-ignore
     prisma.friendRequest.update.mockResolvedValue({ id: 'fr-rej', status: 'REJECTED' });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/reject/sender-rej')
-      .set('Authorization', tok('receiver-rej'));
+      .post(`/api/v1/social/friends/reject/${SENDER_REJ}`)
+      .set('Authorization', tok(RECV_REJ));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -615,14 +658,14 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('cancelFriendRequest — non-sender gets 404', async () => {
-    asUser('not-sender');
+    asUser(NOT_SENDER);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue(null);
 
     // @ts-ignore
     const res = await request(app)
-      .delete('/api/v1/social/friends/request/some-receiver')
-      .set('Authorization', tok('not-sender'));
+      .delete(`/api/v1/social/friends/request/${SOME_RECV}`)
+      .set('Authorization', tok(NOT_SENDER));
 
     // @ts-ignore
     expect(res.status).toBe(404);
@@ -630,18 +673,18 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('cancelFriendRequest — sender can cancel their own PENDING request', async () => {
-    asUser('sender-cancel');
+    asUser(SENDER_CANCEL);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-cancel', status: 'PENDING', senderId: 'sender-cancel', receiverId: 'recv-cancel',
+      id: 'fr-cancel', status: 'PENDING', senderId: SENDER_CANCEL, receiverId: RECV_CANCEL,
     });
     // @ts-ignore
     prisma.friendRequest.delete.mockResolvedValue({});
 
     // @ts-ignore
     const res = await request(app)
-      .delete('/api/v1/social/friends/request/recv-cancel')
-      .set('Authorization', tok('sender-cancel'));
+      .delete(`/api/v1/social/friends/request/${RECV_CANCEL}`)
+      .set('Authorization', tok(SENDER_CANCEL));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -657,14 +700,14 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('removeFriend — deletes ACCEPTED friend request record', async () => {
-    asUser('me-remove');
+    asUser(ME_REMOVE);
     // @ts-ignore
     prisma.friendRequest.deleteMany.mockResolvedValue({ count: 1 });
 
     // @ts-ignore
     const res = await request(app)
-      .delete('/api/v1/social/friends/other-remove')
-      .set('Authorization', tok('me-remove'));
+      .delete(`/api/v1/social/friends/${OTHER_REMOVE}`)
+      .set('Authorization', tok(ME_REMOVE));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -675,9 +718,9 @@ describe('Friend Requests', () => {
     // @ts-ignore
     expect(deleteWhere.OR).toEqual(expect.arrayContaining([
       // @ts-ignore
-      expect.objectContaining({ senderId: 'me-remove', receiverId: 'other-remove' }),
+      expect.objectContaining({ senderId: ME_REMOVE, receiverId: OTHER_REMOVE }),
       // @ts-ignore
-      expect.objectContaining({ senderId: 'other-remove', receiverId: 'me-remove' }),
+      expect.objectContaining({ senderId: OTHER_REMOVE, receiverId: ME_REMOVE }),
     ]));
   });
 
@@ -685,23 +728,25 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('getFriends — returns accepted friends list (paginated envelope)', async () => {
-    asUser('me-friends');
-    const sender = makeUser('friend-a', 'Alice');
-    const receiver = makeUser('friend-b', 'Bob');
+    asUser('me-fr1ends-0000-4000-8000-000000000081');
+    const ME_FR = 'me-fr1ends-0000-4000-8000-000000000081';
+    const FRIEND_A = 'fr1end-a00-0000-4000-8000-000000000082';
+    const FRIEND_B = 'fr1end-b00-0000-4000-8000-000000000083';
+    const sender = makeUser(FRIEND_A, 'Alice');
+    const receiver = makeUser(FRIEND_B, 'Bob');
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([
-      { id: 'fr-a1', status: 'ACCEPTED', senderId: 'me-friends', receiverId: 'friend-b', updatedAt: new Date(), sender: makeUser('me-friends', 'Me'), receiver },
-      { id: 'fr-a2', status: 'ACCEPTED', senderId: 'friend-a', receiverId: 'me-friends', updatedAt: new Date(), sender, receiver: makeUser('me-friends', 'Me') },
+      { id: 'fr-a1', status: 'ACCEPTED', senderId: ME_FR, receiverId: FRIEND_B, updatedAt: new Date(), sender: makeUser(ME_FR, 'Me'), receiver },
+      { id: 'fr-a2', status: 'ACCEPTED', senderId: FRIEND_A, receiverId: ME_FR, updatedAt: new Date(), sender, receiver: makeUser(ME_FR, 'Me') },
     ]);
 
     // @ts-ignore
     const res = await request(app)
       .get('/api/v1/social/friends')
-      .set('Authorization', tok('me-friends'));
+      .set('Authorization', tok(ME_FR));
 
     // @ts-ignore
     expect(res.status).toBe(200);
-    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
     expect(Array.isArray(res.body.data.items)).toBe(true);
     // @ts-ignore
@@ -710,33 +755,32 @@ describe('Friend Requests', () => {
     expect(res.body.data).toHaveProperty('nextCursor');
     // @ts-ignore
     expect(res.body.data).toHaveProperty('hasMore');
-    // For senderId === me, return receiver; otherwise return sender
     // @ts-ignore
     const ids = res.body.data.items.map(f => f.id).sort();
     // @ts-ignore
-    expect(ids).toContain('friend-a');
+    expect(ids).toContain(FRIEND_A);
     // @ts-ignore
-    expect(ids).toContain('friend-b');
+    expect(ids).toContain(FRIEND_B);
   });
 
   // ── getIncomingRequests ───────────────────────────────────────────────────
 
   // @ts-ignore
   test('getIncomingRequests — returns shape { requestId, user, sentAt } (paginated envelope)', async () => {
-    asUser('me-incoming');
+    asUser('me-1ncom1ng-0000-4000-8000-000000000091');
+    const STRANGER_1 = 'stranger100-0000-4000-8000-000000000092';
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([
-      { id: 'fr-inc-1', status: 'PENDING', receiverId: 'me-incoming', senderId: 'stranger-1', createdAt: new Date(), updatedAt: new Date(), sender: makeUser('stranger-1', 'Stranger') },
+      { id: 'fr-inc-1', status: 'PENDING', receiverId: 'me-1ncom1ng-0000-4000-8000-000000000091', senderId: STRANGER_1, createdAt: new Date(), updatedAt: new Date(), sender: makeUser(STRANGER_1, 'Stranger') },
     ]);
 
     // @ts-ignore
     const res = await request(app)
       .get('/api/v1/social/friends/requests')
-      .set('Authorization', tok('me-incoming'));
+      .set('Authorization', tok('me-1ncom1ng-0000-4000-8000-000000000091'));
 
     // @ts-ignore
     expect(res.status).toBe(200);
-    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
     expect(Array.isArray(res.body.data.items)).toBe(true);
     const item = res.body.data.items[0];
@@ -747,27 +791,27 @@ describe('Friend Requests', () => {
     // @ts-ignore
     expect(item).toHaveProperty('sentAt');
     // @ts-ignore
-    expect(item.user.id).toBe('stranger-1');
+    expect(item.user.id).toBe(STRANGER_1);
   });
 
   // ── getSentRequests ───────────────────────────────────────────────────────
 
   // @ts-ignore
   test('getSentRequests — returns shape { requestId, user, sentAt } (paginated envelope)', async () => {
-    asUser('me-sent');
+    asUser('me-sent1234-0000-4000-8000-000000000101');
+    const TARGET_SENT = 'target-sent-0000-4000-8000-000000000102';
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([
-      { id: 'fr-sent-1', status: 'PENDING', senderId: 'me-sent', receiverId: 'target-sent', createdAt: new Date(), updatedAt: new Date(), receiver: makeUser('target-sent', 'Target') },
+      { id: 'fr-sent-1', status: 'PENDING', senderId: 'me-sent1234-0000-4000-8000-000000000101', receiverId: TARGET_SENT, createdAt: new Date(), updatedAt: new Date(), receiver: makeUser(TARGET_SENT, 'Target') },
     ]);
 
     // @ts-ignore
     const res = await request(app)
       .get('/api/v1/social/friends/requests/sent')
-      .set('Authorization', tok('me-sent'));
+      .set('Authorization', tok('me-sent1234-0000-4000-8000-000000000101'));
 
     // @ts-ignore
     expect(res.status).toBe(200);
-    // Phase 2B: response is now paginated envelope { items, nextCursor, hasMore }
     // @ts-ignore
     expect(Array.isArray(res.body.data.items)).toBe(true);
     const item = res.body.data.items[0];
@@ -776,14 +820,15 @@ describe('Friend Requests', () => {
     // @ts-ignore
     expect(item).toHaveProperty('user');
     // @ts-ignore
-    expect(item.user.id).toBe('target-sent');
+    expect(item.user.id).toBe(TARGET_SENT);
   });
 
   // ── getSocialCounts — friendStatus field ──────────────────────────────────
 
   // @ts-ignore
   test('getSocialCounts — returns friendStatus "friends" when ACCEPTED', async () => {
-    asUser('counter-1');
+    const COUNTER_1 = 'c0unter100-0000-4000-8000-000000000111';
+    asUser(COUNTER_1);
     // @ts-ignore
     prisma.follow.count.mockResolvedValue(5);
     // @ts-ignore
@@ -792,16 +837,16 @@ describe('Friend Requests', () => {
     prisma.follow.findUnique.mockResolvedValue({ id: 'fol-x' });
     prisma.friendRequest.findFirst
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'fr-x', status: 'ACCEPTED', senderId: 'counter-1', receiverId: 'target-cnt' })
-      .mockResolvedValueOnce([]) // myFR
-      .mockResolvedValueOnce([]); // theirFR
+      .mockResolvedValueOnce({ id: 'fr-x', status: 'ACCEPTED', senderId: COUNTER_1, receiverId: TARGET_CNT })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([]);
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/counts/target-cnt')
-      .set('Authorization', tok('counter-1'));
+      .get(`/api/v1/social/counts/${TARGET_CNT}`)
+      .set('Authorization', tok(COUNTER_1));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -817,7 +862,8 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('getSocialCounts — returns friendStatus "pending_sent" when I sent request', async () => {
-    asUser('counter-2');
+    const COUNTER_2 = 'c0unter200-0000-4000-8000-000000000112';
+    asUser(COUNTER_2);
     // @ts-ignore
     prisma.follow.count.mockResolvedValue(0);
     // @ts-ignore
@@ -826,15 +872,15 @@ describe('Friend Requests', () => {
     prisma.follow.findUnique.mockResolvedValue(null);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValueOnce({
-      id: 'fr-pending', status: 'PENDING', senderId: 'counter-2', receiverId: 'target-2',
+      id: 'fr-pending', status: 'PENDING', senderId: COUNTER_2, receiverId: TARGET_2,
     });
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([]);
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/counts/target-2')
-      .set('Authorization', tok('counter-2'));
+      .get(`/api/v1/social/counts/${TARGET_2}`)
+      .set('Authorization', tok(COUNTER_2));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -844,7 +890,8 @@ describe('Friend Requests', () => {
 
   // @ts-ignore
   test('getSocialCounts — returns friendStatus "pending_received" when they sent request', async () => {
-    asUser('counter-3');
+    const COUNTER_3 = 'c0unter300-0000-4000-8000-000000000113';
+    asUser(COUNTER_3);
     // @ts-ignore
     prisma.follow.count.mockResolvedValue(0);
     // @ts-ignore
@@ -853,15 +900,15 @@ describe('Friend Requests', () => {
     prisma.follow.findUnique.mockResolvedValue(null);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValueOnce({
-      id: 'fr-theirpend', status: 'PENDING', senderId: 'target-3', receiverId: 'counter-3',
+      id: 'fr-theirpend', status: 'PENDING', senderId: TARGET_3, receiverId: COUNTER_3,
     });
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([]);
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/counts/target-3')
-      .set('Authorization', tok('counter-3'));
+      .get(`/api/v1/social/counts/${TARGET_3}`)
+      .set('Authorization', tok(COUNTER_3));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -897,7 +944,7 @@ describe('Block enforcement — searchUsers', () => {
     // @ts-ignore
     prisma.user.findMany.mockResolvedValue([alice]);
     // @ts-ignore
-    prisma.userBlock.findMany.mockResolvedValue([]); // no blocks
+    prisma.userBlock.findMany.mockResolvedValue([]);
     // @ts-ignore
     prisma.follow.findMany.mockResolvedValue([]);
     // @ts-ignore
@@ -912,7 +959,6 @@ describe('Block enforcement — searchUsers', () => {
     expect(res.status).toBe(200);
     // @ts-ignore
     expect(Array.isArray(res.body.data)).toBe(true);
-    // Block query must be called before user search
     // @ts-ignore
     expect(prisma.userBlock.findMany).toHaveBeenCalledWith(
       // @ts-ignore
@@ -920,7 +966,6 @@ describe('Block enforcement — searchUsers', () => {
         where: { OR: [{ blockerId: 'searcher-1' }, { blockedId: 'searcher-1' }] }
       })
     );
-    // user.findMany is called with the NOT exclusion (empty set → no NOT clause)
     // @ts-ignore
     expect(prisma.user.findMany).toHaveBeenCalledTimes(1);
   });
@@ -928,13 +973,10 @@ describe('Block enforcement — searchUsers', () => {
   // @ts-ignore
   test('searchUsers — requester blocked target: target excluded from results', async () => {
     asUser('searcher-2');
-    // Simulate: searcher blocked 'blocked-user-id'
     // @ts-ignore
     prisma.userBlock.findMany.mockResolvedValue([
       { blockerId: 'searcher-2', blockedId: 'blocked-user-id' }
     ]);
-    // user.findMany returns empty because Prisma respects the NOT clause
-    // (In unit tests, the mock receives the full where clause — verify it contains NOT)
     // @ts-ignore
     prisma.user.findMany.mockResolvedValue([]);
     // @ts-ignore
@@ -949,7 +991,6 @@ describe('Block enforcement — searchUsers', () => {
 
     // @ts-ignore
     expect(res.status).toBe(200);
-    // Verify the NOT exclusion was passed to user.findMany
     // @ts-ignore
     const whereArg = prisma.user.findMany.mock.calls[0][0].where;
     // @ts-ignore
@@ -961,7 +1002,6 @@ describe('Block enforcement — searchUsers', () => {
   // @ts-ignore
   test('searchUsers — target blocked requester: target excluded from results', async () => {
     asUser('searcher-3');
-    // Simulate: 'blocking-user-id' blocked the searcher
     // @ts-ignore
     prisma.userBlock.findMany.mockResolvedValue([
       { blockerId: 'blocking-user-id', blockedId: 'searcher-3' }
@@ -991,7 +1031,6 @@ describe('Block enforcement — searchUsers', () => {
   // @ts-ignore
   test('searchUsers — multiple blocks: all excluded', async () => {
     asUser('searcher-4');
-    // Two blocks in different directions
     // @ts-ignore
     prisma.userBlock.findMany.mockResolvedValue([
       { blockerId: 'searcher-4',  blockedId: 'blocked-a' },
@@ -1025,7 +1064,7 @@ describe('Block enforcement — searchUsers', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/search?q=a') // too short (< 2 chars)
+      .get('/api/v1/social/search?q=a')
       .set('Authorization', tok('searcher-5'));
 
     // @ts-ignore

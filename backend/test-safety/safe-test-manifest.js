@@ -238,6 +238,12 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   // Phase 2B: Social pagination integration tests — requires SOCIAL_TEST_DATABASE_URL
   // Skips automatically when env var is absent. Uses isolated test-prefixed records.
   'src/tests/integration/social-pagination.integration.test.js',
+  // SOC-024: Block enforcement HTTP integration tests — requires SOCIAL_TEST_DATABASE_URL
+  // Skips automatically when env var is absent. Uses isolated test-prefixed records
+  // (10000010-… prefix) to avoid collisions with pagination tests. Tests real HTTP
+  // POST /social/follow/:userId and POST /social/friends/request/:userId block enforcement
+  // against a live MariaDB database with actual UserBlock rows.
+  'src/tests/integration/social-block-http.integration.test.js',
   'src/tests/integration/autoPromote.integration.test.js',
   'src/tests/integration/community.integration.test.js',
   'src/tests/integration/constraints.integration.test.js',

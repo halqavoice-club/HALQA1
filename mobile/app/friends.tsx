@@ -16,6 +16,7 @@ import api from '@/lib/api';
 import { avatarUrl } from '@/lib/avatar';
 import { useAuthStore } from '@/store/auth.store';
 import { useDebounce } from '@/hooks/useDebounce';
+import { useSocialSocket } from '@/hooks/useSocialSocket';
 
 const PAGE_LIMIT = 50;
 
@@ -28,6 +29,9 @@ export default function FriendsScreen() {
   const router = useRouter();
   const { user } = useAuthStore();
   const qc = useQueryClient();
+
+  // SOC-019: mount socket listeners so friends list refreshes on social events
+  useSocialSocket();
 
   // ── Pagination state ──────────────────────────────────────────────────────
   const [items, setItems]           = useState<Friend[]>([]);

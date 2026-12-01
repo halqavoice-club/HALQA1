@@ -23,8 +23,34 @@
  * 14.  Existing authorization check: only recipient can accept (non-receiver gets 404).
  */
 
+// ─── UUID constants (replace short IDs used as route params / req.user.id) ────
+// Tests 7–8: followUser block enforcement
+const USER_A7  = 'aaaaaaa7-aaaa-4aaa-aaaa-aaaaaaaaaa07';
+const USER_B7  = 'bbbbbbb7-bbbb-4bbb-bbbb-bbbbbbbbbb07';
+const USER_A8  = 'aaaaaaa8-aaaa-4aaa-aaaa-aaaaaaaaaa08';
+const USER_B8  = 'bbbbbbb8-bbbb-4bbb-bbbb-bbbbbbbbbb08';
+// Tests 9–11: sendFriendRequest / acceptFriendRequest
+const SENDER_9  = 'cccccc09-cccc-4ccc-8ccc-cccccccccc09';
+const RECV_9    = 'dddddd09-dddd-4ddd-8ddd-dddddddddd09';
+const RECV_10   = 'dddddd10-dddd-4ddd-8ddd-dddddddddd10';
+const SENDER_10 = 'cccccc10-cccc-4ccc-8ccc-cccccccccc10';
+const RECV_11   = 'dddddd11-dddd-4ddd-8ddd-dddddddddd11';
+const SENDER_11 = 'cccccc11-cccc-4ccc-8ccc-cccccccccc11';
+// Test 12: blockUser atomicity
+const BLOCKER_12 = 'eeeeee12-eeee-4eee-8eee-eeeeeeeeee12';
+const BLOCKED_12 = 'ffffff12-ffff-4fff-8fff-ffffffffffff';
+// Tests 13–14: regression
+const USER_R13  = 'aaaa0013-aaaa-4aaa-aaaa-aaaaaaaaa013';
+const USER_R13B = 'bbbb0013-bbbb-4bbb-bbbb-bbbbbbbbb013';
+const WRONG_R14 = 'cccc0014-cccc-4ccc-8ccc-cccccccccc14';
+const SOME_R14  = 'dddd0014-dddd-4ddd-8ddd-dddddddddd14';
+
 // @ts-ignore
 jest.mock('../utils/prisma');
+// Disable rate limiting in unit tests — prevents IP-based counters from
+// accumulating across test suites and triggering false 429s.
+// @ts-ignore
+jest.mock('express-rate-limit', () => () => (req, res, next) => next());
 // @ts-ignore
 jest.mock('../utils/redis', () => ({
   // @ts-ignore
@@ -431,51 +457,57 @@ describe('Block enforcement — followUser (SOC-005)', () => {
   // Test 7: A blocks B → A tries to follow B → 403
   // @ts-ignore
   test('7. followUser returns 403 when blocker→target block exists (A blocks B, A follows B)', async () => {
-    asUser('user-a7');
+    asUser(USER_A7);
     // user.findUnique: first call = auth user, second = target
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'user-a7', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'user-b7', firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null });
+      .mockResolvedValueOnce({ id: USER_A7, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: USER_B7, firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null });
 
     // A has blocked B
     // @ts-ignore
-    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-7', blockerId: 'user-a7', blockedId: 'user-b7' });
+    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-7', blockerId: USER_A7, blockedId: USER_B7 });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/user-b7')
-      .set('Authorization', tok('user-a7'));
+      .post(`/api/v1/social/follow/${USER_B7}`)
+      .set('Authorization', tok(USER_A7));
 
+    // The 403 must come from block enforcement, not UUID validation
     // @ts-ignore
     expect(res.status).toBe(403);
+    // @ts-ignore
+    expect(res.body.message).not.toMatch(/userId must be a valid UUID/i);
     // @ts-ignore
     expect(prisma.follow.create).not.toHaveBeenCalled();
     // Must not leak who blocked whom
     // @ts-ignore
-    expect(res.body.message).not.toMatch(/user-a7|user-b7/i);
+    expect(res.body.message).not.toMatch(new RegExp(USER_A7 + '|' + USER_B7, 'i'));
   });
 
   // Test 8: B blocks A → A tries to follow B → 403
   // @ts-ignore
   test('8. followUser returns 403 when reverse block exists (B blocks A, A follows B)', async () => {
-    asUser('user-a8');
+    asUser(USER_A8);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'user-a8', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'user-b8', firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null });
+      .mockResolvedValueOnce({ id: USER_A8, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: USER_B8, firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null });
 
     // B has blocked A (reverse direction)
     // @ts-ignore
-    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-8', blockerId: 'user-b8', blockedId: 'user-a8' });
+    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-8', blockerId: USER_B8, blockedId: USER_A8 });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/user-b8')
-      .set('Authorization', tok('user-a8'));
+      .post(`/api/v1/social/follow/${USER_B8}`)
+      .set('Authorization', tok(USER_A8));
 
+    // The 403 must come from block enforcement, not UUID validation
     // @ts-ignore
     expect(res.status).toBe(403);
+    // @ts-ignore
+    expect(res.body.message).not.toMatch(/userId must be a valid UUID/i);
     // @ts-ignore
     expect(prisma.follow.create).not.toHaveBeenCalled();
   });
@@ -494,23 +526,26 @@ describe('Block enforcement — sendFriendRequest (SOC-006)', () => {
   // Test 9: block in either direction → 403
   // @ts-ignore
   test('9. sendFriendRequest returns 403 when block exists in either direction', async () => {
-    asUser('sender-9');
+    asUser(SENDER_9);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-9', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'recv-9', firstName: 'R', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null });
+      .mockResolvedValueOnce({ id: SENDER_9, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: RECV_9, firstName: 'R', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null });
 
     // Block exists (receiver blocked sender)
     // @ts-ignore
-    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-9', blockerId: 'recv-9', blockedId: 'sender-9' });
+    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-9', blockerId: RECV_9, blockedId: SENDER_9 });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/recv-9')
-      .set('Authorization', tok('sender-9'));
+      .post(`/api/v1/social/friends/request/${RECV_9}`)
+      .set('Authorization', tok(SENDER_9));
 
+    // The 403 must come from block enforcement, not UUID validation
     // @ts-ignore
     expect(res.status).toBe(403);
+    // @ts-ignore
+    expect(res.body.message).not.toMatch(/userId must be a valid UUID/i);
     // @ts-ignore
     expect(prisma.friendRequest.create).not.toHaveBeenCalled();
   });
@@ -529,23 +564,26 @@ describe('Block enforcement + atomicity — acceptFriendRequest (SOC-007/008)', 
   // Test 10: block created between send and accept → 403 at acceptance time
   // @ts-ignore
   test('10. acceptFriendRequest returns 403 when a block exists at acceptance time', async () => {
-    asUser('recv-10');
+    asUser(RECV_10);
     // The pending request exists
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-10', status: 'PENDING', senderId: 'sender-10', receiverId: 'recv-10',
+      id: 'fr-10', status: 'PENDING', senderId: SENDER_10, receiverId: RECV_10,
     });
     // Block was created after the request was sent
     // @ts-ignore
-    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-10', blockerId: 'sender-10', blockedId: 'recv-10' });
+    prisma.userBlock.findFirst.mockResolvedValue({ id: 'blk-10', blockerId: SENDER_10, blockedId: RECV_10 });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/accept/sender-10')
-      .set('Authorization', tok('recv-10'));
+      .post(`/api/v1/social/friends/accept/${SENDER_10}`)
+      .set('Authorization', tok(RECV_10));
 
+    // The 403 must come from block enforcement, not UUID validation
     // @ts-ignore
     expect(res.status).toBe(403);
+    // @ts-ignore
+    expect(res.body.message).not.toMatch(/userId must be a valid UUID/i);
     // The friendRequest must NOT have been updated to ACCEPTED
     // @ts-ignore
     expect(prisma.friendRequest.update).not.toHaveBeenCalled();
@@ -557,10 +595,10 @@ describe('Block enforcement + atomicity — acceptFriendRequest (SOC-007/008)', 
   // Test 11: follow upsert throws inside transaction → entire transaction rolls back
   // @ts-ignore
   test('11. acceptFriendRequest rolls back if follow upsert fails inside transaction', async () => {
-    asUser('recv-11');
+    asUser(RECV_11);
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue({
-      id: 'fr-11', status: 'PENDING', senderId: 'sender-11', receiverId: 'recv-11',
+      id: 'fr-11', status: 'PENDING', senderId: SENDER_11, receiverId: RECV_11,
     });
     // No block
     // @ts-ignore
@@ -581,8 +619,8 @@ describe('Block enforcement + atomicity — acceptFriendRequest (SOC-007/008)', 
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/accept/sender-11')
-      .set('Authorization', tok('recv-11'));
+      .post(`/api/v1/social/friends/accept/${SENDER_11}`)
+      .set('Authorization', tok(RECV_11));
 
     // The error should propagate as a 500 (or whatever the error handler returns)
     // @ts-ignore
@@ -606,11 +644,11 @@ describe('Atomicity — blockUser (SOC-009)', () => {
   // Test 12: follow deleteMany throws → transaction rolls back (block upsert not committed)
   // @ts-ignore
   test('12. blockUser rolls back if follow deleteMany fails inside transaction', async () => {
-    asUser('blocker-12');
+    asUser(BLOCKER_12);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'blocker-12', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'B', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'blocked-12', firstName: 'T', lastName: 'U', avatarUrl: null, role: 'MEMBER', deletedAt: null });
+      .mockResolvedValueOnce({ id: BLOCKER_12, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'B', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: BLOCKED_12, firstName: 'T', lastName: 'U', avatarUrl: null, role: 'MEMBER', deletedAt: null });
 
     // userBlock.upsert succeeds
     // @ts-ignore
@@ -625,8 +663,8 @@ describe('Atomicity — blockUser (SOC-009)', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/block/blocked-12')
-      .set('Authorization', tok('blocker-12'));
+      .post(`/api/v1/social/block/${BLOCKED_12}`)
+      .set('Authorization', tok(BLOCKER_12));
 
     // Should return a 500 — the transaction rolled back
     // @ts-ignore
@@ -647,11 +685,13 @@ describe('Regression — existing behaviors (SOC-005/008)', () => {
   // Test 13: already-following returns 200 (idempotent)
   // @ts-ignore
   test('13. followUser already-following returns 200 without creating a new record', async () => {
-    asUser('user-r13');
+    asUser(USER_R13);
+    // Three user.findUnique calls: auth + PUBLIC_USER_SELECT + allowPublicFollowers
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'user-r13', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'T', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'user-r13b', firstName: 'O', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null });
+      .mockResolvedValueOnce({ id: USER_R13, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'T', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: USER_R13B, firstName: 'O', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null })
+      .mockResolvedValueOnce({ id: USER_R13B, allowPublicFollowers: true });
 
     // No block
     // @ts-ignore
@@ -662,8 +702,8 @@ describe('Regression — existing behaviors (SOC-005/008)', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/user-r13b')
-      .set('Authorization', tok('user-r13'));
+      .post(`/api/v1/social/follow/${USER_R13B}`)
+      .set('Authorization', tok(USER_R13));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -677,15 +717,15 @@ describe('Regression — existing behaviors (SOC-005/008)', () => {
   // Test 14: only recipient can accept (non-receiver gets 404)
   // @ts-ignore
   test('14. acceptFriendRequest — only recipient can accept (non-receiver gets 404)', async () => {
-    asUser('wrong-user-r14');
-    // No pending request where wrong-user is the receiver
+    asUser(WRONG_R14);
+    // No pending request where WRONG_R14 is the receiver
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue(null);
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/accept/some-sender-r14')
-      .set('Authorization', tok('wrong-user-r14'));
+      .post(`/api/v1/social/friends/accept/${SOME_R14}`)
+      .set('Authorization', tok(WRONG_R14));
 
     // @ts-ignore
     expect(res.status).toBe(404);

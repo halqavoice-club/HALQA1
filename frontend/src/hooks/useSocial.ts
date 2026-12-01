@@ -48,6 +48,14 @@ export function useSocialSocket() {
       queryClient.invalidateQueries({ queryKey: ['incoming-requests'], refetchType: 'active' })
       queryClient.invalidateQueries({ queryKey: ['sent-requests'],     refetchType: 'active' })
       queryClient.invalidateQueries({ queryKey: ['friends'],           refetchType: 'active' })
+      // SOC-018: also refresh followers/following pages on reconnect so stale
+      // counts and lists picked up during a disconnect are corrected.
+      // Keys match the queryKey used by followers/page.tsx ('followers-full', id)
+      // and following/page.tsx ('following-full', id) — both keyed on the
+      // viewed profile id. Invalidating with just the first segment refreshes
+      // every profile's followers/following list that is currently mounted.
+      queryClient.invalidateQueries({ queryKey: ['followers-full'], refetchType: 'active' })
+      queryClient.invalidateQueries({ queryKey: ['following-full'], refetchType: 'active' })
     }
 
     const onFollowed = (data: any) => {

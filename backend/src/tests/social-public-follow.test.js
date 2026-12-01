@@ -20,8 +20,33 @@
  * All tests use mocked Prisma — no real DB required.
  */
 
+// ─── UUID constants (replace short IDs used as route params / req.user.id) ────
+// Tests 1–9: use numbered UUIDs to pass SOC-021 validateUserId
+const FOLLOWER_1  = 'f0110001-f011-4f01-8f01-f01100000001';
+const TARGET_1    = 'f0110001-f011-4f01-8f01-f01100000011';
+const FOLLOWER_2  = 'f0220002-f022-4f02-8f02-f02200000002';
+const TARGET_2    = 'f0220002-f022-4f02-8f02-f02200000022';
+const FOLLOWER_3  = 'f0330003-f033-4f03-8f03-f03300000003';
+const TARGET_3    = 'f0330003-f033-4f03-8f03-f03300000033';
+const SENDER_4    = 'bbbbaaaa-0004-4004-8004-000000000004';
+const RECV_4      = 'bbbbaaaa-0004-4004-8004-000000000044';
+const SENDER_5    = 'bbbbaaaa-0005-4005-8005-000000000005';
+const RECV_5      = 'bbbbaaaa-0005-4005-8005-000000000055';
+const RECV_6      = 'bbbbaaaa-0006-4006-8006-000000000066';
+const SENDER_6    = 'bbbbaaaa-0006-4006-8006-000000000006';
+const SENDER_7    = 'bbbbaaaa-0007-4007-8007-000000000007';
+const RECV_7      = 'bbbbaaaa-0007-4007-8007-000000000077';
+const RECV_8      = 'bbbbaaaa-0008-4008-8008-000000000088';
+const SENDER_8    = 'bbbbaaaa-0008-4008-8008-000000000008';
+const BLOCKER_9   = 'bbbbaaaa-0009-4009-8009-000000000009';
+const BLOCKED_9   = 'bbbbaaaa-0009-4009-8009-000000000099';
+
 // @ts-ignore
 jest.mock('../utils/prisma');
+// Disable rate limiting in unit tests — prevents IP-based counters from
+// accumulating across test suites and triggering false 429s.
+// @ts-ignore
+jest.mock('express-rate-limit', () => () => (req, res, next) => next());
 // @ts-ignore
 jest.mock('../utils/redis', () => ({
   // @ts-ignore
@@ -200,12 +225,16 @@ describe('followUser — allowPublicFollowers = true (default)', () => {
 
   // @ts-ignore
   test('1. followUser creates follow when target allows public followers', async () => {
-    asUser('follower-1');
-    // Auth user findUnique (first call) + target user findUnique (second call, inside tx)
+    asUser(FOLLOWER_1);
+    // Three user.findUnique calls:
+    //  1. authenticate middleware (auth user)
+    //  2. inside tx: PUBLIC_USER_SELECT lookup (target exists check)
+    //  3. inside tx: { allowPublicFollowers } privacy check
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'follower-1', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'target-1', firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null, allowPublicFollowers: true });
+      .mockResolvedValueOnce({ id: FOLLOWER_1, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: TARGET_1, firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null, allowPublicFollowers: true })
+      .mockResolvedValueOnce({ id: TARGET_1, allowPublicFollowers: true });
 
     // No block, not already following
     // @ts-ignore
@@ -215,8 +244,8 @@ describe('followUser — allowPublicFollowers = true (default)', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/target-1')
-      .set('Authorization', tok('follower-1'));
+      .post(`/api/v1/social/follow/${TARGET_1}`)
+      .set('Authorization', tok(FOLLOWER_1));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -237,11 +266,11 @@ describe('followUser — allowPublicFollowers = false, no friendship', () => {
 
   // @ts-ignore
   test('2. followUser returns 403 when target disallows public followers and no friendship', async () => {
-    asUser('follower-2');
+    asUser(FOLLOWER_2);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'follower-2', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'target-2', firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null, allowPublicFollowers: false });
+      .mockResolvedValueOnce({ id: FOLLOWER_2, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: TARGET_2, firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null, allowPublicFollowers: false });
 
     // No block
     // @ts-ignore
@@ -255,8 +284,8 @@ describe('followUser — allowPublicFollowers = false, no friendship', () => {
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/target-2')
-      .set('Authorization', tok('follower-2'));
+      .post(`/api/v1/social/follow/${TARGET_2}`)
+      .set('Authorization', tok(FOLLOWER_2));
 
     // @ts-ignore
     expect(res.status).toBe(403);
@@ -277,11 +306,11 @@ describe('followUser — allowPublicFollowers = false, but already friends', () 
 
   // @ts-ignore
   test('3. followUser succeeds when target disallows public followers but they are already friends', async () => {
-    asUser('follower-3');
+    asUser(FOLLOWER_3);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'follower-3', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'target-3', firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null, allowPublicFollowers: false });
+      .mockResolvedValueOnce({ id: FOLLOWER_3, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'A', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: TARGET_3, firstName: 'B', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null, allowPublicFollowers: false });
 
     // No block
     // @ts-ignore
@@ -291,12 +320,12 @@ describe('followUser — allowPublicFollowers = false, but already friends', () 
     prisma.follow.findUnique.mockResolvedValue(null);
     // They ARE friends
     // @ts-ignore
-    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-3', status: 'ACCEPTED', senderId: 'follower-3', receiverId: 'target-3' });
+    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-3', status: 'ACCEPTED', senderId: FOLLOWER_3, receiverId: TARGET_3 });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/follow/target-3')
-      .set('Authorization', tok('follower-3'));
+      .post(`/api/v1/social/follow/${TARGET_3}`)
+      .set('Authorization', tok(FOLLOWER_3));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -317,14 +346,14 @@ describe('sendFriendRequest — auto-follow when allowPublicFollowers = true', (
 
   // @ts-ignore
   test('4. sendFriendRequest creates A→B follow when target allows public followers', async () => {
-    asUser('sender-4');
+    asUser(SENDER_4);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-4', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: SENDER_4, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'U', avatarUrl: null, deletedAt: null })
       // receiver inside tx
-      .mockResolvedValueOnce({ id: 'recv-4', firstName: 'R', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null })
+      .mockResolvedValueOnce({ id: RECV_4, firstName: 'R', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null })
       // targetUserSettings inside tx
-      .mockResolvedValueOnce({ id: 'recv-4', allowPublicFollowers: true });
+      .mockResolvedValueOnce({ id: RECV_4, allowPublicFollowers: true });
 
     // No block, no existing request
     // @ts-ignore
@@ -336,8 +365,8 @@ describe('sendFriendRequest — auto-follow when allowPublicFollowers = true', (
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/recv-4')
-      .set('Authorization', tok('sender-4'));
+      .post(`/api/v1/social/friends/request/${RECV_4}`)
+      .set('Authorization', tok(SENDER_4));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -346,7 +375,7 @@ describe('sendFriendRequest — auto-follow when allowPublicFollowers = true', (
     expect(prisma.follow.upsert).toHaveBeenCalledTimes(1);
     // @ts-ignore
     expect(prisma.follow.upsert).toHaveBeenCalledWith(expect.objectContaining({
-      create: expect.objectContaining({ followerId: 'sender-4', followingId: 'recv-4' })
+      create: expect.objectContaining({ followerId: SENDER_4, followingId: RECV_4 })
     }));
   });
 });
@@ -363,14 +392,14 @@ describe('sendFriendRequest — no auto-follow when allowPublicFollowers = false
 
   // @ts-ignore
   test('5. sendFriendRequest does NOT create follow when target disallows public followers', async () => {
-    asUser('sender-5');
+    asUser(SENDER_5);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'sender-5', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: SENDER_5, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'S', lastName: 'U', avatarUrl: null, deletedAt: null })
       // receiver inside tx
-      .mockResolvedValueOnce({ id: 'recv-5', firstName: 'R', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null })
+      .mockResolvedValueOnce({ id: RECV_5, firstName: 'R', lastName: 'U', avatarUrl: null, role: 'MEMBER', bio: null })
       // targetUserSettings inside tx
-      .mockResolvedValueOnce({ id: 'recv-5', allowPublicFollowers: false });
+      .mockResolvedValueOnce({ id: RECV_5, allowPublicFollowers: false });
 
     // No block, no existing request
     // @ts-ignore
@@ -382,8 +411,8 @@ describe('sendFriendRequest — no auto-follow when allowPublicFollowers = false
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/request/recv-5')
-      .set('Authorization', tok('sender-5'));
+      .post(`/api/v1/social/friends/request/${RECV_5}`)
+      .set('Authorization', tok(SENDER_5));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -405,25 +434,26 @@ describe('rejectFriendRequest — does not delete existing follow', () => {
 
   // @ts-ignore
   test('6. rejectFriendRequest does NOT call follow.deleteMany or follow.delete', async () => {
-    asUser('recv-6');
+    asUser(RECV_6);
     // Pending request exists
     // @ts-ignore
-    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-6', status: 'PENDING', senderId: 'sender-6', receiverId: 'recv-6' });
+    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-6', status: 'PENDING', senderId: SENDER_6, receiverId: RECV_6 });
     // @ts-ignore
     prisma.friendRequest.update.mockResolvedValue({ id: 'fr-6', status: 'REJECTED' });
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/reject/sender-6')
-      .set('Authorization', tok('recv-6'));
+      .post(`/api/v1/social/friends/reject/${SENDER_6}`)
+      .set('Authorization', tok(RECV_6));
 
     // @ts-ignore
     expect(res.status).toBe(200);
     // PASS: no follow deletion
     // @ts-ignore
     expect(prisma.follow.deleteMany).not.toHaveBeenCalled();
+    // follow.delete is defined in the mock but must not have been called
     // @ts-ignore
-    expect(prisma.follow.delete).toBeUndefined();
+    expect(prisma.follow.delete).not.toHaveBeenCalled();
   });
 });
 
@@ -439,17 +469,17 @@ describe('cancelFriendRequest — does not delete existing follow', () => {
 
   // @ts-ignore
   test('7. cancelFriendRequest does NOT call follow.deleteMany or follow.delete', async () => {
-    asUser('sender-7');
+    asUser(SENDER_7);
     // Pending request exists (sent by this user)
     // @ts-ignore
-    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-7', status: 'PENDING', senderId: 'sender-7', receiverId: 'recv-7' });
+    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-7', status: 'PENDING', senderId: SENDER_7, receiverId: RECV_7 });
     // @ts-ignore
     prisma.friendRequest.delete.mockResolvedValue({ id: 'fr-7' });
 
     // @ts-ignore
     const res = await request(app)
-      .delete('/api/v1/social/friends/request/recv-7')
-      .set('Authorization', tok('sender-7'));
+      .delete(`/api/v1/social/friends/request/${RECV_7}`)
+      .set('Authorization', tok(SENDER_7));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -471,10 +501,10 @@ describe('acceptFriendRequest — creates reciprocal follows regardless of allow
 
   // @ts-ignore
   test('8. acceptFriendRequest creates both directional follows even when allowPublicFollowers = false', async () => {
-    asUser('recv-8');
+    asUser(RECV_8);
     // Pending request exists
     // @ts-ignore
-    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-8', status: 'PENDING', senderId: 'sender-8', receiverId: 'recv-8' });
+    prisma.friendRequest.findFirst.mockResolvedValue({ id: 'fr-8', status: 'PENDING', senderId: SENDER_8, receiverId: RECV_8 });
     // No block
     // @ts-ignore
     prisma.userBlock.findFirst.mockResolvedValue(null);
@@ -486,8 +516,8 @@ describe('acceptFriendRequest — creates reciprocal follows regardless of allow
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/friends/accept/sender-8')
-      .set('Authorization', tok('recv-8'));
+      .post(`/api/v1/social/friends/accept/${SENDER_8}`)
+      .set('Authorization', tok(RECV_8));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -518,11 +548,11 @@ describe('blockUser — removes follows regardless of allowPublicFollowers', () 
 
   // @ts-ignore
   test('9. blockUser calls follow.deleteMany regardless of allowPublicFollowers', async () => {
-    asUser('blocker-9');
+    asUser(BLOCKER_9);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'blocker-9', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'B', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'blocked-9', firstName: 'T', lastName: 'U', avatarUrl: null, role: 'MEMBER', deletedAt: null });
+      .mockResolvedValueOnce({ id: BLOCKER_9, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'B', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: BLOCKED_9, firstName: 'T', lastName: 'U', avatarUrl: null, role: 'MEMBER', deletedAt: null });
 
     // @ts-ignore
     prisma.userBlock.upsert.mockResolvedValue({});
@@ -533,8 +563,8 @@ describe('blockUser — removes follows regardless of allowPublicFollowers', () 
 
     // @ts-ignore
     const res = await request(app)
-      .post('/api/v1/social/block/blocked-9')
-      .set('Authorization', tok('blocker-9'));
+      .post(`/api/v1/social/block/${BLOCKED_9}`)
+      .set('Authorization', tok(BLOCKER_9));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -556,35 +586,30 @@ describe('getSocialCounts — returns targetAllowsPublicFollowers', () => {
 
   // @ts-ignore
   test('10. getSocialCounts includes targetAllowsPublicFollowers = false when target disables it', async () => {
-    asUser('viewer-10');
-    // follow.count calls
+    const VIEWER_10 = 'bbbbaaa0-0010-4010-8010-000000000010';
+    const TARGET_10 = 'bbbbaaa0-0010-4010-8010-000000000011';
+    asUser(VIEWER_10);
     // @ts-ignore
     prisma.follow.count.mockResolvedValue(5);
     // @ts-ignore
     prisma.friendRequest.count.mockResolvedValue(3);
     // @ts-ignore
     prisma.post.count.mockResolvedValue(10);
-    // follow.findUnique for isFollowing
     // @ts-ignore
     prisma.follow.findUnique.mockResolvedValue(null);
-    // friendRequest.findFirst for friendStatus
     // @ts-ignore
     prisma.friendRequest.findFirst.mockResolvedValue(null);
-    // findMany for mutual friends
     // @ts-ignore
     prisma.friendRequest.findMany.mockResolvedValue([]);
-    // user.findUnique for targetUserSettings (allowPublicFollowers)
-    // This is the LAST user.findUnique call in getSocialCounts
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'viewer-10', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'V', lastName: 'U', avatarUrl: null, deletedAt: null })
-      // targetUserSettings
-      .mockResolvedValueOnce({ id: 'target-10', allowPublicFollowers: false });
+      .mockResolvedValueOnce({ id: VIEWER_10, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'V', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: TARGET_10, allowPublicFollowers: false });
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/counts/target-10')
-      .set('Authorization', tok('viewer-10'));
+      .get(`/api/v1/social/counts/${TARGET_10}`)
+      .set('Authorization', tok(VIEWER_10));
 
     // @ts-ignore
     expect(res.status).toBe(200);
@@ -596,7 +621,9 @@ describe('getSocialCounts — returns targetAllowsPublicFollowers', () => {
 
   // @ts-ignore
   test('10b. getSocialCounts includes targetAllowsPublicFollowers = true when enabled', async () => {
-    asUser('viewer-10b');
+    const VIEWER_10B = 'bbbbaaa0-00bb-4010-80bb-0000000000bb';
+    const TARGET_10B = 'bbbbaaa0-00bb-4010-80bb-0000000001bb';
+    asUser(VIEWER_10B);
     // @ts-ignore
     prisma.follow.count.mockResolvedValue(0);
     // @ts-ignore
@@ -611,13 +638,13 @@ describe('getSocialCounts — returns targetAllowsPublicFollowers', () => {
     prisma.friendRequest.findMany.mockResolvedValue([]);
     prisma.user.findUnique
       // @ts-ignore
-      .mockResolvedValueOnce({ id: 'viewer-10b', role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'V', lastName: 'U', avatarUrl: null, deletedAt: null })
-      .mockResolvedValueOnce({ id: 'target-10b', allowPublicFollowers: true });
+      .mockResolvedValueOnce({ id: VIEWER_10B, role: 'MEMBER', status: 'ACTIVE', schoolId: null, firstName: 'V', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce({ id: TARGET_10B, allowPublicFollowers: true });
 
     // @ts-ignore
     const res = await request(app)
-      .get('/api/v1/social/counts/target-10b')
-      .set('Authorization', tok('viewer-10b'));
+      .get(`/api/v1/social/counts/${TARGET_10B}`)
+      .set('Authorization', tok(VIEWER_10B));
 
     // @ts-ignore
     expect(res.status).toBe(200);
