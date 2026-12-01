@@ -42,12 +42,30 @@ if (SKIP) {
   // We override DATABASE_URL so it points to the test DB before the app boots.
   process.env.DATABASE_URL = process.env.SOCIAL_TEST_DATABASE_URL;
 
+  // ── Auth bypass for integration tests ────────────────────────────────────────
+  // social.routes.js mounts `authenticate` as the first router-level middleware:
+  //   router.use(authenticate);
+  //
+  // We build a minimal Express app that replicates the route handlers WITHOUT
+  // the authenticate middleware — instead we inject req.user via x-test-user-id.
+  // This avoids the module-caching issue of trying to patch the destructured
+  // `authenticate` reference after the routes module has already been loaded.
+
+  // Load controller functions directly (bypasses route-level auth entirely)
+  const socialCtrl     = require('../../controllers/social.controller');
+  const blockCtrl      = require('../../controllers/report-block.controller');
+  const { validateUserId } = require('../../middleware/validators/social.validators');
+  // express and cookieParser already declared above
+
   function buildApp() {
+    // Re-use the already-declared express / cookieParser / controller refs above.
+    // All requires already resolved at module load time with DATABASE_URL pointing
+    // to the test DB (set at the top of this else block).
     const app = express();
     app.use(express.json());
     app.use(cookieParser());
 
-    // Minimal auth bypass for integration tests: inject a fake verified user
+    // Inject req.user from x-test-user-id header
     app.use((req, _res, next) => {
       if (req.headers['x-test-user-id']) {
         req.user = {
@@ -64,31 +82,33 @@ if (SKIP) {
       next();
     });
 
-    // Mount social routes directly (skips JWT middleware via x-test-user-id header)
-    // Note: routes use requireAuth which checks req.user. We pre-populate req.user above.
-    // If requireAuth still fires, the test will get 401. In that case the env-based
-    // TEST_BYPASS_AUTH flag can be set, but for now assume routes check req.user directly.
-    try {
-      const socialRouter = require('../../routes/social.routes');
-      app.use('/api/v1/social', socialRouter);
-    } catch {
-      // Routes may require full app context — integration tests will indicate this
-    }
+    // Wire up only the routes used by pagination tests — no authenticate middleware
+    const r = express.Router();
+    r.get('/friends',                     socialCtrl.getFriends);
+    r.get('/friends/requests',            socialCtrl.getIncomingRequests);
+    r.get('/friends/requests/sent',       socialCtrl.getSentRequests);
+    r.get('/followers/:userId',  ...validateUserId, socialCtrl.getFollowers);
+    r.get('/following/:userId',  ...validateUserId, socialCtrl.getFollowing);
+    r.get('/counts/:userId',     ...validateUserId, socialCtrl.getSocialCounts);
+    r.get('/blocked',                     blockCtrl.getBlockedUsers);
 
+    app.use('/api/v1/social', r);
     app.use((err, _req, res, _next) => {
-      res.status(err.status || 500).json({ success: false, message: err.message });
+      res.status(err.status || err.statusCode || 500).json({ success: false, message: err.message });
     });
 
     return app;
   }
 
-  // ── Test user IDs (prefixed to avoid collisions with production data) ─────────
+  // ── Test user IDs — valid UUID v4 format required by Phase 2C SOC-021 validator ──
   const PREFIX     = 'inttest-p2b-';
-  const USER_A     = PREFIX + 'userA';   // friends
-  const USER_B     = PREFIX + 'userB';   // incoming requests
-  const USER_C     = PREFIX + 'userC';   // blocked users
-  const USER_D     = PREFIX + 'userD';   // followers (following USER_D)
-  const USER_EXTRA = PREFIX + 'extra';   // mid-traversal inserts
+  // Using fixed UUID v4 values so they are stable across runs and satisfy the
+  // isUUID() validator added in Phase 2C (SOC-021).
+  const USER_A     = '10000000-0000-4000-8000-000000000001'; // friends
+  const USER_B     = '10000000-0000-4000-8000-000000000002'; // incoming requests
+  const USER_C     = '10000000-0000-4000-8000-000000000003'; // blocked users
+  const USER_D     = '10000000-0000-4000-8000-000000000004'; // followers
+  const USER_EXTRA = '10000000-0000-4000-8000-000000000005'; // mid-traversal inserts
 
   // ── Seed helpers ─────────────────────────────────────────────────────────────
 
@@ -100,7 +120,7 @@ if (SKIP) {
         firstName: 'Int',
         lastName:  'Test',
         email:     `${id}@inttest.local`,
-        password:  'hashed',
+        passwordHash: '$2b$10$placeholder.hashed.password.for.integration.test.only',
         role:      'MEMBER',
         status:    'ACTIVE',
       },
@@ -109,12 +129,12 @@ if (SKIP) {
   }
 
   async function seedFriends(count) {
-    // Create count ACCEPTED friend requests between USER_A and count unique peers
+    // Create count ACCEPTED friend requests between USER_A and count unique peers.
+    // Row IDs must be UUID v4 so the cursor validator (cursorId.length === 36) passes.
     const peers = Array.from({ length: count }, (_, i) => PREFIX + `friend${i}`);
     await Promise.all(peers.map(id => ensureUser(id)));
-    // Batch createMany (ignore existing)
     const rows = peers.map((peerId, i) => ({
-      id:         PREFIX + `fr-friends-${i}`,
+      id:         uuidv4(),
       senderId:   USER_A,
       receiverId: peerId,
       status:     'ACCEPTED',
@@ -129,7 +149,7 @@ if (SKIP) {
     const senders = Array.from({ length: count }, (_, i) => PREFIX + `inc-sender${i}`);
     await Promise.all(senders.map(id => ensureUser(id)));
     const rows = senders.map((senderId, i) => ({
-      id:         PREFIX + `fr-incoming-${i}`,
+      id:         uuidv4(),
       senderId,
       receiverId: USER_B,
       status:     'PENDING',
@@ -144,7 +164,7 @@ if (SKIP) {
     const targets = Array.from({ length: count }, (_, i) => PREFIX + `blocked${i}`);
     await Promise.all(targets.map(id => ensureUser(id)));
     const rows = targets.map((blockedId, i) => ({
-      id:        PREFIX + `blk-${i}`,
+      id:        uuidv4(),
       blockerId: USER_C,
       blockedId,
       createdAt: new Date(Date.now() - i * 1000),
@@ -154,11 +174,10 @@ if (SKIP) {
   }
 
   async function seedFollowers(count) {
-    // count users following USER_D
     const followers = Array.from({ length: count }, (_, i) => PREFIX + `follower${i}`);
     await Promise.all(followers.map(id => ensureUser(id)));
     const rows = followers.map((followerId, i) => ({
-      id:          PREFIX + `fol-${i}`,
+      id:          uuidv4(),
       followerId,
       followingId: USER_D,
       createdAt:   new Date(Date.now() - i * 1000),
@@ -170,12 +189,19 @@ if (SKIP) {
   // ── Cleanup helpers ───────────────────────────────────────────────────────────
 
   async function cleanup() {
-    // Delete all test-prefixed records
-    await prisma.friendRequest.deleteMany({ where: { id: { startsWith: PREFIX } } });
-    await prisma.userBlock.deleteMany({ where: { id: { startsWith: PREFIX } } });
-    await prisma.follow.deleteMany({ where: { id: { startsWith: PREFIX } } });
-    // Delete test users (cascade deletes their relations)
+    // Delete seeded relationship rows by the participant IDs (not by row ID prefix,
+    // since we now use uuidv4() for row IDs to satisfy the cursor length check).
+    await prisma.friendRequest.deleteMany({
+      where: { OR: [{ senderId: USER_A }, { receiverId: USER_B }] }
+    });
+    await prisma.userBlock.deleteMany({ where: { blockerId: USER_C } });
+    await prisma.follow.deleteMany({ where: { followingId: USER_D } });
+    // Delete peer users seeded with PREFIX
     await prisma.user.deleteMany({ where: { id: { startsWith: PREFIX } } });
+    // Delete the fixed UUID main test users
+    await prisma.user.deleteMany({
+      where: { id: { in: [USER_A, USER_B, USER_C, USER_D, USER_EXTRA] } }
+    });
   }
 
   // ── Pagination traversal helper ───────────────────────────────────────────────
