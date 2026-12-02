@@ -47,6 +47,11 @@ jobs:
         run: npm ci
         working-directory: backend
 
+      - name: Security audit (high+ severity, prod deps only)
+        run: npm audit --audit-level=high --omit=dev
+        working-directory: backend
+        continue-on-error: true
+
       - name: Run unit tests (all unit tests, excluding integration)
         run: npm run test:unit
         working-directory: backend
@@ -80,6 +85,11 @@ jobs:
       - name: Install backend dependencies
         run: npm ci
         working-directory: backend
+
+      - name: Security audit (high+ severity, prod deps only)
+        run: npm audit --audit-level=high --omit=dev
+        working-directory: backend
+        continue-on-error: true
 
       - name: Validate Prisma schema
         run: npx prisma validate
@@ -135,6 +145,11 @@ jobs:
         run: npm ci
         working-directory: frontend
 
+      - name: Security audit (high+ severity, prod deps only)
+        run: npm audit --audit-level=high --omit=dev
+        working-directory: frontend
+        continue-on-error: true
+
       - name: TypeScript type check
         run: npx tsc --noEmit
         working-directory: frontend
@@ -169,6 +184,11 @@ jobs:
       - name: Install mobile dependencies
         run: npm ci
         working-directory: mobile
+
+      - name: Security audit (high+ severity, prod deps only)
+        run: npm audit --audit-level=high --omit=dev
+        working-directory: mobile
+        continue-on-error: true
 
       - name: TypeScript type check
         run: npx tsc --noEmit

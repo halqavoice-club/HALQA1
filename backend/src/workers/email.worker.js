@@ -13,10 +13,18 @@ function createEmailWorker(connection) {
     const { to, subject, html, text } = job.data;
     logger.info(`[email-worker] Processing job ${job.id} → ${to}`);
     await sendEmail({ to, subject, html, text });
-  }, { connection, concurrency: 5 });
+  }, { connection, concurrency: 5, removeOnFail: { count: 100 } });
 
   worker.on('completed', job => logger.debug(`[email-worker] Job ${job.id} completed`));
-  worker.on('failed',    (job, err) => logger.error(`[email-worker] Job ${job?.id} failed: ${err.message}`));
+  worker.on('failed', (job, err) => {
+    logger.error(JSON.stringify({
+      event:    'worker.job.failed',
+      queue:    'email',
+      jobId:    job?.id ?? null,
+      attempts: job?.attemptsMade ?? null,
+      error:    err.message,
+    }));
+  });
 
   return worker;
 }

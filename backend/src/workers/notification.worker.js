@@ -47,11 +47,17 @@ function createNotificationWorker(connection) {
       logger.warn(`[notification-worker] Push failed for user ${userId}: ${pushErr.message}`);
     }
 
-  }, { connection, concurrency: 10 });
+  }, { connection, concurrency: 10, removeOnFail: { count: 100 } });
 
-  worker.on('failed', (job, err) =>
-    logger.error(`[notification-worker] Job ${job?.id} failed: ${err.message}`)
-  );
+  worker.on('failed', (job, err) => {
+    logger.error(JSON.stringify({
+      event:    'worker.job.failed',
+      queue:    'notifications',
+      jobId:    job?.id ?? null,
+      attempts: job?.attemptsMade ?? null,
+      error:    err.message,
+    }));
+  });
 
   return worker;
 }

@@ -239,6 +239,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // no network, no external services. Tests that social events are emitted post-commit,
   // payloads contain no email, and blocked/no-allowPublicFollowers paths suppress emits.
   'src/tests/social-realtime-phase2e.test.js',
+  // REM-H12: BullMQ dead-letter observability tests — SAFE
+  // Justification: Pure unit tests. BullMQ Worker and logger are mocked; no Redis,
+  // no DB, no network. Tests that email and notification workers use
+  // removeOnFail: { count: 100 } and emit structured JSON logs (event, queue,
+  // jobId, attempts, error) on failure, including graceful null-field handling
+  // when job is undefined.
+  'src/tests/unit/bullmq-dead-letter.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

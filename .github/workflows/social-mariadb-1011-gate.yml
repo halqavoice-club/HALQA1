@@ -9,6 +9,12 @@ name: Social MariaDB 10.11 Gate
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'backend/src/routes/social.routes.js'
+      - 'backend/src/controllers/social.controller.js'
+      - 'backend/src/controllers/user.controller.js'
+      - 'prisma/schema.prisma'
 
 # Least-privilege: read code, upload artifacts. No repo writes.
 permissions:
