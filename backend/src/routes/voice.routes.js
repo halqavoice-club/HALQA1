@@ -81,7 +81,7 @@ const {
   assignModerator, removeModerator, transferAdmin, muteAll, unmuteAll, getParticipants, pinSpeaker
 } = require('../controllers/voice-roles.controller');
 const {
-  checkVoiceRole, VOICE_ROLES
+  checkVoiceRole, requireVoiceParticipant, VOICE_ROLES
 } = require('../middleware/voiceRole.middleware');
 const {
   sendMicOffer, acceptMicOffer, declineMicOffer, cancelMicOffer
@@ -159,8 +159,11 @@ router.patch('/:id',
   updateRoom
 );
 
-// Delete room permanently (host or admin only)
-router.delete('/:id', deleteRoom);
+// Delete room permanently (host only — route-level guard, defence-in-depth)
+router.delete('/:id',
+  checkVoiceRole([VOICE_ROLES.HOST]),
+  deleteRoom
+);
 
 // Upload room cover image (host only)
 router.post('/:id/cover', coverUpload.single('cover'), validateCoverImage, uploadRoomCover);
@@ -196,7 +199,8 @@ router.post('/:id/join',
 router.post('/:id/leave', leaveRoom);
 
 router.patch('/:id/end',
-  // Any authenticated user who is the host can end the room (checked inside controller)
+  // HOST only — route-level guard, defence-in-depth (controller also checks)
+  checkVoiceRole([VOICE_ROLES.HOST]),
   endRoom
 );
 
@@ -234,16 +238,25 @@ router.patch('/:id/promote',
   promoteParticipant
 );
 
-router.delete('/:id/kick/:userId', kickParticipant);
+// Kick — HOST or MODERATOR (route-level guard, defence-in-depth)
+router.delete('/:id/kick/:userId',
+  checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
+  kickParticipant
+);
 
 // Ban a participant (kick + persistent DB ban — cannot rejoin)
+// HOST or MODERATOR (route-level guard, defence-in-depth)
 router.post('/:id/ban/:userId',
+  checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
   [body('reason').optional().isString().isLength({ max: 500 })],
   validate,
   banParticipant
 );
-// Unban a participant (removes persistent ban)
-router.delete('/:id/ban/:userId', unbanParticipant);
+// Unban a participant (removes persistent ban) — HOST or MODERATOR
+router.delete('/:id/ban/:userId',
+  checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
+  unbanParticipant
+);
 
 // Unkick a participant (resets wasKicked so they can rejoin — HOST only)
 router.delete('/:id/kick/:userId/unkick',
@@ -254,9 +267,19 @@ router.delete('/:id/kick/:userId/unkick',
 // ─── FIFO SPEAKER QUEUE ───────────────────────────────────────────────────────
 router.post('/:id/queue/raise',              queueRaiseHand);
 router.delete('/:id/queue/cancel',           cancelHand);
-router.post('/:id/queue/approve',            approveNext);
-router.post('/:id/queue/approve/:userId',    approveUser);
-router.delete('/:id/queue/reject/:userId',   rejectUser);
+// Queue approve/reject — HOST or MODERATOR (route-level guard, defence-in-depth)
+router.post('/:id/queue/approve',
+  checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
+  approveNext
+);
+router.post('/:id/queue/approve/:userId',
+  checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
+  approveUser
+);
+router.delete('/:id/queue/reject/:userId',
+  checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
+  rejectUser
+);
 router.get('/:id/queue',                     getQueueHandler);
 
 // ─── ROLE MANAGEMENT ──────────────────────────────────────────────────────────
@@ -290,8 +313,11 @@ router.patch('/:id/pin/:userId',
   pinSpeaker
 );
 
-// Get participants grouped by role
-router.get('/:id/participants', getParticipants);
+// Get participants grouped by role — any active participant (route-level guard, defence-in-depth)
+router.get('/:id/participants',
+  requireVoiceParticipant(),
+  getParticipants
+);
 
 // Authoritative stage snapshot — for active participants only (post-join pull)
 router.get('/:id/stage-state', moderateLimiter, getStageState);
@@ -357,7 +383,11 @@ router.post('/:id/messages',
 router.delete('/:id/messages/:msgId', deleteMessage);
 
 // ─── HAND QUEUE (legacy) ──────────────────────────────────────────────────────
-router.get('/:id/hand-queue', getHandQueue);
+// Any active participant may read the hand queue (route-level guard, defence-in-depth)
+router.get('/:id/hand-queue',
+  requireVoiceParticipant(),
+  getHandQueue
+);
 
 // ─── LIVEKIT TOKEN ────────────────────────────────────────────────────────────
 router.post('/:id/livekit-token', livekitTokenRateLimiter, getLiveKitToken);

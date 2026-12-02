@@ -246,6 +246,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // jobId, attempts, error) on failure, including graceful null-field handling
   // when job is undefined.
   'src/tests/unit/bullmq-dead-letter.test.js',
+  // Phase 10 (SEC-007/008/009/010/011/016/003/004/005/013): Route-level security guard tests — SAFE
+  // Justification: Pure unit tests. All Prisma and Redis calls are mocked; no DB,
+  // no network, no external services. Tests checkVoiceRole, requireVoiceParticipant,
+  // authorize('SUPER_ADMIN'), denyIfSuperAdmin, and purchaseRateLimiter middleware behaviour
+  // across voice, live-class, social post, and wallet routes.
+  'src/tests/unit/route-security-guards.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

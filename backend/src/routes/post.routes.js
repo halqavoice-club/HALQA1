@@ -182,7 +182,11 @@ const viewLimit = rateLimit({
   message: { success: false, message: 'Too many view events' },
   standardHeaders: false, legacyHeaders: false,
 });
-router.post('/:id/view', viewLimit, ctrl.recordView);
+router.post('/:id/view',
+  denyIfSuperAdmin,   // SA-FEED-10: SUPER_ADMIN cannot record view impressions
+  viewLimit,
+  ctrl.recordView
+);
 
 // ─── Pin ──────────────────────────────────────────────────────────────────────
 router.post('/:id/pin', ctrl.pinPost);
@@ -195,10 +199,15 @@ const shareLimit = rateLimit({
   keyGenerator: req => req.user?.id || req.ip,
   message: { success: false, message: 'Too many share events, slow down' }
 });
-router.post('/:id/share', shareLimit, ctrl.recordShare);
+router.post('/:id/share',
+  denyIfSuperAdmin,   // SA-FEED-07: SUPER_ADMIN cannot trigger share events
+  shareLimit,
+  ctrl.recordShare
+);
 
 // ─── Report ───────────────────────────────────────────────────────────────────
 router.post('/:id/report',
+  denyIfSuperAdmin,   // SA-FEED-08: SUPER_ADMIN uses admin moderation panel, not user report
   [body('reason').notEmpty()],
   validate,
   ctrl.reportPost
@@ -206,6 +215,7 @@ router.post('/:id/report',
 
 // ─── Poll vote ────────────────────────────────────────────────────────────────
 router.post('/:id/poll/vote',
+  denyIfSuperAdmin,   // SA-FEED-09: SUPER_ADMIN cannot vote in polls
   [body('optionId').notEmpty().withMessage('optionId required')],
   validate,
   ctrl.votePoll

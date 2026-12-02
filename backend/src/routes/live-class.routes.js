@@ -450,8 +450,10 @@ router.post('/:id/transfer/:userId', resolveStreamAccess, ctrl.transferHost);
 
 // ─── ADMIN FORCE-TERMINATE ─────────────────────────────────────────────────────
 // SUPER_ADMIN only — force-ends any stream for platform moderation.
-// The middleware chain is just authenticate() (already applied above);
-// terminateLiveClass() checks req.user.role === 'SUPER_ADMIN' internally.
-router.post('/:id/terminate', ctrl.terminateLiveClass);
+// Route-level guard (defence-in-depth) in addition to controller check.
+router.post('/:id/terminate',
+  authorize('SUPER_ADMIN'),
+  ctrl.terminateLiveClass
+);
 
 module.exports = router;
