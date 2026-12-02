@@ -13,8 +13,8 @@ on:
     paths:
       - 'backend/src/routes/social.routes.js'
       - 'backend/src/controllers/social.controller.js'
-      - 'backend/src/controllers/user.controller.js'
-      - 'prisma/schema.prisma'
+      - 'backend/src/routes/user.routes.js'
+      - 'backend/prisma/schema.prisma'
 
 # Least-privilege: read code, upload artifacts. No repo writes.
 permissions:

@@ -294,7 +294,8 @@ describe('P3-003: listLiveClasses conditions array uses safe parameterization', 
     // P3-003 comment must be present
     expect(src).toMatch(/P3-003 VERIFIED/);
     // Dynamic values pushed to params array, not interpolated into the SQL string
-    expect(src).toMatch(/params\.push\(schoolId\)/);
+    // (SEC-006 membership scoping: the caller's school ids are spread into params)
+    expect(src).toMatch(/params\.push\(\.\.\.schoolIds\)/);
     expect(src).toMatch(/params\.push\(classId\)/);
     expect(src).toMatch(/params\.push\(status\)/);
     // The WHERE clause uses the joined conditions array (hardcoded literals)

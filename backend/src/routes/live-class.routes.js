@@ -153,7 +153,12 @@ const coverUpload = multer({
 router.use(authenticate);
 
 // ─── LIST — school members see school streams; everyone sees public streams ───
-// The controller handles filtering by streamType + school context
+// SEC-006: the route itself carries no school guard, but the controller
+// (listLiveClasses) scopes the result set to the CALLER's schools only —
+// legacy User.schoolId plus every ACTIVE SchoolMembership — and falls back to
+// PUBLIC streams for callers with no school. A non-member therefore cannot
+// enumerate another school's classes. Proven by
+// src/tests/unit/school-liveclass-guards.test.js.
 router.get('/', ctrl.listLiveClasses);
 
 // ─── GET ONE — resolves per-stream access ────────────────────────────────────

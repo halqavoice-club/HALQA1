@@ -38,6 +38,25 @@ async function getSchool(req, res, next) {
     if (!rows || rows.length === 0) return errorResponse(res, 'School not found', 404);
     const school = rows[0];
 
+    // SEC-001: full record (settings, contact, internal flags) is reserved for
+    // active members of THIS school — resolved by resolveSchoolRecordAccess in
+    // school.routes.js. Everyone else (public browse / join-school flow) gets a
+    // public projection that matches GET /search plus description and website.
+    if (!req.schoolFullRecord) {
+      return successResponse(res, {
+        id:          school.id,
+        name:        school.name,
+        slug:        school.slug,
+        type:        school.type,
+        description: school.description,
+        city:        school.city,
+        state:       school.state,
+        country:     school.country,
+        website:     school.website,
+        logoUrl:     school.logoUrl,
+      });
+    }
+
     // Load settings via ORM (settings table has no new columns)
     const settings = await prisma.schoolSettings.findUnique({
       where: { schoolId: req.params.id }

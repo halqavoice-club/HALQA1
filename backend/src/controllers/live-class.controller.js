@@ -5,6 +5,7 @@ const { getIo } = require('../sockets');
 const { broadcastLiveStart, broadcastLiveEnd } = require('../utils/feedLive');
 const { queueBulkNotifications } = require('../services/queue.service');
 const logger = require('../utils/logger');
+const { getSchoolMemberships } = require('../middleware/schoolAuth.middleware');
 const { v4: uuidv4 } = require('uuid');
 const { MICROPHONE_AUTHORIZATION_MODES, LEGACY_SESSION_START_REJECTION_MESSAGE, isTriggerLegacyStartRejection } = require('../utils/liveClassMicrophoneContract');
 const { assertProtectedRuntimeReady } = require('../services/liveclass-microphone-authority.service');
@@ -536,9 +537,19 @@ async function listLiveClasses(req, res, next) {
     const take = Math.min(100, Math.max(1, parseInt(limit)));
     const skip = Math.max(0, (parseInt(page) - 1) * take);
 
-    const schoolId = req.schoolId || req.user.schoolId;
-    // ARCH-01: SUPER_ADMIN no longer sees all schools' live classes.
-    // They see the same filtered view as any other user (their school + PUBLIC streams).
+    // ── SEC-006: membership scoping ──────────────────────────────────────────
+    // The list is scoped to the CALLER's schools only: their legacy User.schoolId
+    // (if any) plus every school in which they hold an ACTIVE SchoolMembership.
+    // A user who is not a member of School A can therefore never enumerate
+    // School A's streams — the SCHOOL-stream predicates below only ever bind
+    // the caller's own school ids. SUPER_ADMIN (platform role, ARCH-01) is not
+    // granted school-scoped visibility: they see PUBLIC streams only.
+    let schoolIds = [];
+    if (req.user?.role !== 'SUPER_ADMIN') {
+      const legacySchoolId = req.schoolId || req.user?.schoolId || null;
+      const memberships = await getSchoolMemberships(req.user.id).catch(() => []);
+      schoolIds = [...new Set([legacySchoolId, ...memberships.map(m => m.schoolId)].filter(Boolean))];
+    }
 
     // Build WHERE clause
     // P3-003 VERIFIED: The WHERE clause is built exclusively from hardcoded string
@@ -551,14 +562,15 @@ async function listLiveClasses(req, res, next) {
     if (streamTypeFilter === 'PUBLIC') {
       conditions.push("lc.stream_type = 'PUBLIC'");
     } else if (streamTypeFilter === 'SCHOOL') {
-      if (!schoolId) return errorResponse(res, 'School context required', 400);
+      if (schoolIds.length === 0) return errorResponse(res, 'School context required', 400);
       conditions.push("lc.stream_type = 'SCHOOL'");
-      conditions.push('lc.schoolId = ?'); params.push(schoolId);
+      conditions.push(`lc.schoolId IN (${schoolIds.map(() => '?').join(',')})`);
+      params.push(...schoolIds);
     } else {
-      // Default: school streams for user's school + all PUBLIC streams
-      if (schoolId) {
-        conditions.push("(lc.stream_type = 'PUBLIC' OR (lc.stream_type = 'SCHOOL' AND lc.schoolId = ?))");
-        params.push(schoolId);
+      // Default: school streams for the caller's schools + all PUBLIC streams
+      if (schoolIds.length > 0) {
+        conditions.push(`(lc.stream_type = 'PUBLIC' OR (lc.stream_type = 'SCHOOL' AND lc.schoolId IN (${schoolIds.map(() => '?').join(',')})))`);
+        params.push(...schoolIds);
       } else {
         conditions.push("lc.stream_type = 'PUBLIC'");
       }

@@ -252,6 +252,16 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // authorize('SUPER_ADMIN'), denyIfSuperAdmin, and purchaseRateLimiter middleware behaviour
   // across voice, live-class, social post, and wallet routes.
   'src/tests/unit/route-security-guards.test.js',
+  // Post-audit fixes (final audit blockers 3 + 5): school/live-class route guards
+  // and the test-only E2E DM fixture endpoint — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, LiveKit, and Socket.IO
+  // calls are mocked; no DB, no network, no external services. Covers
+  // SEC-001 (GET /schools/:id projection), SEC-002 (GET /:id/stats
+  // requireSchoolMember guard), SEC-006 (live-class list membership scoping),
+  // and the E2E_TEST_API_TOKEN-gated /api/v1/e2e/send-dm fixture (401/404/409
+  // paths, production mount refusal, real-time emit verification).
+  'src/tests/unit/school-liveclass-guards.test.js',
+  'src/tests/unit/e2e-send-dm.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

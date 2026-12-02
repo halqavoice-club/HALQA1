@@ -1448,6 +1448,11 @@ app.use('/api/v1/wallet/payout', payoutRoutes);
 app.use('/api/v1/gifts', giftRoutes);
 app.use('/api/v1/livekit', livekitRoutes);
 app.use('/api/v1/dm', dmRoutes);
+
+// Final audit blocker 5: TEST-ONLY Detox E2E DM fixture endpoint
+// (POST /api/v1/e2e/send-dm, x-e2e-token gated). Mounted only when
+// NODE_ENV === 'test' or E2E_TEST_API_TOKEN is set — never in production.
+require('./routes/e2e.routes').mountE2eRoutes(app);
 app.use('/api/v1/student-reports', studentReportRoutes);
 app.use('/api/v1/posts',          postRoutes);            // Phase B-1: Social Feed
 app.use('/api/v1/stripe',         stripeRoutes);          // Phase B-2: Stripe Payment

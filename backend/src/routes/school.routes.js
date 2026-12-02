@@ -5,6 +5,7 @@ const { v4: uuidv4 } = require('uuid');
 const { body } = require('express-validator');
 const validate = require('../middleware/validate');
 const { authenticate, authorize } = require('../middleware/auth.middleware');
+const { requireSchoolMember } = require('../middleware/schoolAuth.middleware');
 const ctrl   = require('../controllers/school.controller');
 const prisma = require('../utils/prisma');
 const { saveFile, deleteFile } = require('../utils/storage');
@@ -119,8 +120,36 @@ router.get('/browse', async (req, res, next) => {
 });
 
 router.get('/', authorize('SUPER_ADMIN'), ctrl.listSchools);
-router.get('/:id', ctrl.getSchool);
-router.get('/:id/stats', ctrl.getSchoolStats);
+
+// ─── SEC-001: GET /:id — public projection for non-members ───────────────────
+// The route stays reachable by any authenticated user (public browse / join-school
+// flow), but the FULL record (settings, contact details, internal flags) is only
+// returned to callers with an ACTIVE SchoolMembership for THIS school (or a
+// legacy SCHOOL_ADMIN whose User.schoolId matches). Non-members receive a
+// public projection — same field set as GET /search plus description/website.
+async function resolveSchoolRecordAccess(req, res, next) {
+  try {
+    const id = req.params.id;
+    const membership = await prisma.schoolMembership.findUnique({
+      where: { userId_schoolId: { userId: req.user.id, schoolId: id } },
+      select: { status: true },
+    }).catch(() => null);
+
+    const isLegacyAdmin = req.user?.role === 'SCHOOL_ADMIN' && (req.user.schoolId === id);
+
+    req.schoolFullRecord = membership?.status === 'ACTIVE' || isLegacyAdmin;
+    return next();
+  } catch (error) { return next(error); }
+}
+router.get('/:id', resolveSchoolRecordAccess, ctrl.getSchool);
+
+// ─── SEC-002: GET /:id/stats — school members only ───────────────────────────
+// Statistics (student/teacher/class/guardian counts) are internal operational
+// data. Any authenticated user must NOT be able to enumerate them. The guard is
+// the same requireSchoolMember used by schoolMembership.routes.js — it resolves
+// the school from req.params.id and requires an ACTIVE SchoolMembership
+// (platform SUPER_ADMIN is always denied school-scoped access).
+router.get('/:id/stats', requireSchoolMember('id'), ctrl.getSchoolStats);
 
 router.post('/',
   authorize('SUPER_ADMIN'),
@@ -301,4 +330,7 @@ router.post('/:id/logo',
   }
 );
 
+// Exported for unit tests (src/tests/unit/school-liveclass-guards.test.js) so the
+// REAL middleware instance mounted on this router can be exercised directly.
 module.exports = router;
+module.exports.resolveSchoolRecordAccess = resolveSchoolRecordAccess;
