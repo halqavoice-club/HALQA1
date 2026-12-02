@@ -231,6 +231,10 @@ describe('SA-FIX-03: deleteRoom — SUPER_ADMIN cannot delete room without being
 
   test('HOST can still delete their own room (unchanged behavior)', async () => {
     asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    // checkVoiceRole([HOST]) middleware requires an active HOST participant record
+    prisma.voiceParticipant.findUnique.mockResolvedValue({
+      userId: HOST_ID, role: 'HOST', isActive: true
+    });
     prisma.voiceParticipant.updateMany = jest.fn().mockResolvedValue({ count: 0 });
     prisma.voiceRoom.update.mockResolvedValue({ ...LIVE_ROOM, deletedAt: new Date() });
     const res = await request(voiceApp)

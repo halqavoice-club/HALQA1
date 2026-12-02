@@ -2,7 +2,7 @@
 const router = require('express').Router();
 const { body } = require('express-validator');
 const validate = require('../middleware/validate');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, authorize } = require('../middleware/auth.middleware');
 const { eduMember, eduStaff } = require('../middleware/educationAuth');
 const multer = require('multer');
 const ctrl = require('../controllers/live-class.controller');

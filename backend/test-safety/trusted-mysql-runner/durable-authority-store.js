@@ -93,12 +93,37 @@ class DurableAuthorityStore {
     }
   }
 
+  /**
+   * fs.renameSync with a bounded retry on transient Windows EPERM/EACCES.
+   * On Windows, renaming over an existing target can briefly fail while
+   * antivirus or the search indexer holds the file. Retrying preserves the
+   * atomic-replace semantics without weakening the MAC/HMAC guarantees.
+   */
+  _atomicRename(tempPath, targetPath) {
+    const MAX_ATTEMPTS = 20;
+    const RETRY_DELAY_MS = 25;
+    let lastError;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        fs.renameSync(tempPath, targetPath);
+        return;
+      } catch (err) {
+        lastError = err;
+        if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err;
+        if (attempt === MAX_ATTEMPTS) break;
+        const until = Date.now() + RETRY_DELAY_MS;
+        while (Date.now() < until) { /* busy-wait: no async context available */ }
+      }
+    }
+    throw lastError;
+  }
+
   _persist() {
     const envelope = { state: this.state, mac: macState(this.state, this.key) };
     const tempPath = `${this.statePath}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`;
     try {
       fs.writeFileSync(tempPath, `${canonical(envelope)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-      fs.renameSync(tempPath, this.statePath);
+      this._atomicRename(tempPath, this.statePath);
     } catch (err) {
       // Clean up temp file on failure, then restore in-memory state from last good disk state
       try { fs.unlinkSync(tempPath); } catch { /* ignore */ }
