@@ -271,6 +271,13 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   'src/tests/integration/student-list.integration.test.js',
   'src/tests/integration/voice.integration.test.js',
   'src/tests/integration/wallet.integration.test.js',
+  // REM-C05: Cross-tenant school isolation integration tests
+  // Verifies that SchoolMembership-based authorization enforces strict tenant
+  // boundaries: School A member cannot access School B data, and SUPER_ADMIN
+  // without SchoolMembership cannot access any school operational data.
+  // Self-guards via IS_SAFE_DB check; skips when DATABASE_URL is not a safe
+  // test database (name must contain test/dev/staging/ci, non-root username).
+  'src/tests/integration/school-isolation.integration.test.js',
   'src/tests/voice-mute-integration.test.js',
   'src/tests/live-class-real-db.test.js',
   'src/tests/payout-concurrency-real-db.test.js',
