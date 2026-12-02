@@ -580,40 +580,68 @@ async function sendMessage(req, res, next) {
       }
     }
 
-    const message = await prisma.directMessage.create({
-      data: {
-        id:             uuidv4(),
-        conversationId: convId,
-        senderId:       meId,
-        receiverId,
-        body:           body ? body.trim() : null,
-        msgType,
-        mediaUrl:       mediaUrl || null,
-        mimeType:       mimeType || null,
-        fileSize:       fileSize ? parseInt(fileSize) : null,
-        fileName:       fileName || null,
-        duration:       duration ? parseInt(duration) : null,
-        width:          width    ? parseInt(width)    : null,
-        height:         height   ? parseInt(height)   : null,
-        thumbnail:      thumbnail || null,
-        // Phase 5: store the entity reference (null for all non-share types)
-        refEntityType:  msgType === 'VOICE_ROOM_SHARE' ? 'VoiceRoom' : null,
-        refEntityId:    msgType === 'VOICE_ROOM_SHARE' ? refEntityId.trim() : null,
-        status:         'SENT',
-        storyId:        storyId || null,
-        replyToId:      replyToId || null,
-        // DM-I-02: store client-provided idempotency key (null if not supplied)
-        clientMsgId:    clientMsgId || null,
-      },
-      include: {
-        sender:    { select: USER_SELECT },
-        replyTo:   { include: { sender: { select: USER_SELECT } } },
-        reactions: true,
-        story:     storyId ? { select: { id: true, type: true, mediaUrl: true, text: true, thumbnail: true, authorId: true } } : false,
-      }
+    // REM-H10: wrap message create + conversation snapshot update in a single
+    // atomic transaction so a mid-write failure cannot leave the conversation
+    // with a stale lastMessageAt or an incremented unread counter but no message.
+    // Socket.IO emit fires AFTER the transaction commits (see below).
+    const mediaPreview = {
+      IMAGE: '📷 Photo', VIDEO: '🎥 Video', GIF: '🎞️ GIF',
+      VOICE: '🎤 Voice message', AUDIO: '🎵 Audio', FILE: '📎 File',
+      // Phase 5: stable generic preview — never stores room title
+      VOICE_ROOM_SHARE: '🎙️ Voice Club',
+    };
+    const lastMessageText = body ? body.trim().slice(0, 100) : (mediaPreview[msgType] ?? '📎 Media');
+    const isA = conv.userAId === meId;
+
+    const message = await prisma.$transaction(async (tx) => {
+      const created = await tx.directMessage.create({
+        data: {
+          id:             uuidv4(),
+          conversationId: convId,
+          senderId:       meId,
+          receiverId,
+          body:           body ? body.trim() : null,
+          msgType,
+          mediaUrl:       mediaUrl || null,
+          mimeType:       mimeType || null,
+          fileSize:       fileSize ? parseInt(fileSize) : null,
+          fileName:       fileName || null,
+          duration:       duration ? parseInt(duration) : null,
+          width:          width    ? parseInt(width)    : null,
+          height:         height   ? parseInt(height)   : null,
+          thumbnail:      thumbnail || null,
+          // Phase 5: store the entity reference (null for all non-share types)
+          refEntityType:  msgType === 'VOICE_ROOM_SHARE' ? 'VoiceRoom' : null,
+          refEntityId:    msgType === 'VOICE_ROOM_SHARE' ? refEntityId.trim() : null,
+          status:         'SENT',
+          storyId:        storyId || null,
+          replyToId:      replyToId || null,
+          // DM-I-02: store client-provided idempotency key (null if not supplied)
+          clientMsgId:    clientMsgId || null,
+        },
+        include: {
+          sender:    { select: USER_SELECT },
+          replyTo:   { include: { sender: { select: USER_SELECT } } },
+          reactions: true,
+          story:     storyId ? { select: { id: true, type: true, mediaUrl: true, text: true, thumbnail: true, authorId: true } } : false,
+        }
+      });
+
+      await tx.dmConversation.update({
+        where: { id: convId },
+        data: {
+          lastMessage:   lastMessageText,
+          lastMessageAt: created.createdAt,
+          lastSenderId:  meId,
+          ...(isA ? { unreadB: { increment: 1 } } : { unreadA: { increment: 1 } })
+        }
+      });
+
+      return created;
     });
 
     // Phase 5: attach authoritative VoiceRoom data for VOICE_ROOM_SHARE messages
+    // (runs after transaction commit — read-only, no atomicity requirement)
     let fullMessage = { ...message };
     if (msgType === 'VOICE_ROOM_SHARE' && message.refEntityId) {
       const roomData = await prisma.voiceRoom.findUnique({
@@ -625,25 +653,6 @@ async function sendMessage(req, res, next) {
       });
       fullMessage.voiceRoomData = roomData ?? null;
     }
-
-    // Update conversation snapshot
-    const mediaPreview = {
-      IMAGE: '📷 Photo', VIDEO: '🎥 Video', GIF: '🎞️ GIF',
-      VOICE: '🎤 Voice message', AUDIO: '🎵 Audio', FILE: '📎 File',
-      // Phase 5: stable generic preview — never stores room title
-      VOICE_ROOM_SHARE: '🎙️ Voice Club',
-    };
-    const lastMessageText = body ? body.trim().slice(0, 100) : (mediaPreview[msgType] ?? '📎 Media');
-    const isA = conv.userAId === meId;
-    await prisma.dmConversation.update({
-      where: { id: convId },
-      data: {
-        lastMessage:   lastMessageText,
-        lastMessageAt: message.createdAt,
-        lastSenderId:  meId,
-        ...(isA ? { unreadB: { increment: 1 } } : { unreadA: { increment: 1 } })
-      }
-    });
 
     // Emit to receiver via existing dm:message event (no new Socket.IO events)
     const io = getIo();

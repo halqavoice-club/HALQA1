@@ -154,6 +154,14 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // called, idempotency (DB + Redis + P2002 race), transaction rollback, and
   // all supported/unsupported event types. No real credentials, no DB, no network.
   'src/tests/unit/stripe-webhook-security.test.js',
+  // REM-H10: DM sendMessage transaction atomicity tests
+  // Justification: Pure unit tests. All Prisma, Redis, and Socket.IO calls are
+  // mocked. Tests 3 acceptance criteria: (1) successful message writes both
+  // directMessage.create and dmConversation.update inside a single
+  // prisma.$transaction; (2) transaction failure rolls back — neither write
+  // persists and the response is not 201; (3) Socket.IO emit is suppressed on
+  // rollback. No real DB, no network, no external services.
+  'src/tests/unit/dm-transaction.test.js',
   'src/tests/tracing.test.js',
   'src/tests/trust-proxy.test.js',
   'src/tests/ui-separation.test.js',
