@@ -207,7 +207,7 @@ describe('Wallet API — /api/v1/wallet/me', () => {
       .send({ email: user.email, password: 'Test1234!' });
 
     const token = loginRes.body.data?.accessToken;
-    if (!token) return; // skip if auth not available
+    expect(token).toBeDefined(); // fails visibly if login prerequisite failed
 
     const res = await request(app)
       .get('/api/v1/wallet/me')

@@ -162,7 +162,7 @@ describe('Auth — refresh token & logout', () => {
   });
 
   it('issues a new access token on refresh', async () => {
-    if (!refreshToken) return; // Redis not available in this env — skip
+    expect(refreshToken).toBeDefined(); // fails visibly if login prerequisite failed
     const res = await request(app)
       .post('/api/v1/auth/refresh')
       .send({ refreshToken });
@@ -171,7 +171,7 @@ describe('Auth — refresh token & logout', () => {
   });
 
   it('clears refresh token cookie on logout', async () => {
-    if (!refreshToken) return;
+    expect(refreshToken).toBeDefined(); // fails visibly if login prerequisite failed
 
     // Logout needs the Bearer token — get it from the login response
     const email2 = testEmail();
@@ -189,7 +189,7 @@ describe('Auth — refresh token & logout', () => {
 
     const accessToken  = loginRes2.body.data?.accessToken;
     const refreshToken2 = loginRes2.body.data?.refreshToken;
-    if (!accessToken) return;
+    expect(accessToken).toBeDefined(); // fails visibly if second login failed
 
     const res = await request(app)
       .post('/api/v1/auth/logout')

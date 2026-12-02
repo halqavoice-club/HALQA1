@@ -126,7 +126,7 @@ describe('Gift — send single gift', () => {
     });
 
     const token = await loginUser(sender.email);
-    if (!token) return; // CI may skip if login unavailable
+    expect(token).toBeDefined(); // fails visibly if login prerequisite failed
 
     const res = await request(app)
       .post(`/api/v1/voice/${room.id}/gifts`)
@@ -158,7 +158,7 @@ describe('Gift — insufficient balance', () => {
     });
 
     const token = await loginUser(sender.email);
-    if (!token) return;
+    expect(token).toBeDefined(); // fails visibly if login prerequisite failed
 
     const res = await request(app)
       .post(`/api/v1/voice/${room.id}/gifts`)
@@ -191,7 +191,7 @@ describe('Gift — idempotent duplicate send', () => {
     });
 
     const token = await loginUser(sender.email);
-    if (!token) return;
+    expect(token).toBeDefined(); // fails visibly if login prerequisite failed
 
     const payload = {
       giftId: gift.id, receiverId: receiver.id, count: 1, idempotencyKey,

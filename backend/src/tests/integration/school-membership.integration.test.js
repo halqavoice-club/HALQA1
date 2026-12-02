@@ -86,7 +86,7 @@ describe('SchoolMembership API — role guard', () => {
       data: { name: `Membership Test School ${uid()}`, slug: `ms-${uid()}`, country: 'US' }
     });
     const token  = await loginUser(user.email);
-    if (!token) return;
+    expect(token).toBeDefined(); // fails visibly if login prerequisite failed
 
     const res = await request(app)
       .post('/api/v1/school-memberships/join')
@@ -108,7 +108,7 @@ describe('SchoolMembership API — role guard', () => {
       data: { name: `Membership Test School ${uid()}`, slug: `ms-${uid()}`, country: 'US' }
     });
     const token = await loginUser(user.email);
-    if (!token) return;
+    expect(token).toBeDefined(); // fails visibly if login prerequisite failed
 
     const res = await request(app)
       .post('/api/v1/school-memberships/join')
