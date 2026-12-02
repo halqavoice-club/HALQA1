@@ -147,6 +147,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/unit/liveclass-microphone-authority.service.test.js',
   'src/tests/unit/post-report-dedup.test.js',
   'src/tests/unit/voice-mic-status.test.js',
+  // REM-C03 / SEC-T01: Stripe webhook signature security tests
+  // Justification: Pure unit tests. All Stripe, Prisma, Redis, and Socket.IO
+  // calls are mocked. Tests 7 security acceptance criteria: missing/tampered
+  // signature rejection, missing secret fails-closed, constructEvent actually
+  // called, idempotency (DB + Redis + P2002 race), transaction rollback, and
+  // all supported/unsupported event types. No real credentials, no DB, no network.
+  'src/tests/unit/stripe-webhook-security.test.js',
   'src/tests/tracing.test.js',
   'src/tests/trust-proxy.test.js',
   'src/tests/ui-separation.test.js',
