@@ -8,7 +8,7 @@ import { showMessage } from 'react-native-flash-message';
 import * as SecureStore from 'expo-secure-store';
 import { useAuthStore } from '@/store/auth.store';
 import { initSocket } from '@/lib/socket';
-import { getAccessToken, getBaseURL, applyURLOverride, API_URL_OVERRIDE_KEY } from '@/lib/api';
+import { getAccessToken, getBaseURL, applyURLOverride, API_URL_OVERRIDE_KEY, clearChallengeToken } from '@/lib/api';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -52,6 +52,16 @@ export default function LoginScreen() {
         router.replace('/(tabs)/feed');
       }
     } catch (err: any) {
+      // ── 2FA challenge ──────────────────────────────────────────────────────
+      // The auth store sets the challenge token in-memory and throws this typed
+      // error. Navigate to the TOTP screen; the challenge token is retrieved
+      // from the in-memory store there (not passed via route params).
+      if (err?.code === 'TWO_FACTOR_REQUIRED') {
+        setLoading(false);
+        router.push('/(auth)/verify-totp' as any);
+        return;
+      }
+
       let msg = 'Login failed. Check your credentials.';
       if (err?.response?.data?.message) {
         msg = err.response.data.message;

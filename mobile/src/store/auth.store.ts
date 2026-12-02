@@ -3,7 +3,7 @@
  */
 import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
-import api, { setAccessToken } from '@/lib/api';
+import api, { setAccessToken, setChallengeToken } from '@/lib/api';
 import { updateSocketToken } from '@/lib/socket';
 
 interface User {
@@ -71,7 +71,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   login: async (email, password) => {
     const res = await api.post('/auth/login', { email, password });
-    const { accessToken, refreshToken, user, mustChangePassword } = res.data.data;
+    const data = res.data.data;
+
+    // ── 2FA gate ──────────────────────────────────────────────────────────────
+    // Backend returns { requiresTOTP: true, challengeToken } when 2FA is enabled.
+    // Store the challenge token in-memory and throw a typed error so the caller
+    // (login screen) can navigate to the TOTP challenge screen.
+    if (data.requiresTOTP) {
+      setChallengeToken(data.challengeToken);
+      const err: any = new Error('TWO_FACTOR_REQUIRED');
+      err.code = 'TWO_FACTOR_REQUIRED';
+      throw err;
+    }
+
+    const { accessToken, refreshToken, user, mustChangePassword } = data;
     setAccessToken(accessToken);
     await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken);
     const enriched = { ...user, name: `${user.firstName} ${user.lastName}`.trim(), avatar: user.avatarUrl ?? undefined };
