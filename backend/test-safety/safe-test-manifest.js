@@ -319,6 +319,15 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   'src/tests/live-class-real-db.test.js',
   'src/tests/payout-concurrency-real-db.test.js',
   'src/tests/phase-c.test.js',
+  // WS7 / FEAT-007: Self-skipping Redis/Socket.IO/BullMQ suites
+  // BLOCKED: require an isolated Redis instance at ISOLATED_REDIS_URL
+  // (default redis://127.0.0.1:6390 — never 6379). Suites self-skip with an
+  // explicit BLOCKED reason when that port is unreachable. When the isolated
+  // instance is running they execute for real against it. See:
+  // .agents/tasks/halqa-production-remediation/redis-isolation-feasibility.md
+  'src/tests/integration/redis-integration.integration.test.js',
+  'src/tests/integration/socketio-integration.integration.test.js',
+  'src/tests/integration/bullmq-integration.integration.test.js',
 ]);
 
 module.exports = { SAFE_UNIT_TESTS, DESTRUCTIVE_TESTS };
