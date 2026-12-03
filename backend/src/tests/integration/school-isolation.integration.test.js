@@ -137,7 +137,7 @@ beforeAll(async () => {
     data: {
       userId: studentAUser.id,
       schoolId: schoolA.id,
-      admissionNumber: `A-${uid()}`,
+      studentId: `A-${uid()}`,
     },
   });
   await prisma.schoolMembership.create({
@@ -187,7 +187,7 @@ beforeAll(async () => {
     data: {
       userId: studentBUser.id,
       schoolId: schoolB.id,
-      admissionNumber: `B-${uid()}`,
+      studentId: `B-${uid()}`,
     },
   });
   await prisma.schoolMembership.create({
@@ -329,9 +329,11 @@ describeOrSkip('School isolation — SUPER_ADMIN without SchoolMembership cannot
   });
 
   it('GET /api/v1/attendance returns 403 for SUPER_ADMIN with no SchoolMembership', async () => {
-    const isoDate = new Date().toISOString().slice(0, 10);
+    // Use the real attendance read route (GET /api/v1/attendance root does not exist).
+    // /attendance/analytics is eduMember-guarded, so a SUPER_ADMIN with no
+    // SchoolMembership must be rejected before reaching the controller.
     const res = await request(app)
-      .get(`/api/v1/attendance?schoolId=${schoolA.id}&date=${isoDate}`)
+      .get(`/api/v1/attendance/analytics`)
       .set('Authorization', `Bearer ${superAdminToken}`)
       .set('x-school-id', schoolA.id);
 
