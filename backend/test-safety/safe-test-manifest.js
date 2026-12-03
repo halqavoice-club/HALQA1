@@ -307,6 +307,14 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   // (message + conversation metadata) with a scoped MariaDB trigger for
   // failure injection, plus real socket.io-client 'dm:message' verification.
   'src/tests/integration/dm-transaction.integration.test.js',
+  // WS6 / EV-5.6: Stripe webhook signature + idempotency integration tests
+  // Self-guards via IS_SAFE_DB check; runs only against 3307 test MariaDB.
+  // Tests all 11 cases: signature rejection (cases 1-4), event handling (5-8),
+  // DB transaction failure rollback (case 9), wallet-unchanged on rejection
+  // (case 10), and exactly-once wallet credit proof (case 11).
+  // No production Stripe secret used; events signed with per-run crypto-random
+  // test webhook secret via stripe.webhooks.generateTestHeaderString.
+  'src/tests/integration/stripe-webhook.integration.test.js',
   'src/tests/voice-mute-integration.test.js',
   'src/tests/live-class-real-db.test.js',
   'src/tests/payout-concurrency-real-db.test.js',
