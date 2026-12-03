@@ -1846,19 +1846,37 @@ describe('Room-member remediation — block/unblock, P1 auth, MED-1/2, race', fu
   test('Audit log: block creates an audit record', async function () {
     var freshUser = await createUser({ role: 'MEMBER', schoolId: null });
     try {
+      // EV-5.4 FIX (determinism): earlier member operations in this file also
+      // write audit rows for (rmHost, rmRoom), so "latest row" is order- and
+      // timing-dependent. Scope the assertion to rows created by THIS test
+      // (createdAt >= t0) and identify this test's own MEMBER_BLOCKED row by
+      // its targetUserId — no weaker than the original assertion, and immune
+      // to interleaved MEMBER_REMOVED/MEMBER_UNBLOCKED writes.
+      var t0 = new Date(Date.now() - 2000);
       await joinRoom(rmRoom.id, tok(freshUser));
-      await request(app)
+      var blockRes = await request(app)
         .patch('/api/v1/voice/' + rmRoom.id + '/members/' + freshUser.id + '/block')
         .set('Authorization', tok(rmHost));
+      expect(blockRes.status).toBe(200);
 
-      var log = await prisma.auditLog.findFirst({
-        where: { userId: rmHost.id, entity: 'VoiceRoom', entityId: rmRoom.id },
-        orderBy: { createdAt: 'desc' }
+      var logs = await prisma.auditLog.findMany({
+        where: {
+          userId: rmHost.id,
+          entity: 'VoiceRoom',
+          entityId: rmRoom.id,
+          createdAt: { gte: t0 }
+        }
       });
-      expect(log).not.toBeNull();
-      // newValues may be a parsed object or a JSON string depending on DB driver
-      var vals = typeof log.newValues === 'string' ? JSON.parse(log.newValues) : log.newValues;
-      expect(vals?.action).toBe('MEMBER_BLOCKED');
+      expect(logs.length).toBeGreaterThan(0);
+      var blockedRows = logs.filter(function (row) {
+        var vals = typeof row.newValues === 'string' ? JSON.parse(row.newValues) : row.newValues;
+        return vals?.action === 'MEMBER_BLOCKED' && vals?.targetUserId === freshUser.id;
+      });
+      expect(blockedRows.length).toBe(1);
+      var row = blockedRows[0];
+      expect(row.entityId).toBe(rmRoom.id);
+      expect(row.userId).toBe(rmHost.id);
+      expect(row.createdAt).toBeTruthy();
     } finally {
       await prisma.voiceRoomMember.updateMany({
         where: { roomId: rmRoom.id, userId: freshUser.id },
