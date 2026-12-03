@@ -593,7 +593,16 @@ async function sendMessage(req, res, next) {
     const lastMessageText = body ? body.trim().slice(0, 100) : (mediaPreview[msgType] ?? '📎 Media');
     const isA = conv.userAId === meId;
 
-    const message = await prisma.$transaction(async (tx) => {
+    // WS5 / DM-CNC-01: concurrent sends to the same conversation can deadlock
+    // (both transactions hold direct_messages index locks, then contend on the
+    // dm_conversations row). Prisma surfaces this as P2034 ("write conflict or
+    // a deadlock. Please retry your transaction"). Per Prisma's documented
+    // guidance, retry the transaction a bounded number of times with a short
+    // backoff. Only P2034 is retried — any other failure (including the
+    // rollback scenarios) propagates unchanged.
+    const runDmTransaction = async (attempt) => {
+      try {
+        return await prisma.$transaction(async (tx) => {
       const created = await tx.directMessage.create({
         data: {
           id:             uuidv4(),
@@ -638,7 +647,17 @@ async function sendMessage(req, res, next) {
       });
 
       return created;
-    });
+      });
+      } catch (txErr) {
+        if (txErr?.code === 'P2034' && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+          return runDmTransaction(attempt + 1);
+        }
+        throw txErr;
+      }
+    };
+
+    const message = await runDmTransaction(0);
 
     // Phase 5: attach authoritative VoiceRoom data for VOICE_ROOM_SHARE messages
     // (runs after transaction commit — read-only, no atomicity requirement)

@@ -75,8 +75,8 @@ describe('approved unit-mode PrismaClient construction guard', () => {
 
     expect(() => auditClassification(discovered)).not.toThrow();
     expect(SAFE_UNIT_TESTS).toHaveLength(203); // 201 prior +2: unit/school-liveclass-guards.test.js and unit/e2e-send-dm.test.js (post-audit fixes — SEC-001/SEC-002/SEC-006 and Detox DM fixture, final audit blockers 3+5)
-    expect(DESTRUCTIVE_TESTS).toHaveLength(24); // +1: social-block-http.integration.test.js (SOC-024, premerge-blockers), +1: integration/school-isolation.integration.test.js (REM-C05)
-    expect(discovered).toHaveLength(227); // 203 safe + 24 destructive
+    expect(DESTRUCTIVE_TESTS).toHaveLength(25); // +1: social-block-http.integration.test.js (SOC-024, premerge-blockers), +1: integration/school-isolation.integration.test.js (REM-C05), +1: integration/dm-transaction.integration.test.js (WS5/EV-5.6)
+    expect(discovered).toHaveLength(228); // 203 safe + 25 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

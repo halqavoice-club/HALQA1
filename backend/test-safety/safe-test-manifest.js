@@ -301,6 +301,12 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   // Self-guards via IS_SAFE_DB check; skips when DATABASE_URL is not a safe
   // test database (name must contain test/dev/staging/ci, non-root username).
   'src/tests/integration/school-isolation.integration.test.js',
+  // WS5 / EV-5.6: DM sendMessage transaction atomicity integration tests
+  // Self-guards via IS_SAFE_DB check (same pattern as school-isolation);
+  // runs only against the 3307 test MariaDB. Verifies the REM-H10 $transaction
+  // (message + conversation metadata) with a scoped MariaDB trigger for
+  // failure injection, plus real socket.io-client 'dm:message' verification.
+  'src/tests/integration/dm-transaction.integration.test.js',
   'src/tests/voice-mute-integration.test.js',
   'src/tests/live-class-real-db.test.js',
   'src/tests/payout-concurrency-real-db.test.js',
