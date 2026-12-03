@@ -401,14 +401,17 @@ describe('AUDIT-FIX: SUPER_ADMIN voice room isolation', () => {
     expect(src).toMatch(/SUPER_ADMIN.*cannot send gifts/i);
   });
 
-  test('endRoom requires SUPER_ADMIN (permanent room contract)', () => {
+  test('endRoom requires the host of THIS room (WS3 / EV-5.2 decision)', () => {
     const src = fs.readFileSync(CONTROLLER_PATH, 'utf8');
     const fnStart = src.indexOf('async function endRoom');
     const fnEnd   = src.indexOf('async function', fnStart + 1);
     const fnBody  = src.slice(fnStart, fnEnd);
 
-    expect(fnBody).toMatch(/SUPER_ADMIN/);
-    expect(fnBody).toMatch(/permanent|platform admin/i);
+    // WS3 / EV-5.2: ordinary room-ending is HOST-authorized (host of this room)
+    expect(fnBody).toMatch(/VOICE_ROLES\.HOST/);
+    expect(fnBody).toMatch(/room\.hostId\s*!==\s*userId/);
+    // SUPER_ADMIN platform moderation lives on the dedicated platform routes
+    expect(fnBody).not.toMatch(/permanent/i);
   });
 });
 

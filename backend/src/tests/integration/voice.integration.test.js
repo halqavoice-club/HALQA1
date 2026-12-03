@@ -154,11 +154,11 @@ describe('Voice — auth gates', function () {
 });
 
 // ─── ROOM LIFECYCLE ───────────────────────────────────────────────────────────
-// CONTRACT (current production):
-//   - MEMBER/HOST calling END → 403 ("Rooms are permanent...")
-//   - Only SUPER_ADMIN can archive (end) a room
+// CONTRACT (WS3 / EV-5.2 decision):
+//   - HOST of the room calling END → 200 (ordinary room-ending, HOST-authorized)
+//   - Non-host participants (AUDIENCE/SPEAKER/MODERATOR) END → 403
+//   - SUPER_ADMIN uses PATCH /:id/platform-end | /platform-archive (audited)
 //   - ENDED room join → 400 "Room already archived"
-//   - Non-authorized user END → 403 (same as host)
 describe('Voice — room lifecycle', function () {
   let room;
 
@@ -182,29 +182,27 @@ describe('Voice — room lifecycle', function () {
     expect(res.status).toBe(200);
   });
 
-  // RC-01: MEMBER/HOST cannot end a room — rooms are permanent.
-  // Only SUPER_ADMIN can archive (end) a room.
-  // This test verifies the security boundary: host is denied, room remains LIVE.
-  test('host attempting END → 403, room remains LIVE (permanent-room contract)', async function () {
+  // RC-01 (superseded by WS3 / EV-5.2): HOST CAN end their own room via
+  // PATCH /:id/end. SUPER_ADMIN platform terminations use the dedicated
+  // /platform-end and /platform-archive routes.
+  test('host can END their own room → 200, room ENDED (WS3 decision)', async function () {
     const endRes = await request(app)
       .patch(`/api/v1/voice/${room.id}/end`)
       .set('Authorization', tok(host));
-    expect(endRes.status).toBe(403);
-    expect(endRes.body.success).toBe(false);
-    // Room must still be LIVE — the 403 must not have side-effected room state
+    expect(endRes.status).toBe(200);
+    expect(endRes.body.success).toBe(true);
+    // Room must now be ENDED (terminal)
     const dbRoom = await prisma.voiceRoom.findUnique({
       where: { id: room.id },
       select: { status: true }
     });
-    expect(dbRoom.status).toBe('LIVE');
+    expect(dbRoom.status).toBe('ENDED');
   });
 
-  // RC-02 / Phase 4: Test ENDED-room join without calling the host END endpoint.
-  // We set status to ENDED directly in the DB (legitimate persisted state)
-  // then verify the real join endpoint returns 400.
+  // RC-02 / Phase 4: Test ENDED-room join. The host ended the room in the
+  // previous test; the persisted ENDED state is a legitimate production state.
   test('cannot join an ENDED room — join returns 400 "archived"', async function () {
-    // Set room to ENDED directly in DB — this is a legitimate persisted production state.
-    // We do NOT call the end API (host is not authorized) but the DB state is valid.
+    // Room was ended by the host in the previous test — ensure terminal state.
     await prisma.voiceRoom.update({
       where: { id: room.id },
       data: { status: 'ENDED', endedAt: new Date() }
@@ -613,19 +611,25 @@ describe('Voice — role management', function () {
 
 // ─── LIVEKIT TOKEN ────────────────────────────────────────────────────────────
 describe('Voice — LiveKit token', function () {
-  let lkRoom;
+  let lkRoom, lkMember;
 
   beforeAll(async function () {
     const res = await createRoom(tok(host));
     lkRoom = res.body.data;
-    await joinRoom(lkRoom.id, tok(memberA));
+    // V-04/EV-5.3 FIX: dedicated fresh participant — the shared `memberA`
+    // has exhausted the joinRateLimiter (10 joins/60s) by this point in the
+    // suite, so its joinRoom() returns 429 without creating a participant and
+    // the token test would 403 as a non-participant.
+    lkMember = await createUser({ role: 'MEMBER', schoolId: null });
+    const jr = await joinRoom(lkRoom.id, tok(lkMember));
+    expect(jr.status).toBe(200);
   }, 30000);
 
   afterAll(async function () {
     // V-04 FIX: Leave the room via the application API before deleting it.
-    // Without this, the global `host` and `memberA` participant rows remain
+    // Without this, the global `host` and `lkMember` participant rows remain
     // isActive=true (until the cascade delete) and the one-active-room rule
-    // blocks createRoom() in subsequent suites that reuse `host` or `memberA`.
+    // blocks createRoom() in subsequent suites that reuse `host`.
     if (lkRoom) {
       await request(app)
         .post(`/api/v1/voice/${lkRoom.id}/leave`)
@@ -633,16 +637,17 @@ describe('Voice — LiveKit token', function () {
         .catch(() => {});
       await request(app)
         .post(`/api/v1/voice/${lkRoom.id}/leave`)
-        .set('Authorization', tok(memberA))
+        .set('Authorization', tok(lkMember))
         .catch(() => {});
       await prisma.voiceRoom.delete({ where: { id: lkRoom.id } }).catch(() => {});
     }
+    if (lkMember) await prisma.user.delete({ where: { id: lkMember.id } }).catch(() => {});
   }, 20000);
 
   test('active participant gets a LiveKit token', async function () {
     const res = await request(app)
       .post(`/api/v1/voice/${lkRoom.id}/livekit-token`)
-      .set('Authorization', tok(memberA));
+      .set('Authorization', tok(lkMember));
     // 200 if LiveKit is configured, 503 if not (CI without LiveKit)
     expect([200, 503]).toContain(res.status);
     if (res.status === 200) {
@@ -800,40 +805,324 @@ describe('Voice — IDOR security', function () {
   });
 });
 
-// ─── SUPER_ADMIN scope ────────────────────────────────────────────────────────
+// ─── SUPER_ADMIN scope (WS3 / EV-5.2) ────────────────────────────────────────
+// AUTHORITATIVE PRODUCT DECISION:
+//   SUPER_ADMIN may end or archive any Voice Club room as a distinct platform
+//   moderation action via PATCH /:id/platform-end and /:id/platform-archive.
+//   SUPER_ADMIN must NOT use the ordinary PATCH /:id/end (403 — non-participant).
+//   SUPER_ADMIN never gains speaker/seat/mic privileges.
 describe('Voice — SUPER_ADMIN scope', function () {
-  let superAdmin, saRoom;
+  let superAdmin, schoolAdmin, saRoom, saHost, speakerUser, audienceUser, modUser;
 
   beforeAll(async function () {
-    superAdmin = await createUser({ role: 'SUPER_ADMIN', schoolId: null });
-    const res = await createRoom(tok(host));
+    superAdmin  = await createUser({ role: 'SUPER_ADMIN', schoolId: null });
+    schoolAdmin = await createUser({ role: 'SCHOOL_ADMIN', schoolId: null });
+    // Dedicated host for saRoom — never the global `host`, so the
+    // one-active-room rule cannot 409 later createRoom(tok(host)) calls and
+    // the joinRateLimiter cannot exhaust the shared fixture users.
+    saHost = await createUser({ role: 'MEMBER', schoolId: null });
+    const res = await createRoom(tok(saHost));
+    expect(res.status).toBe(201);
     saRoom = res.body.data;
-    await joinRoom(saRoom.id, tok(memberA));
-  }, 30000);
+    speakerUser  = await createUser({ role: 'MEMBER', schoolId: null });
+    audienceUser = await createUser({ role: 'MEMBER', schoolId: null });
+    modUser      = await createUser({ role: 'MEMBER', schoolId: null });
+    await joinRoom(saRoom.id, tok(speakerUser));
+    await joinRoom(saRoom.id, tok(audienceUser));
+    await joinRoom(saRoom.id, tok(modUser));
+  }, 60000);
 
   afterAll(async function () {
-    if (saRoom)     await prisma.voiceRoom.delete({ where: { id: saRoom.id } }).catch(() => {});
-    if (superAdmin) await prisma.user.delete({ where: { id: superAdmin.id } }).catch(() => {});
-  }, 20000);
+    if (saRoom)      await prisma.voiceRoom.delete({ where: { id: saRoom.id } }).catch(() => {});
+    if (superAdmin)  await prisma.user.delete({ where: { id: superAdmin.id } }).catch(() => {});
+    if (schoolAdmin) await prisma.user.delete({ where: { id: schoolAdmin.id } }).catch(() => {});
+    if (saHost)      await prisma.user.delete({ where: { id: saHost.id } }).catch(() => {});
+    if (speakerUser) await prisma.user.delete({ where: { id: speakerUser.id } }).catch(() => {});
+    if (audienceUser) await prisma.user.delete({ where: { id: audienceUser.id } }).catch(() => {});
+    if (modUser)     await prisma.user.delete({ where: { id: modUser.id } }).catch(() => {});
+  }, 30000);
 
-  test('SUPER_ADMIN can end any room (platform administration)', async function () {
-    const res = await request(app)
-      .patch(`/api/v1/voice/${saRoom.id}/end`)
-      .set('Authorization', tok(superAdmin));
-    // SUPER_ADMIN IS allowed to end rooms (platform admin)
-    expect(res.status).toBe(200);
+  // ── Positive: HOST ends own room ────────────────────────────────────────────
+  test('HOST can end their own room via PATCH /:id/end → 200', async function () {
+    // Isolated fixture — fresh host, fresh room
+    const myHost = await createUser({ role: 'MEMBER', schoolId: null });
+    const r = await createRoom(tok(myHost));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+
+    const endRes = await request(app)
+      .patch(`/api/v1/voice/${rId}/end`)
+      .set('Authorization', tok(myHost));
+    expect(endRes.status).toBe(200);
+    expect(endRes.body.success).toBe(true);
+
+    // DB confirms ENDED
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
+    expect(dbRoom.status).toBe('ENDED');
+
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+    await prisma.user.delete({ where: { id: myHost.id } }).catch(() => {});
   });
 
-  test('SUPER_ADMIN cannot kick without being a room participant', async function () {
-    // Create new room to test
+  // ── Positive: SUPER_ADMIN platform-end ─────────────────────────────────────
+  test('SUPER_ADMIN platform-end → 200 AND audit_logs row exists', async function () {
     const r = await createRoom(tok(host));
-    await joinRoom(r.body.data.id, tok(memberA));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+    // Dedicated joiner (fresh user) — the shared memberA is join-rate-limited
+    // and possibly still active in an earlier suite's room at this point.
+    const joiner = await createUser({ role: 'MEMBER', schoolId: null });
+    const jr = await joinRoom(rId, tok(joiner));
+    expect(jr.status).toBe(200);
+
+    const endRes = await request(app)
+      .patch(`/api/v1/voice/${rId}/platform-end`)
+      .set('Authorization', tok(superAdmin))
+      .send({ reason: 'Integration test platform-end' });
+    expect(endRes.status).toBe(200);
+    expect(endRes.body.success).toBe(true);
+    expect(endRes.body.data).toHaveProperty('auditPersisted', true);
+
+    // DB: room is ENDED
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
+    expect(dbRoom.status).toBe('ENDED');
+
+    // DB: audit_logs row exists with correct shape
+    const auditRow = await prisma.auditLog.findFirst({
+      where: { userId: superAdmin.id, entity: 'VoiceRoom', entityId: rId },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(auditRow).not.toBeNull();
+    const vals = typeof auditRow.newValues === 'string'
+      ? JSON.parse(auditRow.newValues) : auditRow.newValues;
+    expect(vals.action).toBe('PLATFORM_ROOM_ENDED');
+    expect(vals.reason).toBe('Integration test platform-end');
+    expect(vals.roomId).toBe(rId);
+    expect(typeof vals.timestamp).toBe('string');
+
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+    await prisma.user.delete({ where: { id: joiner.id } }).catch(() => {});
+  });
+
+  // ── Positive: SUPER_ADMIN platform-archive ─────────────────────────────────
+  test('SUPER_ADMIN platform-archive → 200 AND audit_logs row with PLATFORM_ROOM_ARCHIVED', async function () {
+    const archHost = await createUser({ role: 'MEMBER', schoolId: null });
+    const r = await createRoom(tok(archHost));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+
+    const archRes = await request(app)
+      .patch(`/api/v1/voice/${rId}/platform-archive`)
+      .set('Authorization', tok(superAdmin))
+      .send({ reason: 'Integration test platform-archive' });
+    expect(archRes.status).toBe(200);
+    expect(archRes.body.success).toBe(true);
+    expect(archRes.body.data).toHaveProperty('auditPersisted', true);
+
+    // DB: room is ENDED
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
+    expect(dbRoom.status).toBe('ENDED');
+
+    // DB: audit_logs row exists with correct shape
+    const auditRow = await prisma.auditLog.findFirst({
+      where: { userId: superAdmin.id, entity: 'VoiceRoom', entityId: rId },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(auditRow).not.toBeNull();
+    const vals = typeof auditRow.newValues === 'string'
+      ? JSON.parse(auditRow.newValues) : auditRow.newValues;
+    expect(vals.action).toBe('PLATFORM_ROOM_ARCHIVED');
+    expect(vals.reason).toBe('Integration test platform-archive');
+
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+    await prisma.user.delete({ where: { id: archHost.id } }).catch(() => {});
+  });
+
+  // ── Negative: SUPER_ADMIN platform-end without reason → 400 ────────────────
+  test('SUPER_ADMIN platform-end without reason → 400', async function () {
+    const r = await createRoom(tok(host));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+
     const res = await request(app)
-      .delete(`/api/v1/voice/${r.body.data.id}/kick/${memberA.id}`)
-      .set('Authorization', tok(superAdmin));
-    // Not an active participant → 403
+      .patch(`/api/v1/voice/${rId}/platform-end`)
+      .set('Authorization', tok(superAdmin))
+      .send({});
+    expect(res.status).toBe(400);
+
+    // Room must be untouched
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
+    expect(dbRoom.status).not.toBe('ENDED');
+
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+  });
+
+  // ── Negative: AUDIENCE (non-host participant) → 403 on /end ────────────────
+  test('AUDIENCE participant cannot end room via PATCH /:id/end → 403', async function () {
+    const res = await request(app)
+      .patch(`/api/v1/voice/${saRoom.id}/end`)
+      .set('Authorization', tok(audienceUser));
     expect(res.status).toBe(403);
+  });
+
+  // ── Negative: SPEAKER cannot end room via /end ─────────────────────────────
+  test('SPEAKER cannot end room via PATCH /:id/end → 403', async function () {
+    // Promote speakerUser to SPEAKER first (room host authorizes)
+    await request(app)
+      .patch(`/api/v1/voice/${saRoom.id}/promote`)
+      .set('Authorization', tok(saHost))
+      .send({ targetUserId: speakerUser.id, role: 'SPEAKER' });
+
+    const res = await request(app)
+      .patch(`/api/v1/voice/${saRoom.id}/end`)
+      .set('Authorization', tok(speakerUser));
+    expect(res.status).toBe(403);
+  });
+
+  // ── Negative: MODERATOR cannot exceed existing permissions ────────────────
+  test('MODERATOR cannot end room via PATCH /:id/end → 403', async function () {
+    // Assign modUser as MODERATOR of saRoom (room host authorizes)
+    const assignRes = await request(app)
+      .post(`/api/v1/voice/${saRoom.id}/moderator/${modUser.id}`)
+      .set('Authorization', tok(saHost));
+    expect([200, 404]).toContain(assignRes.status); // 404 if not SPEAKER-eligible
+    if (assignRes.status === 404) {
+      // Promote to SPEAKER first, then assign
+      await prisma.voiceParticipant.update({
+        where: { roomId_userId: { roomId: saRoom.id, userId: modUser.id } },
+        data: { role: 'SPEAKER', isMuted: false },
+      });
+      const retry = await request(app)
+        .post(`/api/v1/voice/${saRoom.id}/moderator/${modUser.id}`)
+        .set('Authorization', tok(saHost));
+      expect(retry.status).toBe(200);
+    }
+
+    const res = await request(app)
+      .patch(`/api/v1/voice/${saRoom.id}/end`)
+      .set('Authorization', tok(modUser));
+    expect(res.status).toBe(403);
+  });
+
+  // ── Negative: HOST of ANOTHER room cannot end this room ───────────────────
+  // The one-active-room rule prevents a HOST from ever being a participant in
+  // a second room, so otherHost (host of their own room, not a participant
+  // here) must be rejected by the route guard.
+  test('HOST-of-another-room (not this room\'s host) cannot end via PATCH /:id/end → 403', async function () {
+    const otherHost = await createUser({ role: 'MEMBER', schoolId: null });
+    const r = await createRoom(tok(otherHost));
+    expect(r.status).toBe(201);
+
+    const res = await request(app)
+      .patch(`/api/v1/voice/${saRoom.id}/end`)
+      .set('Authorization', tok(otherHost));
+    expect(res.status).toBe(403);
+
+    // saRoom must still be LIVE — the 403 had no side effects
+    const dbRoom = await prisma.voiceRoom.findUnique({
+      where: { id: saRoom.id }, select: { status: true },
+    });
+    expect(dbRoom.status).toBe('LIVE');
+
     await prisma.voiceRoom.delete({ where: { id: r.body.data.id } }).catch(() => {});
+    await prisma.user.delete({ where: { id: otherHost.id } }).catch(() => {});
+  });
+
+  // ── Negative: SUPER_ADMIN via legacy /end → 403 (non-participant) ───────────
+  test('SUPER_ADMIN via legacy PATCH /:id/end → 403 (not a participant)', async function () {
+    const r = await createRoom(tok(host));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+
+    const res = await request(app)
+      .patch(`/api/v1/voice/${rId}/end`)
+      .set('Authorization', tok(superAdmin));
+    // SUPER_ADMIN is not a VoiceParticipant → checkVoiceRole([HOST]) returns 403
+    expect(res.status).toBe(403);
+
+    // Room must remain untouched
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
+    expect(dbRoom.status).toBe('LIVE');
+
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+  });
+
+  // ── Negative: SCHOOL_ADMIN platform-end → 403 ──────────────────────────────
+  test('SCHOOL_ADMIN platform-end → 403 (school membership does not grant platform moderation)', async function () {
+    const r = await createRoom(tok(host));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+
+    const res = await request(app)
+      .patch(`/api/v1/voice/${rId}/platform-end`)
+      .set('Authorization', tok(schoolAdmin))
+      .send({ reason: 'Should not work' });
+    expect(res.status).toBe(403);
+
+    // Room must remain untouched
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
+    expect(dbRoom.status).toBe('LIVE');
+
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+  });
+
+  // ── Negative: SUPER_ADMIN cannot kick without being a room participant ───────
+  test('SUPER_ADMIN cannot kick without being a room participant → 403', async function () {
+    const r = await createRoom(tok(host));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+    const joiner = await createUser({ role: 'MEMBER', schoolId: null });
+    const jr = await joinRoom(rId, tok(joiner));
+    expect(jr.status).toBe(200);
+
+    const res = await request(app)
+      .delete(`/api/v1/voice/${rId}/kick/${joiner.id}`)
+      .set('Authorization', tok(superAdmin));
+    // Not an active participant → 403 (no speaker/seat/mic privileges gained)
+    expect(res.status).toBe(403);
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+    await prisma.user.delete({ where: { id: joiner.id } }).catch(() => {});
+  });
+
+  // ── Fault injection: auditPersisted:false when audit write fails ────────────
+  // Self-skips when HALQA_AUDIT_FAULT_INJECTION env var is not injectable
+  // in this runner (Jest --runInBand shares the same process, so we can safely
+  // set and restore process.env within the test).
+  test('with HALQA_AUDIT_FAULT_INJECTION=1, platform-end returns 200 with auditPersisted:false', async function () {
+    const r = await createRoom(tok(host));
+    expect(r.status).toBe(201);
+    const rId = r.body.data.id;
+    const joiner = await createUser({ role: 'MEMBER', schoolId: null });
+    const jr = await joinRoom(rId, tok(joiner));
+    expect(jr.status).toBe(200);
+
+    const prevVal = process.env.HALQA_AUDIT_FAULT_INJECTION;
+    process.env.HALQA_AUDIT_FAULT_INJECTION = '1';
+    let res;
+    try {
+      res = await request(app)
+        .patch(`/api/v1/voice/${rId}/platform-end`)
+        .set('Authorization', tok(superAdmin))
+        .send({ reason: 'Fault injection test' });
+    } finally {
+      // Always restore, even on assertion failure
+      if (prevVal === undefined) {
+        delete process.env.HALQA_AUDIT_FAULT_INJECTION;
+      } else {
+        process.env.HALQA_AUDIT_FAULT_INJECTION = prevVal;
+      }
+    }
+    // Platform action must succeed (200) even when audit write fails
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data).toHaveProperty('auditPersisted', false);
+
+    // Room is still ENDED (the lifecycle ran; only the audit failed)
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
+    expect(dbRoom.status).toBe('ENDED');
+
+    await prisma.voiceRoom.delete({ where: { id: rId } }).catch(() => {});
+    await prisma.user.delete({ where: { id: joiner.id } }).catch(() => {});
   });
 });
 
@@ -1655,28 +1944,27 @@ describe('Permanent room lifecycle — IDLE rooms remain joinable', function () 
     expect(count).toBe(1);                         // test 10
   });
 
-  // ── Test 11/12: Explicit endRoom still terminates permanently ──────────────
+  // ── Test 11/12: Explicit endRoom terminates permanently (WS3 decision) ──────
   test('Explicit endRoom changes LIVE → ENDED (terminal)', async function () {
     // Create a fresh room to avoid interfering with the IDLE room above
     var r = await createRoom(tok(plHost), { title: 'EndRoom Test ' + uid() });
     var endRoomId = r.body.data.id;
     await joinRoom(endRoomId, tok(plUser));
 
-    // Test 11: endRoom requires SUPER_ADMIN (permanent-room contract)
-    // MEMBER/HOST attempting to end a permanent room receives 403
+    // Test 11: plHost is the HOST of this room — WS3 decision: HOST CAN end.
     var endRes = await request(app)
       .patch('/api/v1/voice/' + endRoomId + '/end')
       .set('Authorization', tok(plHost));
-    expect(endRes.status).toBe(403);
-    expect(endRes.body.message).toMatch(/permanent|platform admin/i);
+    expect(endRes.status).toBe(200);
+    expect(endRes.body.success).toBe(true);
 
-    // Verify room is still LIVE (not ended) after failed endRoom attempt
+    // Verify room is ENDED
     var dbRoom = await prisma.voiceRoom.findUnique({
       where: { id: endRoomId },
       select: { status: true, endedAt: true }
     });
-    expect(dbRoom.status).toBe('LIVE');
-    expect(dbRoom.endedAt).toBeNull();
+    expect(dbRoom.status).toBe('ENDED');
+    expect(dbRoom.endedAt).not.toBeNull();
 
     // Cleanup
     await prisma.voiceRoom.delete({ where: { id: endRoomId } }).catch(function () {});

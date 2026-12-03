@@ -184,13 +184,19 @@ function reqRes(overrides = {}) {
     query:  overrides.query  || {},
     body:   overrides.body   || {},
     user: {
-      id:        overrides.userId    || ADMIN_ID,
+      id:        overrides.userId    || 'host-1',
       role:      overrides.role      || 'SUPER_ADMIN',
       schoolId:  overrides.schoolId  || 'school-1',
-      firstName: overrides.firstName || 'Admin',
+      firstName: overrides.firstName || 'Host',
       lastName:  overrides.lastName  || 'User',
     },
   };
+  // WS3 / EV-5.2: endRoom is HOST-of-this-room authorized. The route guard
+  // (checkVoiceRole([HOST])) normally attaches req.voiceParticipant; unit
+  // tests simulate it. Default = the room's own host (hostId 'host-1').
+  req.voiceParticipant = overrides.voiceParticipant !== undefined
+    ? overrides.voiceParticipant
+    : { role: 'HOST', isActive: true };
   const res  = {};
   const next = jest.fn();
   return { req, res, next };
@@ -306,14 +312,15 @@ describe('INV-001-7C corrections', () => {
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  // Test 4: sfuRetry=true on HOST endRoom route returns 403
+  // Test 4: sfuRetry on ENDED room via /end returns 400 (platform route owns it)
   // ══════════════════════════════════════════════════════════════════════════
-  it('4. sfuRetry=true on HOST endRoom route returns 403 (not SUPER_ADMIN)', async () => {
+  it('4. sfuRetry=true on ENDED room via /end → 400 (platform route owns the retry)', async () => {
     prisma.voiceRoom.findUnique.mockResolvedValue(baseRoom({ status: 'ENDED' }));
-    const { req, res, next } = reqRes({ role: 'HOST', query: { sfuRetry: 'true' } });
+    const { req, res, next } = reqRes({ query: { sfuRetry: 'true' } });
     await voice.endRoom(req, res, next);
 
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toBe('Room already archived');
     expect(lifecycleService.terminateVoiceRoom).not.toHaveBeenCalled();
   });
 
@@ -544,7 +551,7 @@ describe('INV-001-7C corrections', () => {
       roomDeleted: true, notConfigured: false, cleanupMode: 'room_delete',
     });
 
-    const { req, res, next } = reqRes({ userId: ADMIN_ID });
+    const { req, res, next } = reqRes(); // default = room's own host (host-1)
     process.env.LIVEKIT_API_KEY    = 'key';
     process.env.LIVEKIT_API_SECRET = 'sec';
 

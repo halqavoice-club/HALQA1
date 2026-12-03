@@ -86,6 +86,11 @@ const {
 const {
   sendMicOffer, acceptMicOffer, declineMicOffer, cancelMicOffer
 } = require('../controllers/voice-mic.controller');
+// WS3 / EV-5.2 — SUPER_ADMIN platform-level Voice Club moderation
+const {
+  platformEndRoom, platformArchiveRoom
+} = require('../controllers/voice-platform-moderation.controller');
+const { platformVoiceModeration } = require('../middleware/platformVoiceModeration.middleware');
 const rateLimit = require('express-rate-limit');
 const {
   sendGift, sendGiftToAll, getRoomLeaderboard, getRoomGiftHistory, getTopSupporters
@@ -199,9 +204,29 @@ router.post('/:id/join',
 router.post('/:id/leave', leaveRoom);
 
 router.patch('/:id/end',
-  // HOST only — route-level guard, defence-in-depth (controller also checks)
+  // HOST only — route-level guard, defence-in-depth (controller also checks
+  // the caller is the host of THIS room). WS3 / EV-5.2: ordinary room-ending
+  // stays HOST-authorized; SUPER_ADMIN uses the platform routes below.
   checkVoiceRole([VOICE_ROLES.HOST]),
   endRoom
+);
+
+// ─── PLATFORM MODERATION (WS3 / EV-5.2) ──────────────────────────────────────
+// SUPER_ADMIN platform-level end/archive of ANY Voice Club room.
+// Distinct authorization path: platformVoiceModeration requires the
+// SUPER_ADMIN role plus a recorded reason, performs NO VoiceParticipant
+// lookup and grants NO room role — the admin never becomes a participant.
+// SCHOOL_ADMIN and every room role get 403 here. Every successful action
+// writes an audit_logs record (see voice-platform-moderation.controller.js).
+router.patch('/:id/platform-end',
+  authenticate,
+  platformVoiceModeration,
+  platformEndRoom
+);
+router.patch('/:id/platform-archive',
+  authenticate,
+  platformVoiceModeration,
+  platformArchiveRoom
 );
 
 // ─── PARTICIPANT CONTROLS ─────────────────────────────────────────────────────

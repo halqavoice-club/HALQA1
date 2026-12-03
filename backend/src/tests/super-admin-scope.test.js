@@ -18,7 +18,8 @@
  *   SA-FIX-10: school:join socket — SUPER_ADMIN cannot join other schools' socket rooms
  *   SA-FIX-11: class:join socket  — SUPER_ADMIN cannot bypass class membership check
  *
- * endRoom() MUST remain SUPER_ADMIN only — verified separately.
+ * endRoom() is HOST-of-room-authorized (WS3 / EV-5.2); SUPER_ADMIN platform
+ * moderation uses PATCH /:id/platform-end | /platform-archive — verified separately.
  *
  * Run via: npm run test:unit
  * ─────────────────────────────────────────────────────────────────────────────
@@ -566,9 +567,9 @@ describe('SA-FIX-01: isStaffRole and isTeacher do NOT include SUPER_ADMIN', () =
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// REGRESSION: endRoom() must still be SUPER_ADMIN only (must NOT be broken)
+// REGRESSION: endRoom() — WS3 / EV-5.2 HOST-authorized (must not be broken)
 // ─────────────────────────────────────────────────────────────────────────────
-describe('REGRESSION: endRoom() remains SUPER_ADMIN-only (must not be broken)', () => {
+describe('REGRESSION: endRoom() is HOST-of-room-authorized (WS3 / EV-5.2)', () => {
   beforeEach(() => {
     prisma.voiceRoom.findUnique.mockResolvedValue({
       ...LIVE_ROOM,
@@ -577,18 +578,23 @@ describe('REGRESSION: endRoom() remains SUPER_ADMIN-only (must not be broken)', 
     });
   });
 
-  test('voice.controller.js endRoom() source still gates on SUPER_ADMIN', () => {
+  test('voice.controller.js endRoom() source has HOST-of-room authorization', () => {
     const src = fs.readFileSync(
       path.join(__dirname, '../controllers/voice.controller.js'), 'utf8'
     );
-    // endRoom must require SUPER_ADMIN — this is the intentional platform control
-    expect(src).toMatch(/req\.user\.role\s*!==\s*['"]SUPER_ADMIN['"]/);
-    // The endRoom function comment must still be present
-    expect(src).toMatch(/Only SUPER_ADMIN can set status=ENDED/);
+    // WS3 / EV-5.2: endRoom uses HOST + room.hostId === userId (not SUPER_ADMIN-only)
+    expect(src).toMatch(/VOICE_ROLES\.HOST|'HOST'/);
+    expect(src).toMatch(/room\.hostId\s*!==\s*userId|room\.hostId\s*===\s*userId/);
+    // SUPER_ADMIN platform moderation is on the new platform routes, not here
+    expect(src).not.toMatch(/Only SUPER_ADMIN can set status=ENDED/);
   });
 
-  test('HOST gets 403 on PATCH /voice/:id/end (permanent room — SUPER_ADMIN only)', async () => {
+  test('non-host participant gets 403 on PATCH /voice/:id/end (not the room host)', async () => {
     asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    // Caller is active but as AUDIENCE (not HOST) — checkVoiceRole([HOST]) rejects
+    prisma.voiceParticipant.findUnique.mockResolvedValue({
+      userId: HOST_ID, role: 'AUDIENCE', isActive: true,
+    });
     const res = await request(voiceApp)
       .patch(`/api/v1/voice/${ROOM_ID}/end`)
       .set('Authorization', tok(HOST_ID));

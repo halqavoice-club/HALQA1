@@ -1100,11 +1100,15 @@ async function leaveRoom(req, res, next) {
 }
 
 // --- END ROOM -----------------------------------------------------------------
-// PERMANENT ROOMS: This endpoint terminates a room (status=ENDED, terminal state).
-// Per the permanent-room contract, regular users including the room HOST must
-// NOT be able to terminate their own room — they can only LEAVE (room → IDLE).
-// Only SUPER_ADMIN (platform admin) can archive a room for policy/moderation reasons.
-// The host uses DELETE /voice/:id to soft-delete their room instead.
+// WS3 / EV-5.2 (authoritative product decision): ordinary room-ending is
+// HOST-authorized. The route guard (checkVoiceRole([HOST])) admits only an
+// active HOST-role participant; this controller additionally verifies the
+// caller is the host of THIS room (room.hostId === req.user.id), so a HOST of
+// another room who merely sits here in any role can never end it.
+// SUPER_ADMIN platform terminations use the dedicated routes
+// PATCH /:id/platform-end and PATCH /:id/platform-archive
+// (voice-platform-moderation.controller.js) — including sfuRetry — and are
+// never routed through this handler.
 async function endRoom(req, res, next) {
   try {
     const { id: roomId } = req.params;
@@ -1118,34 +1122,20 @@ async function endRoom(req, res, next) {
 
     if (!room) return errorResponse(res, 'Room not found', 404);
     if (room.status === STATUS.ENDED) {
-      // INV-001: a SUPER_ADMIN may retry LiveKit SFU cleanup on an already-archived room.
-      if (req.query.sfuRetry !== 'true') {
-        return errorResponse(res, 'Room already archived', 400);
-      }
-      // Fall through to the SUPER_ADMIN check — only SUPER_ADMIN may retry SFU cleanup
+      // sfuRetry on an already-ENDED room is a platform moderation action —
+      // use PATCH /:id/platform-end?sfuRetry=true (SUPER_ADMIN, audited).
+      return errorResponse(res, 'Room already archived', 400);
     }
 
-    // PERMANENT ROOM CONTRACT: Only SUPER_ADMIN can set status=ENDED.
-    // Regular hosts/owners cannot terminate rooms — they leave and the room stays IDLE.
-    // This prevents accidental or intentional permanent destruction of community spaces.
-    if (req.user.role !== 'SUPER_ADMIN') {
-      return errorResponse(
-        res,
-        'Rooms are permanent. Use the Leave button to step out — the room stays available for members to rejoin. Only platform admins can archive rooms.',
-        403
-      );
-    }
-
-    // INV-001: SFU cleanup-only retry for an already-ENDED room (no DB mutations).
-    if (room.status === STATUS.ENDED && req.query.sfuRetry === 'true') {
-      const allParticipants = await prisma.voiceParticipant.findMany({
-        where: { roomId },
-        select: { userId: true },
-        distinct: ['userId'],
-      });
-      const sfuCleanup = await runSfuCleanup(roomId, allParticipants, { retryMode: true });
-      voiceAudit(userId, 'ROOM_ENDED_SFU_RETRY', roomId, { sfuCleanup });
-      return successResponse(res, { sfuCleanup }, 'SFU cleanup retry complete');
+    // HOST-of-THIS-room authorization (defence-in-depth beyond the route
+    // guard): the participant admitted by checkVoiceRole([HOST]) must be the
+    // owner of this exact room.
+    if (
+      !req.voiceParticipant ||
+      req.voiceParticipant.role !== VOICE_ROLES.HOST ||
+      room.hostId !== userId
+    ) {
+      return errorResponse(res, 'Only the host of this room can end it', 403);
     }
 
     const endedAt = new Date();

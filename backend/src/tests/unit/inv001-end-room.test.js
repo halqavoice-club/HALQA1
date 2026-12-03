@@ -185,13 +185,19 @@ function reqRes(overrides = {}) {
     query: overrides.query || {},
     body: overrides.body || {},
     user: {
-      id: overrides.userId || ADMIN_ID,
-      role: overrides.role || 'SUPER_ADMIN',
+      id: overrides.userId || 'host-1',
+      role: overrides.role || 'MEMBER',
       schoolId: overrides.schoolId || 'school-1',
-      firstName: overrides.firstName || 'Admin',
+      firstName: overrides.firstName || 'Host',
       lastName: overrides.lastName || 'User',
     },
   };
+  // WS3 / EV-5.2: endRoom is HOST-of-this-room authorized. The route guard
+  // (checkVoiceRole([HOST])) normally attaches req.voiceParticipant; unit
+  // tests simulate it. Default = the room's own host (hostId 'host-1').
+  req.voiceParticipant = overrides.voiceParticipant !== undefined
+    ? overrides.voiceParticipant
+    : { role: 'HOST', isActive: true };
   const res = {};
   const next = jest.fn();
   return { req, res, next };
@@ -420,39 +426,43 @@ describe('INV-001: endRoom LiveKit cleanup', () => {
     ]);
   });
 
-  it('11. sfuRetry=true on ENDED room — no DB mutations', async () => {
+  it('11. sfuRetry=true on ENDED room via /end → 400 (platform route owns the retry)', async () => {
+    // WS3 / EV-5.2: sfuRetry on an already-ENDED room is a SUPER_ADMIN platform
+    // moderation action — PATCH /:id/platform-end?sfuRetry=true. The ordinary
+    // /end route rejects it with 400 regardless of role.
     prisma.voiceRoom.findUnique.mockResolvedValue(baseRoom({ status: 'ENDED' }));
-    prisma.voiceParticipant.findMany.mockResolvedValue([{ userId: 'u1' }, { userId: 'u2' }]);
-    getLivekitRoomService.mockReturnValue(null);
 
     const { req, res, next } = reqRes({ query: { sfuRetry: 'true' } });
     await voice.endRoom(req, res, next);
 
-    expect(res.statusCode).toBe(200);
-    expect(res.body.message).toBe('SFU cleanup retry complete');
-    // Cleanup-only path performs no voice DB mutations.
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toBe('Room already archived');
+    // Cleanup-only retry is no longer reachable via /end — no DB mutations.
     expect(prisma.voiceParticipant.updateMany).not.toHaveBeenCalled();
     expect(prisma.voiceRoom.update).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('12. sfuRetry=true requires SUPER_ADMIN (HOST gets 403)', async () => {
-    prisma.voiceRoom.findUnique.mockResolvedValue(baseRoom({ status: 'ENDED' }));
+  it('12. HOST-role participant who is NOT the host of this room → 403', async () => {
+    // Defence-in-depth: even if the route guard admitted a HOST-role participant,
+    // the controller requires room.hostId === req.user.id. A HOST of another
+    // room sitting here cannot end it.
+    prisma.voiceRoom.findUnique.mockResolvedValue(baseRoom({ hostId: 'other-host' }));
 
-    const { req, res, next } = reqRes({ role: 'HOST', query: { sfuRetry: 'true' } });
+    const { req, res, next } = reqRes({ voiceParticipant: { role: 'HOST', isActive: true } });
     await voice.endRoom(req, res, next);
 
     expect(res.statusCode).toBe(403);
-    // The SUPER_ADMIN check fires before the retry path, so no cleanup ran.
+    expect(res.body.message).toBe('Only the host of this room can end it');
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it.each(['HOST', 'TEACHER', 'MEMBER'])(
-    '13. endRoom 403 for non-SUPER_ADMIN role=%s',
+    '13. endRoom 403 for caller without a HOST voiceParticipant (role=%s)',
     async (role) => {
       prisma.voiceRoom.findUnique.mockResolvedValue(baseRoom());
 
-      const { req, res, next } = reqRes({ role });
+      const { req, res, next } = reqRes({ role, voiceParticipant: null });
       await voice.endRoom(req, res, next);
 
       expect(res.statusCode).toBe(403);
