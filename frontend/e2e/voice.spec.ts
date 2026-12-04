@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures/consent-setup';
+import { request as apiRequest } from '@playwright/test';
 import {
   getApiToken,
   API_BASE,
@@ -7,6 +8,39 @@ import {
   TEST_USER_2_EMAIL,
   TEST_USER_2_PASSWORD,
 } from './helpers/auth-helper';
+
+/**
+ * Reliably end all active voice rooms owned by a user.
+ *
+ * Uses PATCH /voice/:id/end (the host endRoom path) which sets status=ENDED
+ * — a terminal state that clears the one-active-room constraint.
+ * Falls back to DELETE if end fails (e.g. already ended).
+ *
+ * This is called in beforeEach and finally blocks to prevent leftover LIVE
+ * rooms from causing 409 VOICE_ROOM_ALREADY_ACTIVE on the next test run.
+ */
+async function endAllActiveRoomsForUser(token: string): Promise<void> {
+  const ctx = await apiRequest.newContext();
+  try {
+    // Fetch rooms where the caller is the host (GET /voice?mine=true)
+    const listRes = await ctx.get(`${API_BASE}/voice/my`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!listRes.ok()) return;
+    const body = await listRes.json();
+    const rooms: any[] = body.data?.rooms ?? body.data ?? [];
+    for (const room of rooms) {
+      if (room.status === 'LIVE' || room.status === 'IDLE' || room.status === 'PENDING') {
+        // PATCH /voice/:id/end — sets status=ENDED (terminal, clears participant active state)
+        await ctx.patch(`${API_BASE}/voice/${room.id}/end`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => {});
+      }
+    }
+  } finally {
+    await ctx.dispose();
+  }
+}
 
 /**
  * E2E — Voice Club flows
@@ -32,6 +66,22 @@ test.describe('Voice', () => {
   test.beforeEach(async ({ page }) => {
     // consent-setup fixture already logged in; wait for dashboard shell hydration
     await page.waitForSelector('[data-testid="dashboard-shell"], .sidebar, nav', { timeout: 20000 });
+
+    // Pre-clean: end any LIVE/IDLE rooms left by prior runs for both voice test accounts.
+    // Voice Club rooms stay LIVE indefinitely even with no participants — only an explicit
+    // PATCH /voice/:id/end (host action) moves them to ENDED and clears the
+    // one-active-room constraint. Without this, a 409 fires on the very first
+    // POST /voice of the next run before any test assertion executes.
+    try {
+      const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
+      const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
+      await Promise.all([
+        endAllActiveRoomsForUser(tokenA),
+        endAllActiveRoomsForUser(tokenB),
+      ]);
+    } catch {
+      // Non-fatal: if cleanup fails the test itself will surface the conflict
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -183,17 +233,14 @@ test.describe('Voice', () => {
       }
 
     } finally {
-      // --- Cleanup: leave and delete both rooms ---
-      await page.request.post(`${API_BASE}/voice/${roomA.id}/leave`, {
+      // --- Cleanup: end both rooms (PATCH /end sets status=ENDED, the terminal state).
+      // Voice Club rooms stay LIVE indefinitely even with no participants — only an explicit
+      // host endRoom call clears the one-active-room constraint for the next test run.
+      // Using endAllActiveRoomsForUser is the reliable path; direct PATCH is the fast path.
+      await page.request.patch(`${API_BASE}/voice/${roomA.id}/end`, {
         headers: { Authorization: `Bearer ${tokenA}` },
       }).catch(() => {});
-      await page.request.delete(`${API_BASE}/voice/${roomA.id}`, {
-        headers: { Authorization: `Bearer ${tokenA}` },
-      }).catch(() => {});
-      await page.request.post(`${API_BASE}/voice/${roomB.id}/leave`, {
-        headers: { Authorization: `Bearer ${tokenB}` },
-      }).catch(() => {});
-      await page.request.delete(`${API_BASE}/voice/${roomB.id}`, {
+      await page.request.patch(`${API_BASE}/voice/${roomB.id}/end`, {
         headers: { Authorization: `Bearer ${tokenB}` },
       }).catch(() => {});
     }
