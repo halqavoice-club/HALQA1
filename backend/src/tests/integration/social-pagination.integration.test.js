@@ -113,26 +113,45 @@ if (SKIP) {
   // ── Seed helpers ─────────────────────────────────────────────────────────────
 
   async function ensureUser(id) {
-    return prisma.user.upsert({
-      where:  { id },
-      create: {
-        id,
-        firstName: 'Int',
-        lastName:  'Test',
-        email:     `${id}@inttest.local`,
-        passwordHash: '$2b$10$placeholder.hashed.password.for.integration.test.only',
-        role:      'MEMBER',
-        status:    'ACTIVE',
-      },
-      update: {},
-    });
+    // Retry on transient connection loss (P1001 "Can't reach database server")
+    // observed once during a full-suite run — seeding is setup, not the assertion
+    // under test, so retrying keeps the suite deterministic without weakening it.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await prisma.user.upsert({
+          where:  { id },
+          create: {
+            id,
+            firstName: 'Int',
+            lastName:  'Test',
+            email:     `${id}@inttest.local`,
+            passwordHash: '$2b$10$placeholder.hashed.password.for.integration.test.only',
+            role:      'MEMBER',
+            status:    'ACTIVE',
+          },
+          update: {},
+        });
+      } catch (e) {
+        const transient = e && (e.code === 'P1001' || /Can't reach database server/.test(e.message || ''));
+        if (!transient || attempt >= 5) throw e;
+        await new Promise(r => setTimeout(r, attempt * 300));
+      }
+    }
+  }
+
+  // Chunked seeding: 251 concurrent upserts can exhaust the MariaDB connection
+  // budget under full-suite load; batches of 25 keep seeding fast and reliable.
+  async function ensureUsers(ids) {
+    for (let i = 0; i < ids.length; i += 25) {
+      await Promise.all(ids.slice(i, i + 25).map(id => ensureUser(id)));
+    }
   }
 
   async function seedFriends(count) {
     // Create count ACCEPTED friend requests between USER_A and count unique peers.
     // Row IDs must be UUID v4 so the cursor validator (cursorId.length === 36) passes.
     const peers = Array.from({ length: count }, (_, i) => PREFIX + `friend${i}`);
-    await Promise.all(peers.map(id => ensureUser(id)));
+    await ensureUsers(peers);
     const rows = peers.map((peerId, i) => ({
       id:         uuidv4(),
       senderId:   USER_A,
@@ -147,7 +166,7 @@ if (SKIP) {
 
   async function seedIncoming(count) {
     const senders = Array.from({ length: count }, (_, i) => PREFIX + `inc-sender${i}`);
-    await Promise.all(senders.map(id => ensureUser(id)));
+    await ensureUsers(senders);
     const rows = senders.map((senderId, i) => ({
       id:         uuidv4(),
       senderId,
@@ -162,7 +181,7 @@ if (SKIP) {
 
   async function seedBlocked(count) {
     const targets = Array.from({ length: count }, (_, i) => PREFIX + `blocked${i}`);
-    await Promise.all(targets.map(id => ensureUser(id)));
+    await ensureUsers(targets);
     const rows = targets.map((blockedId, i) => ({
       id:        uuidv4(),
       blockerId: USER_C,
@@ -175,7 +194,7 @@ if (SKIP) {
 
   async function seedFollowers(count) {
     const followers = Array.from({ length: count }, (_, i) => PREFIX + `follower${i}`);
-    await Promise.all(followers.map(id => ensureUser(id)));
+    await ensureUsers(followers);
     const rows = followers.map((followerId, i) => ({
       id:          uuidv4(),
       followerId,

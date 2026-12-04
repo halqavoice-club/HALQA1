@@ -113,7 +113,7 @@ beforeAll(async function() {
       isDraft:    false,
     }
   });
-}, 30000);
+}, 120000);
 
 afterAll(async function() {
   var emails = [userMember, userStudent, userTeacher, userGuardian,
@@ -131,7 +131,7 @@ afterAll(async function() {
   } catch (e) { /* ignore */ }
 
   await prisma.$disconnect();
-}, 20000);
+}, 120000);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. GET /explore — aggregated feed
