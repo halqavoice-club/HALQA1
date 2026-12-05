@@ -256,6 +256,9 @@ async function googleSignIn(req, res, next) {
     if (user.status === 'SUSPENDED') {
       return errorResponse(res, 'Your account has been suspended. Contact support.', 403);
     }
+    if (user.status === 'BANNED') {
+      return errorResponse(res, 'Your account has been banned. Please contact support.', 403);
+    }
     if (user.status === 'INACTIVE') {
       return errorResponse(res, 'Your account is inactive.', 403);
     }

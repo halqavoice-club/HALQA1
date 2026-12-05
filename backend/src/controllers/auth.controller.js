@@ -281,6 +281,7 @@ async function login(req, res, next) {
     }
 
     if (user.status === 'SUSPENDED') return errorResponse(res, 'Account suspended. Contact admin.', 403);
+    if (user.status === 'BANNED') return errorResponse(res, 'Your account has been banned. Please contact support.', 403);
     if (user.status === 'PENDING') return errorResponse(res, 'Please verify your email first', 403);
 
     // SEC-004: Successful login — clear the failure counter

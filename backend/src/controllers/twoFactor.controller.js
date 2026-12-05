@@ -259,6 +259,7 @@ async function authenticate2FA(req, res) {
     }
 
     if (user.status === 'SUSPENDED') return errorResponse(res, 'Account suspended', 403);
+    if (user.status === 'BANNED') return errorResponse(res, 'Your account has been banned. Please contact support.', 403);
     if (user.status === 'INACTIVE')  return errorResponse(res, 'Account inactive', 403);
     if (user.deletedAt)              return errorResponse(res, 'Account not found', 401);
 

@@ -262,6 +262,28 @@ test('Suspended HALQA account returns 403', async () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 10b. BANNED ACCOUNT (AUTH-017)
+// ─────────────────────────────────────────────────────────────────────────────
+test('POST /auth/google with status=BANNED → 403', async () => {
+  const hash = require('bcryptjs').hashSync('Password@123', 10);
+  await prisma.user.deleteMany({ where: { email: 'banned_g@example.com' } }).catch(() => {});
+  const banned = await prisma.user.create({
+    data: { email: 'banned_g@example.com', passwordHash: hash, firstName: 'Ban', lastName: 'User', role: 'MEMBER', status: 'BANNED', emailVerified: true }
+  });
+
+  mockGoogleSuccess({ sub: 'google-sub-banned', email: 'banned_g@example.com' });
+
+  const res = await request(app)
+    .post('/api/v1/auth/google')
+    .send({ credential: 'token' });
+
+  expect(res.status).toBe(403);
+  expect(res.body.message).toMatch(/banned/i);
+
+  await prisma.user.delete({ where: { id: banned.id } }).catch(() => {});
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 11. DELETED ACCOUNT
 // ─────────────────────────────────────────────────────────────────────────────
 test('Deleted HALQA account returns 403', async () => {

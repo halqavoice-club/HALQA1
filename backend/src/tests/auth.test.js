@@ -234,6 +234,15 @@ describe('POST /api/v1/auth/login', () => {
     const res = await request(app).post('/api/v1/auth/login').send({ password: 'Test1234' });
     expect(res.status).toBe(400);
   });
+
+  test('POST /auth/login with status=BANNED → 403, no RefreshToken created', async () => {
+    prisma.user.findUnique.mockResolvedValue({ ...VALID_USER, status: 'BANNED' });
+    const res = await request(app).post('/api/v1/auth/login')
+      .send({ email: VALID_USER.email, password: 'Test1234' });
+    expect(res.status).toBe(403);
+    expect(res.body.message).toMatch(/banned/i);
+    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+  });
 });
 
 // ─── REFRESH TOKEN ────────────────────────────────────────────────────────────
@@ -322,6 +331,38 @@ describe('POST /api/v1/auth/forgot-password', () => {
     const { sendOtpEmail } = require('../utils/email');
     await request(app).post('/api/v1/auth/forgot-password').send({ email: VALID_USER.email });
     expect(sendOtpEmail).toHaveBeenCalledWith(VALID_USER.email, expect.any(String), 'password_reset');
+  });
+});
+
+// ─── 2FA AUTHENTICATE — BANNED ────────────────────────────────────────────────
+describe('POST /api/v1/auth/2fa/authenticate', () => {
+  let app;
+  beforeEach(() => {
+    app = buildApp(); jest.clearAllMocks();
+  });
+
+  test('POST /auth/2fa/authenticate with status=BANNED → 403', async () => {
+    // Build a valid challenge token signed with the same secret the controller uses
+    const challengeToken = jwt.sign(
+      { userId: VALID_USER.id, type: '2fa_challenge', jti: 'test-jti-banned' },
+      process.env.JWT_SECRET,
+      { expiresIn: '5m' }
+    );
+
+    prisma.user.findUnique.mockResolvedValue({
+      ...VALID_USER,
+      status: 'BANNED',
+      twoFactorEnabled: true,
+      twoFactorSecret:  'some-encrypted-secret',
+      school: { id: 'school-1', name: 'Test School', slug: 'test-school' },
+    });
+
+    const res = await request(app)
+      .post('/api/v1/auth/2fa/authenticate')
+      .send({ challengeToken, code: '123456' });
+
+    expect(res.status).toBe(403);
+    expect(res.body.message).toMatch(/banned/i);
   });
 });
 
