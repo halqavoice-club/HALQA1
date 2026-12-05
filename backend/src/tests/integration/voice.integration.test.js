@@ -919,9 +919,12 @@ describe('Voice — SUPER_ADMIN scope', function () {
     expect(archRes.body.success).toBe(true);
     expect(archRes.body.data).toHaveProperty('auditPersisted', true);
 
-    // DB: room is ENDED
-    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true } });
-    expect(dbRoom.status).toBe('ENDED');
+    // DB: F-03 — archived room has archivedAt set, status != ENDED, endedAt null
+    // (platform-archive is now distinct from platform-end: sets archivedAt only)
+    const dbRoom = await prisma.voiceRoom.findUnique({ where: { id: rId }, select: { status: true, archivedAt: true, endedAt: true } });
+    expect(dbRoom.archivedAt).not.toBeNull();
+    expect(dbRoom.status).not.toBe('ENDED');
+    expect(dbRoom.endedAt).toBeNull();
 
     // DB: audit_logs row exists with correct shape
     const auditRow = await prisma.auditLog.findFirst({
@@ -2316,5 +2319,359 @@ describe('FEAT-001 — owner-only room deletion', function () {
 
     // Cleanup
     await prisma.voiceRoom.delete({ where: { id: roomId } }).catch(function () {});
+  });
+});
+
+// ─── FEAT-002: Platform moderation completion (F-01, F-02, F-03) ─────────────
+// Tests: bulk end-all, bulk archive-all, single-room archive state invariants,
+// idempotency, role guards, audit rows, SUPER_ADMIN non-participant guarantee.
+describe('Voice — FEAT-002 platform moderation completion', function () {
+  var feat002Admin, feat002SchoolAdmin, feat002Member;
+
+  beforeAll(async function () {
+    feat002Admin       = await createUser({ role: 'SUPER_ADMIN',  schoolId: null });
+    feat002SchoolAdmin = await createUser({ role: 'SCHOOL_ADMIN', schoolId: null });
+    feat002Member      = await createUser({ role: 'MEMBER',       schoolId: null });
+  }, 30000);
+
+  afterAll(async function () {
+    if (feat002Admin)       await prisma.user.delete({ where: { id: feat002Admin.id } }).catch(() => {});
+    if (feat002SchoolAdmin) await prisma.user.delete({ where: { id: feat002SchoolAdmin.id } }).catch(() => {});
+    if (feat002Member)      await prisma.user.delete({ where: { id: feat002Member.id } }).catch(() => {});
+  }, 20000);
+
+  // ── F-03: single-room archive state invariants ────────────────────────────
+  describe('F-03 — single-room platform-archive state invariants', function () {
+    var archHost, archRoom;
+
+    beforeAll(async function () {
+      archHost = await createUser({ role: 'MEMBER', schoolId: null });
+      var r = await createRoom(tok(archHost));
+      expect(r.status).toBe(201);
+      archRoom = r.body.data;
+    }, 20000);
+
+    afterAll(async function () {
+      if (archRoom) await prisma.voiceRoom.delete({ where: { id: archRoom.id } }).catch(() => {});
+      if (archHost) await prisma.user.delete({ where: { id: archHost.id } }).catch(() => {});
+    }, 15000);
+
+    test('SUPER_ADMIN platform-archive sets archivedAt, status != ENDED, endedAt null', async function () {
+      var res = await request(app)
+        .patch('/api/v1/voice/' + archRoom.id + '/platform-archive')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'F-03 state invariant test' });
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toHaveProperty('archivedAt');
+      expect(res.body.data).toHaveProperty('auditPersisted', true);
+
+      var dbRoom = await prisma.voiceRoom.findUnique({
+        where: { id: archRoom.id },
+        select: { status: true, endedAt: true, archivedAt: true, deletedAt: true },
+      });
+      // Core F-03 invariant: archivedAt set, status != ENDED, endedAt null
+      expect(dbRoom.archivedAt).not.toBeNull();
+      expect(dbRoom.status).not.toBe('ENDED');
+      expect(dbRoom.endedAt).toBeNull();
+      expect(dbRoom.deletedAt).toBeNull();
+    });
+
+    test('archived room join → 400 (archived gate)', async function () {
+      var res = await joinRoom(archRoom.id, tok(feat002Member));
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(/archived/i);
+    });
+
+    test('archived room not in lobby listing', async function () {
+      var res = await request(app)
+        .get('/api/v1/voice')
+        .set('Authorization', tok(feat002Member));
+      expect(res.status).toBe(200);
+      var found = (res.body.data || []).some(function (r) { return r.id === archRoom.id; });
+      expect(found).toBe(false);
+    });
+
+    test('DB row preserved after archive (archivedAt != null, not deleted)', async function () {
+      var dbRoom = await prisma.voiceRoom.findUnique({ where: { id: archRoom.id } });
+      expect(dbRoom).not.toBeNull();
+      expect(dbRoom.archivedAt).not.toBeNull();
+      expect(dbRoom.deletedAt).toBeNull();
+    });
+
+    test('platform-archive audit_logs row has PLATFORM_ROOM_ARCHIVED action', async function () {
+      var auditRow = await prisma.auditLog.findFirst({
+        where: { userId: feat002Admin.id, entity: 'VoiceRoom', entityId: archRoom.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(auditRow).not.toBeNull();
+      var vals = typeof auditRow.newValues === 'string' ? JSON.parse(auditRow.newValues) : auditRow.newValues;
+      expect(vals.action).toBe('PLATFORM_ROOM_ARCHIVED');
+    });
+
+    test('second platform-archive on same room → 400 (idempotent)', async function () {
+      var res = await request(app)
+        .patch('/api/v1/voice/' + archRoom.id + '/platform-archive')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'F-03 idempotency check' });
+      expect(res.status).toBe(400);
+    });
+
+    test('SUPER_ADMIN never appears in voice_participants for archived room', async function () {
+      var pRow = await prisma.voiceParticipant.findFirst({
+        where: { roomId: archRoom.id, userId: feat002Admin.id },
+      });
+      expect(pRow).toBeNull();
+    });
+  });
+
+  // ── F-01: bulk end-all ────────────────────────────────────────────────────
+  describe('F-01 — POST /platform/end-all bulk end', function () {
+    var endAllHosts = [], endAllRoomIds = [];
+
+    beforeAll(async function () {
+      // Create 3 fresh eligible rooms owned by fresh users
+      for (var i = 0; i < 3; i++) {
+        var h = await createUser({ role: 'MEMBER', schoolId: null });
+        var r = await createRoom(tok(h));
+        expect(r.status).toBe(201);
+        endAllHosts.push(h);
+        endAllRoomIds.push(r.body.data.id);
+      }
+    }, 40000);
+
+    afterAll(async function () {
+      for (var id of endAllRoomIds) {
+        await prisma.voiceRoom.delete({ where: { id } }).catch(() => {});
+      }
+      for (var h of endAllHosts) {
+        await prisma.user.delete({ where: { id: h.id } }).catch(() => {});
+      }
+    }, 20000);
+
+    test('non-SUPER_ADMIN (MEMBER) → 403', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/end-all')
+        .set('Authorization', tok(feat002Member))
+        .send({ reason: 'should fail' });
+      expect(res.status).toBe(403);
+    });
+
+    test('SCHOOL_ADMIN → 403', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/end-all')
+        .set('Authorization', tok(feat002SchoolAdmin))
+        .send({ reason: 'should fail' });
+      expect(res.status).toBe(403);
+    });
+
+    test('missing reason body → 400', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/end-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({});
+      expect(res.status).toBe(400);
+    });
+
+    test('SUPER_ADMIN end-all: all eligible rooms ENDED, affected == created count', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/end-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'F-01 bulk end-all integration test' });
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      var data = res.body.data;
+      expect(typeof data.affected).toBe('number');
+      expect(data.affected).toBeGreaterThanOrEqual(3);
+      // All 3 created rooms must be in the affected list
+      for (var id of endAllRoomIds) {
+        expect(data.roomIds).toContain(id);
+      }
+      // DB: all 3 rooms must be ENDED
+      for (var id of endAllRoomIds) {
+        var dbRoom = await prisma.voiceRoom.findUnique({ where: { id }, select: { status: true } });
+        expect(dbRoom.status).toBe('ENDED');
+      }
+    });
+
+    test('audit_logs row exists with PLATFORM_ROOMS_BULK_ENDED action', async function () {
+      var auditRow = await prisma.auditLog.findFirst({
+        where: { userId: feat002Admin.id, entity: 'VoiceRoom', entityId: 'BULK' },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(auditRow).not.toBeNull();
+      var vals = typeof auditRow.newValues === 'string' ? JSON.parse(auditRow.newValues) : auditRow.newValues;
+      expect(vals.action).toBe('PLATFORM_ROOMS_BULK_ENDED');
+      expect(vals.reason).toBe('F-01 bulk end-all integration test');
+      expect(typeof vals.affected).toBe('number');
+      expect(Array.isArray(vals.roomIds)).toBe(true);
+    });
+
+    test('second call (idempotent) → affected 0', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/end-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'F-01 idempotency re-run' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.affected).toBe(0);
+    });
+
+    test('SUPER_ADMIN never appears in voice_participants for any bulk-ended room', async function () {
+      for (var id of endAllRoomIds) {
+        var pRow = await prisma.voiceParticipant.findFirst({ where: { roomId: id, userId: feat002Admin.id } });
+        expect(pRow).toBeNull();
+      }
+    });
+  });
+
+  // ── F-02: bulk archive-all ────────────────────────────────────────────────
+  describe('F-02 — POST /platform/archive-all bulk archive', function () {
+    var archAllHosts = [], archAllRoomIds = [];
+
+    beforeAll(async function () {
+      // Create 3 fresh eligible rooms (end-all above already ended prior rooms)
+      for (var i = 0; i < 3; i++) {
+        var h = await createUser({ role: 'MEMBER', schoolId: null });
+        var r = await createRoom(tok(h));
+        expect(r.status).toBe(201);
+        archAllHosts.push(h);
+        archAllRoomIds.push(r.body.data.id);
+      }
+    }, 40000);
+
+    afterAll(async function () {
+      for (var id of archAllRoomIds) {
+        await prisma.voiceRoom.delete({ where: { id } }).catch(() => {});
+      }
+      for (var h of archAllHosts) {
+        await prisma.user.delete({ where: { id: h.id } }).catch(() => {});
+      }
+    }, 20000);
+
+    test('missing reason body → 400', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/archive-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({});
+      expect(res.status).toBe(400);
+    });
+
+    test('SUPER_ADMIN archive-all: eligible rooms get archivedAt set, status != ENDED', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/archive-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'F-02 bulk archive-all integration test' });
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      var data = res.body.data;
+      expect(data.affected).toBeGreaterThanOrEqual(3);
+      for (var id of archAllRoomIds) {
+        expect(data.roomIds).toContain(id);
+      }
+      // DB: archivedAt set, status != ENDED, endedAt null, deletedAt null
+      for (var id of archAllRoomIds) {
+        var dbRoom = await prisma.voiceRoom.findUnique({ where: { id }, select: { status: true, archivedAt: true, endedAt: true, deletedAt: true } });
+        expect(dbRoom.archivedAt).not.toBeNull();
+        expect(dbRoom.status).not.toBe('ENDED');
+        expect(dbRoom.endedAt).toBeNull();
+        expect(dbRoom.deletedAt).toBeNull();
+      }
+    });
+
+    test('archive-all: DB rows preserved (not deleted)', async function () {
+      for (var id of archAllRoomIds) {
+        var dbRoom = await prisma.voiceRoom.findUnique({ where: { id } });
+        expect(dbRoom).not.toBeNull();
+      }
+    });
+
+    test('archive-all: archived room join → 400', async function () {
+      var res = await joinRoom(archAllRoomIds[0], tok(feat002Member));
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(/archived/i);
+    });
+
+    test('archive-all audit_logs row has PLATFORM_ROOMS_BULK_ARCHIVED action', async function () {
+      var auditRow = await prisma.auditLog.findFirst({
+        where: { userId: feat002Admin.id, entity: 'VoiceRoom', entityId: 'BULK' },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(auditRow).not.toBeNull();
+      var vals = typeof auditRow.newValues === 'string' ? JSON.parse(auditRow.newValues) : auditRow.newValues;
+      expect(vals.action).toBe('PLATFORM_ROOMS_BULK_ARCHIVED');
+    });
+
+    test('second archive-all call (idempotent) → affected 0', async function () {
+      var res = await request(app)
+        .post('/api/v1/voice/platform/archive-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'F-02 idempotency re-run' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.affected).toBe(0);
+    });
+
+    test('end-all does not touch ARCHIVED rooms', async function () {
+      // end-all eligible set excludes archivedAt != null — the 3 archived rooms must be untouched
+      var res = await request(app)
+        .post('/api/v1/voice/platform/end-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'F-02 cross-check: end-all skips archived' });
+      expect(res.status).toBe(200);
+      // All 3 rooms are archived, not in eligible set — they must NOT be in roomIds
+      for (var id of archAllRoomIds) {
+        expect(res.body.data.roomIds).not.toContain(id);
+        // DB: still archivedAt set, status still not ENDED
+        var dbRoom = await prisma.voiceRoom.findUnique({ where: { id }, select: { status: true, archivedAt: true, endedAt: true } });
+        expect(dbRoom.archivedAt).not.toBeNull();
+        expect(dbRoom.status).not.toBe('ENDED');
+        expect(dbRoom.endedAt).toBeNull();
+      }
+    });
+
+    test('SUPER_ADMIN never appears in voice_participants for bulk-archived rooms', async function () {
+      for (var id of archAllRoomIds) {
+        var pRow = await prisma.voiceParticipant.findFirst({ where: { roomId: id, userId: feat002Admin.id } });
+        expect(pRow).toBeNull();
+      }
+    });
+  });
+
+  // ── Deleted/already-ended rooms not affected by bulk ops ──────────────────
+  describe('FEAT-002 — deleted and already-ended rooms not affected by bulk ops', function () {
+    test('already-deleted room not affected by end-all', async function () {
+      var h = await createUser({ role: 'MEMBER', schoolId: null });
+      var r = await createRoom(tok(h));
+      var id = r.body.data.id;
+      // Soft-delete it directly
+      await prisma.voiceRoom.update({ where: { id }, data: { deletedAt: new Date(), status: 'ENDED' } });
+      var res = await request(app)
+        .post('/api/v1/voice/platform/end-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'deleted room cross-check' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.roomIds).not.toContain(id);
+      await prisma.voiceRoom.delete({ where: { id } }).catch(() => {});
+      await prisma.user.delete({ where: { id: h.id } }).catch(() => {});
+    });
+
+    test('archive-all skips already-ENDED rooms', async function () {
+      var h = await createUser({ role: 'MEMBER', schoolId: null });
+      var r = await createRoom(tok(h));
+      var id = r.body.data.id;
+      // End it directly
+      await prisma.voiceRoom.update({ where: { id }, data: { status: 'ENDED', endedAt: new Date() } });
+      var res = await request(app)
+        .post('/api/v1/voice/platform/archive-all')
+        .set('Authorization', tok(feat002Admin))
+        .send({ reason: 'ended room cross-check' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.roomIds).not.toContain(id);
+      // DB: still ENDED, archivedAt still null
+      var dbRoom = await prisma.voiceRoom.findUnique({ where: { id }, select: { status: true, archivedAt: true } });
+      expect(dbRoom.status).toBe('ENDED');
+      expect(dbRoom.archivedAt).toBeNull();
+      await prisma.voiceRoom.delete({ where: { id } }).catch(() => {});
+      await prisma.user.delete({ where: { id: h.id } }).catch(() => {});
+    });
   });
 });

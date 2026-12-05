@@ -234,11 +234,12 @@ async function listRooms(req, res, next) {
     // All rooms are global (schoolId = null). Every authenticated user sees them all.
     // PRIVATE/INVITE_ONLY rooms are shown in the list; join is gated separately.
     // PERMANENT ROOMS: include IDLE (offline/sleeping) rooms — they can be rejoined.
-    // Only ENDED (archived/soft-deleted) rooms are excluded from the lobby.
+    // ENDED and ARCHIVED (archivedAt != null) rooms are excluded from the lobby.
     const where = {
-      deletedAt: null,
-      schoolId:  null,   // Voice Club rooms are always global
-      status:    status  ? status  : { not: STATUS.ENDED },
+      deletedAt:  null,
+      archivedAt: null,  // F-03: exclude archived rooms from lobby
+      schoolId:   null,   // Voice Club rooms are always global
+      status:     status  ? status  : { not: STATUS.ENDED },
       ...(privacy  && { privacy }),
     };
 
@@ -493,10 +494,11 @@ async function joinRoom(req, res, next) {
 
     const room = await prisma.voiceRoom.findUnique({ where: { id: roomId } });
     if (!room) return errorResponse(res, 'Room not found', 404);
-    // PERMANENT ROOMS: Only ENDED (archived by platform admin) rooms cannot be joined.
-    // IDLE rooms are fully joinable — that's the whole point of permanent rooms.
-    if (room.status === STATUS.ENDED) return errorResponse(res, 'This room has been archived and is no longer available', 400);
+    // PERMANENT ROOMS: deletedAt check first (returns 404), then archived check (returns 400).
     if (room.deletedAt) return errorResponse(res, 'Room not found', 404);
+    // ENDED rooms and ARCHIVED rooms (archivedAt != null) cannot be joined.
+    if (room.status === STATUS.ENDED) return errorResponse(res, 'This room has been archived and is no longer available', 400);
+    if (room.archivedAt) return errorResponse(res, 'This room has been archived and is no longer accessible', 400);
 
     // --- Audience capacity enforcement (Requirement 17.1, 17.2) ---------------
     // Check whether the room has reached its tier capacity limit before allowing
@@ -572,9 +574,9 @@ async function joinRoom(req, res, next) {
           await tx.$queryRaw`SELECT id FROM voice_rooms WHERE id = ${roomId} FOR UPDATE`;
           const roomInTx = await tx.voiceRoom.findUnique({
             where: { id: roomId },
-            select: { status: true, deletedAt: true }
+            select: { status: true, deletedAt: true, archivedAt: true }
           });
-          if (!roomInTx || roomInTx.deletedAt || roomInTx.status === STATUS.ENDED) {
+          if (!roomInTx || roomInTx.deletedAt || roomInTx.status === STATUS.ENDED || roomInTx.archivedAt) {
             const err = new Error('Room is no longer available');
             err.statusCode = 400;
             throw err;

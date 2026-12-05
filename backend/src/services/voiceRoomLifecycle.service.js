@@ -231,4 +231,81 @@ async function runSfuCleanup(roomId, participants, { retryMode = false } = {}) {
   return sfuResult;
 }
 
-module.exports = { terminateVoiceRoom, runSfuCleanup };
+/**
+ * archiveVoiceRoom
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Transactionally archives a voice room (F-03).
+ *
+ * Distinct from terminateVoiceRoom:
+ *   - Sets ONLY archivedAt — NEVER status='ENDED', never endedAt, never deletedAt.
+ *   - Archived rooms are excluded from lobby/join/queue/LiveKit gates but their
+ *     DB rows and messages are fully preserved.
+ *   - Calling end or delete on an archived room is still possible (orthogonal state).
+ *
+ * Lock order inside the transaction (same as terminateVoiceRoom / joinRoom):
+ *   1. voice_rooms FOR UPDATE
+ *   2. voice_participants read (findMany)
+ *   3. voice_participants write (updateMany)
+ *   4. voice_rooms write (update)
+ *
+ * Idempotency: returns early (alreadyArchived=true) if the room already has
+ * archivedAt != null, endedAt != null, or deletedAt != null.
+ *
+ * @param {string} roomId
+ * @param {{ archivedAt?: Date, prismaClient?: object }} [opts]
+ * @returns {Promise<{ alreadyArchived: boolean, participantSnapshot: Array }>}
+ */
+async function archiveVoiceRoom(roomId, { archivedAt, prismaClient } = {}) {
+  const resolvedArchivedAt = archivedAt || new Date();
+  const db = prismaClient || require('../utils/prisma');
+
+  const result = await db.$transaction(
+    async (tx) => {
+      // 1. Acquire room row lock — same order as joinRoom() and terminateVoiceRoom().
+      await tx.$queryRaw`SELECT id FROM voice_rooms WHERE id = ${roomId} FOR UPDATE`;
+
+      // 2. Re-read room state inside the lock.
+      const room = await tx.voiceRoom.findUnique({
+        where: { id: roomId },
+        select: { id: true, status: true, deletedAt: true, archivedAt: true, endedAt: true },
+      });
+
+      // 3. Idempotency: skip if already archived, ended, or soft-deleted.
+      if (!room || room.deletedAt || room.endedAt || room.archivedAt) {
+        return { alreadyArchived: true, participantSnapshot: [] };
+      }
+
+      // 4. Pre-snapshot active participants before deactivation.
+      const participantSnapshot = await tx.voiceParticipant.findMany({
+        where: { roomId, isActive: true },
+        select: { userId: true, joinedAt: true },
+      });
+
+      // 5. Deactivate all active participants (clear seats for @@unique constraint).
+      await tx.voiceParticipant.updateMany({
+        where: { roomId, isActive: true },
+        data: {
+          isActive:   false,
+          leftAt:     resolvedArchivedAt,
+          seatNumber: null,
+        },
+      });
+
+      // 6. Set archivedAt ONLY — no status change, no endedAt, no deletedAt.
+      await tx.voiceRoom.update({
+        where: { id: roomId },
+        data: {
+          archivedAt: resolvedArchivedAt,
+          updatedAt:  resolvedArchivedAt,
+        },
+      });
+
+      return { alreadyArchived: false, participantSnapshot };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }
+  );
+
+  return result;
+}
+
+module.exports = { terminateVoiceRoom, archiveVoiceRoom, runSfuCleanup };

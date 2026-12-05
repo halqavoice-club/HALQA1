@@ -48,14 +48,19 @@ async function getLiveKitToken(req, res, next) {
           // 2. Re-read room state inside the lock.
           const room = await tx.voiceRoom.findUnique({
             where: { id: roomId },
-            select: { status: true, deletedAt: true, micLocked: true, allMuted: true },
+            select: { status: true, deletedAt: true, micLocked: true, allMuted: true, archivedAt: true },
           });
           if (!room || room.deletedAt) {
             const err = new Error('Room not found');
             err.statusCode = 404;
             throw err;
           }
-          // PERMANENT ROOMS: only archived rooms (ENDED) cannot issue tokens.
+          // PERMANENT ROOMS: archived rooms (archivedAt != null) and ENDED rooms cannot issue tokens.
+          if (room.archivedAt) {
+            const err = new Error('This room has been archived');
+            err.statusCode = 400;
+            throw err;
+          }
           if (room.status === 'ENDED') {
             const err = new Error('This room has been archived');
             err.statusCode = 400;

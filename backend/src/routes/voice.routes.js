@@ -88,7 +88,7 @@ const {
 } = require('../controllers/voice-mic.controller');
 // WS3 / EV-5.2 — SUPER_ADMIN platform-level Voice Club moderation
 const {
-  platformEndRoom, platformArchiveRoom
+  platformEndRoom, platformArchiveRoom, platformEndAllRooms, platformArchiveAllRooms
 } = require('../controllers/voice-platform-moderation.controller');
 const { platformVoiceModeration } = require('../middleware/platformVoiceModeration.middleware');
 const rateLimit = require('express-rate-limit');
@@ -232,6 +232,19 @@ router.patch('/:id/platform-archive',
   authenticate,
   platformVoiceModeration,
   platformArchiveRoom
+);
+
+// ─── PLATFORM BULK MODERATION (F-01, F-02) ───────────────────────────────────
+// SUPER_ADMIN bulk end-all / archive-all — idempotent, batched 100/txn, audited.
+router.post('/platform/end-all',
+  authenticate,
+  platformVoiceModeration,
+  platformEndAllRooms
+);
+router.post('/platform/archive-all',
+  authenticate,
+  platformVoiceModeration,
+  platformArchiveAllRooms
 );
 
 // ─── PARTICIPANT CONTROLS ─────────────────────────────────────────────────────

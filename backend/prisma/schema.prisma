@@ -1302,6 +1302,7 @@ model VoiceRoom {
   messageType     String            @default("all")  // "all" | "followers" | "none"
   reactionsEnabled Boolean          @default(true)   // allow emoji reactions in room
   lockedSeats     Json?                               // array of locked seat indices e.g. [0,2,4]
+  archivedAt      DateTime?         // F-03: set when SUPER_ADMIN archives; never set by end/delete
   deletedAt       DateTime?
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt
@@ -1319,6 +1320,7 @@ model VoiceRoom {
   // Covers: WHERE status != 'ENDED' AND (schoolId = X OR schoolId IS NULL)
   // AND optional privacy filter — eliminates full table scan.
   @@index([status, privacy, schoolId])
+  @@index([archivedAt])
   @@map("voice_rooms")
 }
 

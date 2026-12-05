@@ -102,7 +102,8 @@ async function raiseHand(req, res, next) {
     // ── Validate room ──────────────────────────────────────────────────────
     const room = await prisma.voiceRoom.findUnique({ where: { id: roomId } });
     if (!room || room.deletedAt) return errorResponse(res, 'Room not found', 404);
-    // PERMANENT ROOMS: Only archived rooms block the queue.
+    // PERMANENT ROOMS: archived rooms and ENDED rooms block the queue.
+    if (room.archivedAt) return errorResponse(res, 'This room has been archived and is no longer accessible', 400);
     if (room.status === 'ENDED')  return errorResponse(res, 'This room has been archived', 400);
 
     // P0-1 FIX: micLocked blocks new speaker entries via the queue as well.
