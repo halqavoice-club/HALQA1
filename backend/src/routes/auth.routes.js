@@ -111,6 +111,7 @@ router.delete('/sessions/:id', authenticate, terminateSession);
 // DB field `twoFactorEnabled` already exists in schema.
 // Uses otplib (already installed) for RFC 6238 TOTP.
 const tfCtrl = require('../controllers/twoFactor.controller');
+const { recoverWith2FABackupCode, regenerateBackupCodes } = tfCtrl;
 
 // Setup — generates secret + QR URI (does not activate 2FA yet)
 router.post('/2fa/setup',
@@ -148,6 +149,27 @@ router.post('/2fa/authenticate',
   ],
   validate,
   tfCtrl.authenticate2FA
+);
+
+// AUTH-001: Recover login using a one-time backup code (when authenticator app is unavailable)
+router.post('/2fa/recover',
+  authLimiter,
+  [
+    body('challengeToken').notEmpty(),
+    body('backupCode').notEmpty().isLength({ min: 8, max: 20 }),
+  ],
+  validate,
+  recoverWith2FABackupCode
+);
+
+// AUTH-001: Regenerate backup codes (requires active session + current TOTP confirmation)
+router.post('/2fa/backup-codes/regenerate',
+  authenticate,
+  [
+    body('totp').notEmpty().isLength({ min: 6, max: 6 }),
+  ],
+  validate,
+  regenerateBackupCodes
 );
 
 // ─── Google Sign-In ───────────────────────────────────────────────────────────

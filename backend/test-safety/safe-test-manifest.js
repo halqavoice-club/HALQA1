@@ -225,6 +225,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // round-trip, (3) validateEnv fails in production mode when key is absent.
   // No DB, no network, no real credentials.
   'src/tests/auth-002-totp-key.test.js',
+  // AUTH-001: TOTP backup code persistence and recovery — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, otplib, and logger calls
+  // are mocked. Tests verify2FA persists hashed codes, recoverWith2FABackupCode
+  // validates and consumes backup codes, disable2FA clears codes, and
+  // regenerateBackupCodes issues new codes. No DB, no network, no real credentials.
+  'src/tests/twoFactor-backup-codes.test.js',
   // Phase 2 E2E: socket revocation — SAFE
   // Justification: Uses isolated test fixtures, no production data, no external
   // services required. Mocks replace all DB / Redis / LiveKit calls.

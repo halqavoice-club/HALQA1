@@ -85,10 +85,12 @@ jest.mock('../controllers/auth.controller', () => ({
 }));
 
 jest.mock('../controllers/twoFactor.controller', () => ({
-  setup2FA:       (_q, res) => res.json({ success: true }),
-  verify2FA:      (_q, res) => res.json({ success: true }),
-  disable2FA:     (_q, res) => res.json({ success: true }),
-  authenticate2FA:(_q, res) => res.json({ success: true }),
+  setup2FA:                (_q, res) => res.json({ success: true }),
+  verify2FA:               (_q, res) => res.json({ success: true }),
+  disable2FA:              (_q, res) => res.json({ success: true }),
+  authenticate2FA:         (_q, res) => res.json({ success: true }),
+  recoverWith2FABackupCode:(_q, res) => res.json({ success: true }),
+  regenerateBackupCodes:   (_q, res) => res.json({ success: true }),
 }));
 
 jest.mock('../controllers/googleAuth.controller', () => ({

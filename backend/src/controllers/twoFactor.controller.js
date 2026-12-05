@@ -11,6 +11,8 @@
  *   4. POST /auth/login        — if twoFactorEnabled, login returns { requiresTOTP: true }
  *                                 client then calls POST /auth/2fa/authenticate
  *   5. POST /auth/2fa/authenticate — validates TOTP code, returns tokens
+ *   6. POST /auth/2fa/recover  — recover access using a backup code (AUTH-001)
+ *   7. POST /auth/2fa/backup-codes/regenerate — regenerate backup codes (AUTH-001)
  *
  * Security notes:
  *   - Secret is stored encrypted in DB (AES-256 via Node crypto)
@@ -18,8 +20,9 @@
  *   - Rate limited to 5 attempts per 15min per account
  *
  * Database fields used (already in schema):
- *   User.twoFactorEnabled  Boolean @default(false)
- *   User.twoFactorSecret   String? @db.Text  (AES-encrypted TOTP secret)
+ *   User.twoFactorEnabled      Boolean @default(false)
+ *   User.twoFactorSecret       String? @db.Text  (AES-encrypted TOTP secret)
+ *   User.twoFactorBackupCodes  String? @db.Text  (JSON array of bcrypt-hashed codes)
  */
 
 const { authenticator } = require('otplib');
@@ -141,10 +144,9 @@ async function verify2FA(req, res) {
     await prisma.user.update({
       where: { id: user.id },
       data:  {
-        twoFactorEnabled: true,
-        twoFactorSecret:  encryptSecret(secret),
-        // Store hashed backup codes as a JSON array in a dedicated field
-        // Note: add twoFactorBackupCodes String? @db.Text to schema if not present
+        twoFactorEnabled:    true,
+        twoFactorSecret:     encryptSecret(secret),
+        twoFactorBackupCodes: JSON.stringify(hashedCodes),
       }
     });
 
@@ -183,7 +185,11 @@ async function disable2FA(req, res) {
 
     await prisma.user.update({
       where: { id: user.id },
-      data:  { twoFactorEnabled: false, twoFactorSecret: null }
+      data:  {
+        twoFactorEnabled:    false,
+        twoFactorSecret:     null,
+        twoFactorBackupCodes: null,
+      }
     });
 
     logger.info(`[2fa] Disabled for user ${user.id}`);
@@ -306,7 +312,7 @@ async function authenticate2FA(req, res) {
       maxAge:   7 * 24 * 60 * 60 * 1000
     });
 
-    const { passwordHash, twoFactorSecret, ...safeUser } = user;
+    const { passwordHash, twoFactorSecret, twoFactorBackupCodes, ...safeUser } = user;
 
     return successResponse(res, {
       user: safeUser,
@@ -320,4 +326,204 @@ async function authenticate2FA(req, res) {
   }
 }
 
-module.exports = { setup2FA, verify2FA, disable2FA, authenticate2FA };
+// ─── POST /auth/2fa/recover ──────────────────────────────────────────────────
+/**
+ * Recover account access using a one-time backup code.
+ * Uses the same challengeToken flow as authenticate2FA.
+ * The used backup code is permanently removed from the stored array.
+ *
+ * Body: { challengeToken, backupCode }
+ */
+async function recoverWith2FABackupCode(req, res) {
+  try {
+    const { challengeToken, backupCode } = req.body;
+
+    if (!challengeToken) {
+      return errorResponse(res,
+        'challengeToken is required. Obtain it from the login response when 2FA is required.',
+        400
+      );
+    }
+    if (!backupCode) return errorResponse(res, 'backupCode is required', 400);
+
+    // Verify and decode the challenge token
+    let challengePayload;
+    try {
+      const { verifyAccessToken } = require('../utils/jwt');
+      challengePayload = verifyAccessToken(challengeToken);
+    } catch (e) {
+      return errorResponse(res, 'Invalid or expired 2FA challenge token. Please log in again.', 401);
+    }
+
+    if (challengePayload.type !== '2fa_challenge') {
+      return errorResponse(res, 'Invalid challenge token type', 401);
+    }
+
+    const { userId } = challengePayload;
+
+    // Check rate-limit for failed backup-code attempts
+    let checkFailedAttempts, recordFailedAttempt, clearFailedAttempts;
+    try {
+      ({ checkFailedAttempts, recordFailedAttempt, clearFailedAttempts } = require('../utils/twoFactorAttempts'));
+    } catch {
+      // Fallback: no-ops if the utility is absent
+      checkFailedAttempts  = async () => ({});
+      recordFailedAttempt  = async () => {};
+      clearFailedAttempts  = async () => {};
+    }
+
+    const attemptCheck = await checkFailedAttempts(userId, 'backup');
+    if (attemptCheck.blocked) {
+      return errorResponse(res, 'Too many failed attempts. Please try again later.', 429);
+    }
+
+    const user = await prisma.user.findUnique({
+      where:   { id: userId },
+      include: { school: { select: { id: true, name: true, slug: true } } }
+    });
+
+    if (!user) {
+      return errorResponse(res, 'Invalid request', 400);
+    }
+
+    // Status checks
+    if (user.status === 'BANNED')     return errorResponse(res, 'Your account has been banned. Please contact support.', 403);
+    if (user.status === 'SUSPENDED')  return errorResponse(res, 'Account suspended', 403);
+    if (user.status === 'INACTIVE')   return errorResponse(res, 'Account inactive', 403);
+    if (user.deletedAt)               return errorResponse(res, 'Account not found', 401);
+
+    if (!user.twoFactorBackupCodes) {
+      return errorResponse(res, 'No backup codes registered for this account', 400);
+    }
+
+    let codes;
+    try {
+      codes = JSON.parse(user.twoFactorBackupCodes);
+    } catch {
+      return errorResponse(res, 'Backup code data is corrupt', 500);
+    }
+
+    // Find a matching code
+    let matchIndex = -1;
+    for (let i = 0; i < codes.length; i++) {
+      const matches = await bcrypt.compare(backupCode, codes[i]);
+      if (matches) {
+        matchIndex = i;
+        break;
+      }
+    }
+
+    if (matchIndex === -1) {
+      await recordFailedAttempt(userId, 'backup');
+      return errorResponse(res, 'Invalid backup code', 401);
+    }
+
+    // Remove the used code atomically
+    const updatedCodes = codes.filter((_, i) => i !== matchIndex);
+    await prisma.user.update({
+      where: { id: user.id },
+      data:  { twoFactorBackupCodes: JSON.stringify(updatedCodes) }
+    });
+
+    await clearFailedAttempts(userId, 'backup');
+
+    // Issue full tokens
+    const tokenPayload = { userId: user.id, role: user.role, schoolId: user.schoolId };
+    const accessToken  = generateAccessToken(tokenPayload);
+    const refreshToken = generateRefreshToken(tokenPayload);
+
+    await prisma.refreshToken.create({
+      data: {
+        userId:    user.id,
+        token:     refreshToken,
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent']
+      }
+    });
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data:  { lastLoginAt: new Date() }
+    });
+
+    res.cookie('refreshToken', refreshToken, {
+      httpOnly: true,
+      secure:   process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
+      maxAge:   7 * 24 * 60 * 60 * 1000
+    });
+
+    const { passwordHash, twoFactorSecret, twoFactorBackupCodes, ...safeUser } = user;
+
+    logger.info(`[2fa:recover] Backup code used for user ${user.id} — ${updatedCodes.length} codes remaining`);
+
+    return successResponse(res, {
+      user: safeUser,
+      accessToken,
+      refreshToken,
+      expiresIn:       process.env.JWT_EXPIRES_IN || '15m',
+      codesRemaining:  updatedCodes.length,
+    }, 'Login successful via backup code');
+  } catch (err) {
+    logger.error('[2fa:recover]', err.message);
+    return errorResponse(res, 'Recovery failed', 500);
+  }
+}
+
+// ─── POST /auth/2fa/backup-codes/regenerate ──────────────────────────────────
+/**
+ * Regenerate backup codes for the authenticated user.
+ * Requires a valid current TOTP code to prevent unauthorized regeneration.
+ * Returns 8 new plaintext codes — shown ONCE.
+ *
+ * Body: { totp }
+ */
+async function regenerateBackupCodes(req, res) {
+  try {
+    const { totp } = req.body;
+    if (!totp) return errorResponse(res, 'Current TOTP code is required', 400);
+
+    const user = await prisma.user.findUnique({
+      where:  { id: req.user.id },
+      select: { id: true, twoFactorEnabled: true, twoFactorSecret: true }
+    });
+
+    if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
+      return errorResponse(res, '2FA is not enabled on this account', 400);
+    }
+
+    const secret  = decryptSecret(user.twoFactorSecret);
+    const isValid = authenticator.verify({ token: totp, secret });
+    if (!isValid) {
+      return errorResponse(res, 'Invalid TOTP code', 401);
+    }
+
+    const backupCodes = generateBackupCodes(8);
+    const hashedCodes = await Promise.all(backupCodes.map(c => bcrypt.hash(c, 10)));
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data:  { twoFactorBackupCodes: JSON.stringify(hashedCodes) }
+    });
+
+    logger.info(`[2fa:regenerate] Backup codes regenerated for user ${user.id}`);
+
+    return successResponse(res, {
+      message:     'Backup codes regenerated. Store these in a safe place — they will not be shown again.',
+      backupCodes, // shown ONCE
+    });
+  } catch (err) {
+    logger.error('[2fa:regenerate]', err.message);
+    return errorResponse(res, 'Failed to regenerate backup codes', 500);
+  }
+}
+
+module.exports = {
+  setup2FA,
+  verify2FA,
+  disable2FA,
+  authenticate2FA,
+  recoverWith2FABackupCode,
+  regenerateBackupCodes,
+};

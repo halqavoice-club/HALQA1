@@ -258,6 +258,7 @@ model User {
   phoneVerified   Boolean    @default(false)
   twoFactorEnabled Boolean   @default(false)
   twoFactorSecret  String?   @db.Text  // AES-256 encrypted TOTP secret
+  twoFactorBackupCodes String? @db.Text
   // mustChangePassword — set to true for admin-created accounts (students, teachers, guardians).
   // The login endpoint returns { mustChangePassword: true } when this flag is set,
   // and the frontend forces the user to the change-password screen before any navigation.
