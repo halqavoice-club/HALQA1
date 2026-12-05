@@ -2133,3 +2133,188 @@ describe('Voice — one-active-room rule (INT-CI-001)', function () {
     expect(joinRes.status).toBe(200);
   });
 });
+
+
+// ─── FEAT-001: Owner-only room deletion ───────────────────────────────────────
+// FEAT-001 acceptance criteria:
+//   1. Owner who has left their empty room can DELETE → 200, deletedAt set.
+//   2. Join after delete → 404.
+//   3. Second user DELETE on owner's room → 403.
+//   4. SUPER_ADMIN DELETE on another's room → 403.
+//   5. Deleting a room with an active seated participant leaves seatNumber=null, isActive=0.
+//   6. Owner PATCH /:id/end works after leaving (empty own room).
+describe('FEAT-001 — owner-only room deletion', function () {
+  var delHost, delMember, delSuperAdmin;
+
+  beforeAll(async function () {
+    delHost       = await createUser({ role: 'MEMBER',     schoolId: null });
+    delMember     = await createUser({ role: 'MEMBER',     schoolId: null });
+    delSuperAdmin = await createUser({ role: 'SUPER_ADMIN', schoolId: null });
+  }, 30000);
+
+  afterAll(async function () {
+    for (var u of [delHost, delMember, delSuperAdmin]) {
+      if (u) await prisma.user.delete({ where: { id: u.id } }).catch(function () {});
+    }
+  }, 20000);
+
+  // ── 1. Owner creates room, leaves, then DELETE → 200, deletedAt set ────────
+  test('FEAT-001-1: owner creates room, leaves, DELETE → 200 and deletedAt is set', async function () {
+    var r = await createRoom(tok(delHost));
+    expect(r.status).toBe(201);
+    var roomId = r.body.data.id;
+
+    // Owner leaves the room
+    var leaveRes = await request(app)
+      .post('/api/v1/voice/' + roomId + '/leave')
+      .set('Authorization', tok(delHost));
+    expect(leaveRes.status).toBe(200);
+
+    // Owner deletes the (now-empty) room
+    var delRes = await request(app)
+      .delete('/api/v1/voice/' + roomId)
+      .set('Authorization', tok(delHost));
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.success).toBe(true);
+
+    // DB: deletedAt must be set
+    var dbRoom = await prisma.voiceRoom.findUnique({
+      where: { id: roomId },
+      select: { deletedAt: true, status: true },
+    });
+    expect(dbRoom.deletedAt).not.toBeNull();
+    expect(dbRoom.status).toBe('ENDED');
+  });
+
+  // ── 2. Join after delete → 404 ─────────────────────────────────────────────
+  test('FEAT-001-2: joining a deleted room returns 404', async function () {
+    var r = await createRoom(tok(delHost));
+    expect(r.status).toBe(201);
+    var roomId = r.body.data.id;
+
+    // Delete the room
+    var delRes = await request(app)
+      .delete('/api/v1/voice/' + roomId)
+      .set('Authorization', tok(delHost));
+    expect(delRes.status).toBe(200);
+
+    // Attempt to join — must be 404
+    var joinRes = await joinRoom(roomId, tok(delMember));
+    expect(joinRes.status).toBe(404);
+  });
+
+  // ── 3. Second user DELETE on owner's room → 403 ────────────────────────────
+  test('FEAT-001-3: non-owner DELETE returns 403', async function () {
+    var r = await createRoom(tok(delHost));
+    expect(r.status).toBe(201);
+    var roomId = r.body.data.id;
+
+    // A different member attempts to delete
+    var delRes = await request(app)
+      .delete('/api/v1/voice/' + roomId)
+      .set('Authorization', tok(delMember));
+    expect(delRes.status).toBe(403);
+
+    // Room must be intact
+    var dbRoom = await prisma.voiceRoom.findUnique({
+      where: { id: roomId },
+      select: { deletedAt: true },
+    });
+    expect(dbRoom.deletedAt).toBeNull();
+
+    // Cleanup
+    await prisma.voiceRoom.delete({ where: { id: roomId } }).catch(function () {});
+  });
+
+  // ── 4. SUPER_ADMIN DELETE on another's room → 403 ──────────────────────────
+  test("FEAT-001-4: SUPER_ADMIN DELETE on someone else's room returns 403", async function () {
+    var r = await createRoom(tok(delHost));
+    expect(r.status).toBe(201);
+    var roomId = r.body.data.id;
+
+    var delRes = await request(app)
+      .delete('/api/v1/voice/' + roomId)
+      .set('Authorization', tok(delSuperAdmin));
+    expect(delRes.status).toBe(403);
+
+    // Room must be intact
+    var dbRoom = await prisma.voiceRoom.findUnique({
+      where: { id: roomId },
+      select: { deletedAt: true },
+    });
+    expect(dbRoom.deletedAt).toBeNull();
+
+    // Cleanup
+    await prisma.voiceRoom.delete({ where: { id: roomId } }).catch(function () {});
+  });
+
+  // ── 5. Delete with active seated participant → seatNumber NULL, isActive 0 ─
+  test('FEAT-001-5: deleting a room with an active seated participant leaves seatNumber=null, isActive=0', async function () {
+    // Fresh user so join rate limiter is clean
+    var seatedUser = await createUser({ role: 'MEMBER', schoolId: null });
+    try {
+      var r = await createRoom(tok(delHost));
+      expect(r.status).toBe(201);
+      var roomId = r.body.data.id;
+
+      // seatedUser joins
+      var jr = await joinRoom(roomId, tok(seatedUser));
+      expect(jr.status).toBe(200);
+
+      // Give them a seat number directly in the DB (simulates an on-stage speaker)
+      await prisma.voiceParticipant.update({
+        where: { roomId_userId: { roomId: roomId, userId: seatedUser.id } },
+        data: { seatNumber: 2, role: 'SPEAKER', isMuted: false },
+      });
+
+      // Owner deletes the room (host is still the owner via hostId)
+      var delRes = await request(app)
+        .delete('/api/v1/voice/' + roomId)
+        .set('Authorization', tok(delHost));
+      expect(delRes.status).toBe(200);
+
+      // seatedUser's participant row must have seatNumber=null and isActive=false
+      var pRow = await prisma.voiceParticipant.findUnique({
+        where: { roomId_userId: { roomId: roomId, userId: seatedUser.id } },
+        select: { seatNumber: true, isActive: true },
+      });
+      expect(pRow).not.toBeNull();
+      expect(pRow.seatNumber).toBeNull();
+      expect(pRow.isActive).toBe(false);
+    } finally {
+      await prisma.user.delete({ where: { id: seatedUser.id } }).catch(function () {});
+    }
+  });
+
+  // ── 6. Owner PATCH /:id/end works after leaving (empty own room) ───────────
+  test('FEAT-001-6: owner can END their own room after leaving (empty room)', async function () {
+    var r = await createRoom(tok(delHost));
+    expect(r.status).toBe(201);
+    var roomId = r.body.data.id;
+
+    // Owner leaves
+    var leaveRes = await request(app)
+      .post('/api/v1/voice/' + roomId + '/leave')
+      .set('Authorization', tok(delHost));
+    expect(leaveRes.status).toBe(200);
+
+    // Owner ends the empty room — must succeed because FEAT-001 step 2 makes
+    // endRoom accept the caller when room.hostId === req.user.id regardless of
+    // whether they have an active participant row.
+    var endRes = await request(app)
+      .patch('/api/v1/voice/' + roomId + '/end')
+      .set('Authorization', tok(delHost));
+    expect(endRes.status).toBe(200);
+    expect(endRes.body.success).toBe(true);
+
+    // DB: room must be ENDED
+    var dbRoom = await prisma.voiceRoom.findUnique({
+      where: { id: roomId },
+      select: { status: true },
+    });
+    expect(dbRoom.status).toBe('ENDED');
+
+    // Cleanup
+    await prisma.voiceRoom.delete({ where: { id: roomId } }).catch(function () {});
+  });
+});

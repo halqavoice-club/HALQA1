@@ -164,9 +164,12 @@ router.patch('/:id',
   updateRoom
 );
 
-// Delete room permanently (host only — route-level guard, defence-in-depth)
+// Delete room (owner only — controller's room.hostId !== userId is the
+// authoritative ownership gate; FEAT-001 F-04: owners who have already left
+// their room must still be able to delete it, so checkVoiceRole([HOST]) is
+// removed here — that guard requires an *active* HOST participant row).
 router.delete('/:id',
-  checkVoiceRole([VOICE_ROLES.HOST]),
+  authenticate,
   deleteRoom
 );
 
@@ -204,10 +207,12 @@ router.post('/:id/join',
 router.post('/:id/leave', leaveRoom);
 
 router.patch('/:id/end',
-  // HOST only — route-level guard, defence-in-depth (controller also checks
-  // the caller is the host of THIS room). WS3 / EV-5.2: ordinary room-ending
-  // stays HOST-authorized; SUPER_ADMIN uses the platform routes below.
-  checkVoiceRole([VOICE_ROLES.HOST]),
+  // FEAT-001 step 2: authenticate only. Controller endRoom() accepts the
+  // caller when room.hostId === req.user.id (owner, even after leaving) OR
+  // when they have an active HOST participant row for THIS room.
+  // A HOST of a *different* room who is not the owner still gets 403.
+  // WS3 / EV-5.2: SUPER_ADMIN uses the dedicated platform routes below.
+  authenticate,
   endRoom
 );
 

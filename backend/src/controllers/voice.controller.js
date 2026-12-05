@@ -1127,14 +1127,19 @@ async function endRoom(req, res, next) {
       return errorResponse(res, 'Room already archived', 400);
     }
 
-    // HOST-of-THIS-room authorization (defence-in-depth beyond the route
-    // guard): the participant admitted by checkVoiceRole([HOST]) must be the
-    // owner of this exact room.
-    if (
-      !req.voiceParticipant ||
-      req.voiceParticipant.role !== VOICE_ROLES.HOST ||
-      room.hostId !== userId
-    ) {
+    // FEAT-001 step 2: Accept the caller when they are the room owner
+    // (room.hostId === userId) even if they have already left (no active
+    // voiceParticipant row).  Also accept an active HOST participant of THIS
+    // exact room (the previous path, kept for callers still in-room).
+    // A HOST of a *different* room who is not the owner still gets 403 —
+    // the room.hostId !== userId guard ensures that.
+    const isOwner = room.hostId === userId;
+    const isActiveHostOfThisRoom = (
+      req.voiceParticipant &&
+      req.voiceParticipant.role === VOICE_ROLES.HOST &&
+      room.hostId === userId
+    );
+    if (!isOwner && !isActiveHostOfThisRoom) {
       return errorResponse(res, 'Only the host of this room can end it', 403);
     }
 
@@ -3026,6 +3031,14 @@ async function deleteRoom(req, res, next) {
       return errorResponse(res, 'Only the host can delete this room', 403);
     }
 
+    // FEAT-001 step 3: snapshot active participants BEFORE the transaction so
+    // runSfuCleanup has their identities even after they are deactivated inside
+    // the tx.  Mirror the endRoom/terminateVoiceRoom pattern.
+    const participantSnapshot = await prisma.voiceParticipant.findMany({
+      where: { roomId, isActive: true },
+      select: { userId: true, joinedAt: true },
+    });
+
     // INV-001-7C: wrap participant deactivation + soft-delete in a transaction with a row lock.
     // Lock order: voice_rooms FOR UPDATE → voice_participants (write) — matches joinRoom/endRoom.
     const deleteNow = new Date();
@@ -3044,10 +3057,11 @@ async function deleteRoom(req, res, next) {
             // Already soft-deleted — idempotent, nothing to do.
             return { skipEvents: true };
           }
-          // 3. Deactivate participants.
+          // 3. Deactivate participants — clear seatNumber to avoid stale @@unique constraint
+          //    violations (mirrors terminateVoiceRoom in voiceRoomLifecycle.service.js).
           await tx.voiceParticipant.updateMany({
             where: { roomId, isActive: true },
-            data: { isActive: false, leftAt: deleteNow },
+            data: { isActive: false, leftAt: deleteNow, seatNumber: null },
           });
           // 4. Soft-delete and end room atomically.
           const wasAlreadyEnded = recheckRoom.status === STATUS.ENDED;
@@ -3063,6 +3077,12 @@ async function deleteRoom(req, res, next) {
     } catch (txErr) {
       throw txErr;
     }
+
+    // FEAT-001 step 3: post-commit SFU cleanup — best-effort, same pattern as endRoom.
+    // Run regardless of skipEvents so a re-delete attempt also retries SFU cleanup.
+    runSfuCleanup(roomId, participantSnapshot).catch((err) => {
+      logger.warn(`[voice:deleteRoom] runSfuCleanup failed: ${err?.message || err}`);
+    });
 
     if (!skipEvents) {
       try { await clearQueue(roomId); } catch {}

@@ -162,6 +162,11 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // persists and the response is not 201; (3) Socket.IO emit is suppressed on
   // rollback. No real DB, no network, no external services.
   'src/tests/unit/dm-transaction.test.js',
+  // FEAT-001: Voice Club lifecycle invariant regression tests — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, Socket.IO, SFU and
+  // LiveKit SDK calls are mocked. Tests leaveRoom/runRoomSleep/joinRoom/listRooms
+  // lifecycle invariants — no real DB or network access.
+  'src/tests/unit/voice-lifecycle-invariants.test.js',
   'src/tests/tracing.test.js',
   'src/tests/trust-proxy.test.js',
   'src/tests/ui-separation.test.js',
