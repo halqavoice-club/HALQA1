@@ -10,19 +10,21 @@ import {
 } from './helpers/auth-helper';
 
 /**
- * Reliably end all active voice rooms owned by a user.
+ * Delete all voice rooms owned by a user (VC-LC-002 owner-deletion semantics).
  *
- * Uses PATCH /voice/:id/end (the host endRoom path) which sets status=ENDED
- * — a terminal state that clears the one-active-room constraint.
- * Falls back to DELETE if end fails (e.g. already ended).
+ * Lists the caller's rooms via GET /voice/my, then owner-DELETEs each one
+ * (any status). Owner DELETE is the deliberate terminal owner action: it
+ * soft-deletes the room, clears the one-active-room constraint, and leaves
+ * no ENDED clutter behind. Individual failures are swallowed so one bad
+ * room does not block the rest of the cleanup.
  *
- * This is called in beforeEach and finally blocks to prevent leftover LIVE
- * rooms from causing 409 VOICE_ROOM_ALREADY_ACTIVE on the next test run.
+ * This is called in beforeEach and finally blocks to prevent leftover rooms
+ * from causing 409 VOICE_ROOM_ALREADY_ACTIVE on the next test run.
  */
-async function endAllActiveRoomsForUser(token: string): Promise<void> {
+async function deleteAllRoomsForUser(token: string): Promise<void> {
   const ctx = await apiRequest.newContext();
   try {
-    // Fetch rooms where the caller is the host (GET /voice?mine=true)
+    // Fetch rooms where the caller is the owner (GET /voice/my)
     const listRes = await ctx.get(`${API_BASE}/voice/my`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -30,12 +32,10 @@ async function endAllActiveRoomsForUser(token: string): Promise<void> {
     const body = await listRes.json();
     const rooms: any[] = body.data?.rooms ?? body.data ?? [];
     for (const room of rooms) {
-      if (room.status === 'LIVE' || room.status === 'IDLE' || room.status === 'PENDING') {
-        // PATCH /voice/:id/end — sets status=ENDED (terminal, clears participant active state)
-        await ctx.patch(`${API_BASE}/voice/${room.id}/end`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }).catch(() => {});
-      }
+      // DELETE /voice/:id — owner-only explicit deletion (any room status)
+      await ctx.delete(`${API_BASE}/voice/${room.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
     }
   } finally {
     await ctx.dispose();
@@ -67,17 +67,16 @@ test.describe('Voice', () => {
     // consent-setup fixture already logged in; wait for dashboard shell hydration
     await page.waitForSelector('[data-testid="dashboard-shell"], .sidebar, nav', { timeout: 20000 });
 
-    // Pre-clean: end any LIVE/IDLE rooms left by prior runs for both voice test accounts.
-    // Voice Club rooms stay LIVE indefinitely even with no participants — only an explicit
-    // PATCH /voice/:id/end (host action) moves them to ENDED and clears the
-    // one-active-room constraint. Without this, a 409 fires on the very first
+    // Pre-clean: delete any rooms left by prior runs for both voice test accounts.
+    // Each test account owner-DELETEs its own rooms (VC-LC-002 owner-deletion
+    // semantics). Without this, a leftover room fires a 409 on the very first
     // POST /voice of the next run before any test assertion executes.
     try {
       const tokenA = await getApiToken(TEST_USER_1_EMAIL, TEST_USER_1_PASSWORD);
       const tokenB = await getApiToken(TEST_USER_2_EMAIL, TEST_USER_2_PASSWORD);
       await Promise.all([
-        endAllActiveRoomsForUser(tokenA),
-        endAllActiveRoomsForUser(tokenB),
+        deleteAllRoomsForUser(tokenA),
+        deleteAllRoomsForUser(tokenB),
       ]);
     } catch {
       // Non-fatal: if cleanup fails the test itself will surface the conflict
@@ -233,16 +232,26 @@ test.describe('Voice', () => {
       }
 
     } finally {
-      // --- Cleanup: end both rooms (PATCH /end sets status=ENDED, the terminal state).
-      // Voice Club rooms stay LIVE indefinitely even with no participants — only an explicit
-      // host endRoom call clears the one-active-room constraint for the next test run.
-      // Using endAllActiveRoomsForUser is the reliable path; direct PATCH is the fast path.
-      await page.request.patch(`${API_BASE}/voice/${roomA.id}/end`, {
-        headers: { Authorization: `Bearer ${tokenA}` },
-      }).catch(() => {});
-      await page.request.patch(`${API_BASE}/voice/${roomB.id}/end`, {
-        headers: { Authorization: `Bearer ${tokenB}` },
-      }).catch(() => {});
+      // --- Cleanup: each owner DELETEs the room they created (VC-LC-002 owner
+      // deletion — terminal, clears the one-active-room constraint for the
+      // next run). roomA is owned by TEST_USER_1, roomB by TEST_USER_2.
+      // Fallback chain: if DELETE fails, owner PATCH /voice/:id/end, then
+      // retry the DELETE.
+      const deleteRoom = async (roomId: string, token: string) => {
+        const delRes = await page.request.delete(`${API_BASE}/voice/${roomId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => null);
+        if (!delRes || !delRes.ok()) {
+          await page.request.patch(`${API_BASE}/voice/${roomId}/end`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }).catch(() => {});
+          await page.request.delete(`${API_BASE}/voice/${roomId}`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }).catch(() => {});
+        }
+      };
+      await deleteRoom(roomA.id, tokenA);
+      await deleteRoom(roomB.id, tokenB);
     }
   });
 
