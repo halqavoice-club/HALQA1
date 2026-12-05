@@ -256,9 +256,16 @@ async function platformEndAllRooms(req, res, next) {
       await Promise.allSettled(
         batch.map(async ({ id: roomId, schoolId }) => {
           try {
-            const { alreadyEnded } = await terminateVoiceRoom(roomId, {});
+            const { alreadyEnded, participantSnapshot } = await terminateVoiceRoom(roomId, {});
             if (alreadyEnded) { skipped++; return; }
             affectedIds.push(roomId);
+            // B-1: SFU cleanup — the LiveKit room delete disconnects everyone.
+            // Best-effort per room, matching the single-room platform-end path.
+            try {
+              await runSfuCleanup(roomId, participantSnapshot, { retryMode: false });
+            } catch (err) {
+              logger.warn(`[platform-moderation] end-all: SFU cleanup failed for room ${roomId}: ${err.message}`);
+            }
             // Post-commit side effects (best-effort, non-blocking per room).
             try { await clearQueue(roomId); } catch { /* non-fatal */ }
             await invalidateRoomCache(roomId, schoolId).catch(() => {});
@@ -338,9 +345,16 @@ async function platformArchiveAllRooms(req, res, next) {
       await Promise.allSettled(
         batch.map(async ({ id: roomId, schoolId }) => {
           try {
-            const { alreadyArchived } = await archiveVoiceRoom(roomId, {});
+            const { alreadyArchived, participantSnapshot } = await archiveVoiceRoom(roomId, {});
             if (alreadyArchived) { skipped++; return; }
             affectedIds.push(roomId);
+            // B-1: SFU cleanup — the LiveKit room delete disconnects everyone.
+            // Best-effort per room, matching the single-room platform-archive path.
+            try {
+              await runSfuCleanup(roomId, participantSnapshot, { retryMode: false });
+            } catch (err) {
+              logger.warn(`[platform-moderation] archive-all: SFU cleanup failed for room ${roomId}: ${err.message}`);
+            }
             // Post-commit side effects (best-effort, non-blocking per room).
             try { await clearQueue(roomId); } catch { /* non-fatal */ }
             await invalidateRoomCache(roomId, schoolId).catch(() => {});

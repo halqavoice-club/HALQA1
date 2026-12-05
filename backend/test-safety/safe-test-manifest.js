@@ -167,6 +167,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // LiveKit SDK calls are mocked. Tests leaveRoom/runRoomSleep/joinRoom/listRooms
   // lifecycle invariants — no real DB or network access.
   'src/tests/unit/voice-lifecycle-invariants.test.js',
+  // FEAT-002 review B-1: bulk platform-moderation SFU-cleanup regression tests — SAFE
+  // Justification: Pure unit tests. All Prisma, Socket.IO, cache, queue and
+  // lifecycle-service (SFU) calls are mocked. Asserts that the bulk end-all /
+  // archive-all handlers invoke runSfuCleanup per affected room — no real DB
+  // or network access.
+  'src/tests/unit/voice-feat002-bulk-sfu-cleanup.test.js',
   'src/tests/tracing.test.js',
   'src/tests/trust-proxy.test.js',
   'src/tests/ui-separation.test.js',
