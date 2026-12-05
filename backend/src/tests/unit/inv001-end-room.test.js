@@ -458,17 +458,35 @@ describe('INV-001: endRoom LiveKit cleanup', () => {
   });
 
   it.each(['HOST', 'TEACHER', 'MEMBER'])(
-    '13. endRoom 403 for caller without a HOST voiceParticipant (role=%s)',
+    '13. endRoom 403 for a caller who is not the room owner (role=%s)',
     async (role) => {
+      // FEAT-001 step 2: authorization is ownership-based. room.hostId is
+      // 'host-1' but the caller is a different user with no HOST participant
+      // row for THIS room — 403 regardless of school role.
       prisma.voiceRoom.findUnique.mockResolvedValue(baseRoom());
 
-      const { req, res, next } = reqRes({ role, voiceParticipant: null });
+      const { req, res, next } = reqRes({ userId: 'intruder-1', role, voiceParticipant: null });
       await voice.endRoom(req, res, next);
 
       expect(res.statusCode).toBe(403);
       expect(prisma.$transaction).not.toHaveBeenCalled();
     }
   );
+
+  it('13b. owner with NO active participant row may end the room (FEAT-001 step 2)', async () => {
+    // The owner (room.hostId === userId) may end the room even after leaving
+    // (no active voiceParticipant row) — required for zero-participant rooms.
+    const tx = makeMockTx({ snapshot: [] });
+    prisma.$transaction.mockImplementation(async (cb) => cb(tx));
+    getLivekitRoomService.mockReturnValue(null);
+
+    const { req, res, next } = reqRes({ voiceParticipant: null });
+    await voice.endRoom(req, res, next);
+
+    expect(res.statusCode).toBe(200);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.voiceRoom.update).toHaveBeenCalled();
+  });
 
   it('14. 400 on already-ENDED room without sfuRetry', async () => {
     prisma.voiceRoom.findUnique.mockResolvedValue(baseRoom({ status: 'ENDED' }));

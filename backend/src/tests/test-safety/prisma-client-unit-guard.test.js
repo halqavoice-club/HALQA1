@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(203); // 201 prior +2: unit/school-liveclass-guards.test.js and unit/e2e-send-dm.test.js (post-audit fixes — SEC-001/SEC-002/SEC-006 and Detox DM fixture, final audit blockers 3+5)
+    expect(SAFE_UNIT_TESTS).toHaveLength(205); // 201 prior +2: unit/school-liveclass-guards.test.js and unit/e2e-send-dm.test.js (post-audit fixes — SEC-001/SEC-002/SEC-006 and Detox DM fixture, final audit blockers 3+5); +2: unit/voice-lifecycle-invariants.test.js and unit/voice-feat002-bulk-sfu-cleanup.test.js (FEAT-001/FEAT-002 voice lifecycle remediation)
     expect(DESTRUCTIVE_TESTS).toHaveLength(29); // +1: social-block-http.integration.test.js (SOC-024, premerge-blockers), +1: integration/school-isolation.integration.test.js (REM-C05), +1: integration/dm-transaction.integration.test.js (WS5/EV-5.6), +1: integration/stripe-webhook.integration.test.js (WS6/EV-5.6), +3: redis-integration / socketio-integration / bullmq-integration (WS7, FEAT-007 self-skipping suites)
-    expect(discovered).toHaveLength(232); // 203 safe + 29 destructive
+    expect(discovered).toHaveLength(234); // 205 safe + 29 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

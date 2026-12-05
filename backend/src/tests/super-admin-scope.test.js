@@ -589,9 +589,16 @@ describe('REGRESSION: endRoom() is HOST-of-room-authorized (WS3 / EV-5.2)', () =
     expect(src).not.toMatch(/Only SUPER_ADMIN can set status=ENDED/);
   });
 
-  test('non-host participant gets 403 on PATCH /voice/:id/end (not the room host)', async () => {
+  test('non-owner participant gets 403 on PATCH /voice/:id/end (not the room host)', async () => {
+    // FEAT-001 step 2: /end is ownership-authorized (room.hostId === userId),
+    // so the caller here must NOT be the room owner. An active AUDIENCE
+    // participant of someone else's room cannot end it.
     asUser(HOST_ID, 'MEMBER', 'ACTIVE');
-    // Caller is active but as AUDIENCE (not HOST) — checkVoiceRole([HOST]) rejects
+    prisma.voiceRoom.findUnique.mockResolvedValue({
+      ...LIVE_ROOM,
+      hostId: 'other-host-id', // caller is not the owner
+      _count: { participants: 0 },
+    });
     prisma.voiceParticipant.findUnique.mockResolvedValue({
       userId: HOST_ID, role: 'AUDIENCE', isActive: true,
     });
