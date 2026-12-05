@@ -35,8 +35,9 @@ const REQUIRED_ALWAYS = [
 // SEC-001: Short or guessable JWT secrets allow offline brute-force attacks
 // against captured tokens. Enforce a minimum of 32 characters in all envs.
 const SECRET_MIN_LENGTH = [
-  { key: 'JWT_SECRET',         min: 32 },
-  { key: 'JWT_REFRESH_SECRET', min: 32 },
+  { key: 'JWT_SECRET',           min: 32 },
+  { key: 'JWT_REFRESH_SECRET',   min: 32 },
+  { key: 'TOTP_ENCRYPTION_KEY',  min: 32 },
 ];
 
 // ─── Variables required in PRODUCTION only ───────────────────────────────────
@@ -48,6 +49,7 @@ const REQUIRED_PROD = [
   { key: 'LIVEKIT_API_SECRET',    hint: 'From your LiveKit project dashboard' },
   { key: 'STRIPE_SECRET_KEY',     hint: 'Your Stripe secret key (live mode) from the Stripe dashboard' },
   { key: 'STRIPE_WEBHOOK_SECRET',  hint: 'Your Stripe webhook signing secret from the Stripe dashboard Webhooks section' },
+  { key: 'TOTP_ENCRYPTION_KEY',   hint: 'Generate: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"' },
   { key: 'PAYOUT_ENCRYPTION_KEY', hint: 'Generate: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"' },
   { key: 'SMTP_HOST',             hint: 'smtp.yourmailprovider.com' },
   { key: 'SMTP_USER',             hint: 'your@email.com' },
@@ -159,6 +161,17 @@ function validateEnv() {
   const currentNodeEnv = process.env.NODE_ENV || '';
   if (!KNOWN_NODE_ENVS.includes(currentNodeEnv)) {
     warnings.push('  ⚠  [security] NODE_ENV="' + currentNodeEnv + '" is non-standard — Stripe signature bypass is disabled for unrecognised environments');
+  }
+
+  // ── AUTH-002: TOTP key must be distinct from JWT_SECRET ──────────────────
+  // Using the same key for both TOTP encryption and JWT signing means a
+  // compromised JWT secret also compromises all stored TOTP secrets.
+  if (process.env.TOTP_ENCRYPTION_KEY && process.env.JWT_SECRET &&
+      process.env.TOTP_ENCRYPTION_KEY === process.env.JWT_SECRET) {
+    const target = IS_PROD ? errors : warnings;
+    target.push(
+      '  ⚠  [security] TOTP_ENCRYPTION_KEY and JWT_SECRET share the same value — set a distinct key'
+    );
   }
 
   // ── VULN-009: Example JWT secrets in production → hard exit ───────────────

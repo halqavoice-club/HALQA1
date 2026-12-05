@@ -219,6 +219,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/new-002-storage-default-ttl.test.js',
   'src/tests/new-003-stripe-env-bypass.test.js',
   'src/tests/new-001-school-access-legacy.test.js',
+  // AUTH-002: TOTP_ENCRYPTION_KEY separation — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, and logger calls are mocked.
+  // Tests (1) encryptSecret throws without TOTP_ENCRYPTION_KEY, (2) encrypt/decrypt
+  // round-trip, (3) validateEnv fails in production mode when key is absent.
+  // No DB, no network, no real credentials.
+  'src/tests/auth-002-totp-key.test.js',
   // Phase 2 E2E: socket revocation — SAFE
   // Justification: Uses isolated test fixtures, no production data, no external
   // services required. Mocks replace all DB / Redis / LiveKit calls.

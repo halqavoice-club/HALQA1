@@ -33,19 +33,28 @@ const logger = require('../utils/logger');
 // ─── Secret encryption/decryption ────────────────────────────────────────────
 // The TOTP secret is stored AES-256-CBC encrypted so a DB dump alone is not
 // enough to reconstruct the secret — the TOTP_ENCRYPTION_KEY env var is required.
-const TOTP_KEY = process.env.TOTP_ENCRYPTION_KEY || process.env.JWT_SECRET;
+function getToTpKey() {
+  const key = process.env.TOTP_ENCRYPTION_KEY;
+  if (!key) throw new Error('[twoFactor] TOTP_ENCRYPTION_KEY environment variable is required');
+  if (key === process.env.JWT_SECRET) {
+    logger.warn('[security] TOTP_ENCRYPTION_KEY and JWT_SECRET share the same value — set a distinct key in production');
+  }
+  return key;
+}
 
 function encryptSecret(plaintext) {
+  const totpKey = getToTpKey();
   const iv  = crypto.randomBytes(16);
-  const key = crypto.scryptSync(TOTP_KEY, 'halqa-totp-salt', 32);
+  const key = crypto.scryptSync(totpKey, 'halqa-totp-salt', 32);
   const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   return `${iv.toString('hex')}:${encrypted.toString('hex')}`;
 }
 
 function decryptSecret(ciphertext) {
+  const totpKey = getToTpKey();
   const [ivHex, dataHex] = ciphertext.split(':');
-  const key = crypto.scryptSync(TOTP_KEY, 'halqa-totp-salt', 32);
+  const key = crypto.scryptSync(totpKey, 'halqa-totp-salt', 32);
   const decipher = crypto.createDecipheriv('aes-256-cbc', key, Buffer.from(ivHex, 'hex'));
   return Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]).toString('utf8');
 }
