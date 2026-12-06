@@ -98,6 +98,12 @@ services:
       # specific IPs (office/VPN). Leave empty to allow all IPs (dev only).
       # Example: 203.0.113.10,10.0.0.0/8
       ADMIN_IP_ALLOWLIST: ${ADMIN_IP_ALLOWLIST:-}
+      # AUTH-002: TOTP secret encryption key (AES-256-CBC via scrypt).
+      # Required at startup — the backend refuses to issue 2FA if this is absent.
+      # Must be distinct from JWT_SECRET. Generate a 64-char hex string:
+      #   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+      # Set in .env.docker before deploying to production.
+      TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:?TOTP_ENCRYPTION_KEY must be set for production — see backend/.env.example for generation instructions}
       # ── Gift economy ──────────────────────────────────────────────────────────
       GIFT_DAILY_CAP: ${GIFT_DAILY_CAP:-50000}
       # ── Monitoring ───────────────────────────────────────────────────────────

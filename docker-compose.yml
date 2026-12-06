@@ -79,6 +79,9 @@ services:
       # Rate limiting
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-900000}
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
+      # AUTH-002: TOTP encryption key — optional in dev (empty = 2FA setup disabled).
+      # Set a real value to test 2FA locally. Required in production (see docker-compose.prod.yml).
+      TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:-}
     depends_on:
       mysql:
         condition: service_healthy
