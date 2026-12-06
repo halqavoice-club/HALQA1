@@ -7,6 +7,12 @@ const request  = require('supertest');
 const express  = require('express');
 const bcrypt   = require('bcryptjs');
 const jwt      = require('jsonwebtoken');
+const crypto   = require('crypto');
+const { authenticator } = require('otplib');
+
+// AUTH-005: the controller decrypts twoFactorSecret with TOTP_ENCRYPTION_KEY
+process.env.TOTP_ENCRYPTION_KEY = process.env.TOTP_ENCRYPTION_KEY
+  || crypto.randomBytes(32).toString('hex');
 
 jest.mock('../utils/prisma');
 jest.mock('../utils/redis', () => ({
@@ -342,6 +348,15 @@ describe('POST /api/v1/auth/2fa/authenticate', () => {
   });
 
   test('POST /auth/2fa/authenticate with status=BANNED → 403', async () => {
+    // AUTH-005: the Redis replay-protection check is now fail-closed and runs
+    // BEFORE the user lookup — a ready Redis with a fresh JTI is required to
+    // reach the account-status checks.
+    const redis = require('../utils/redis');
+    redis.isRedisReady.mockReturnValue(true);
+    redis.getRedis.mockReturnValue({
+      set: jest.fn().mockResolvedValue('OK'),
+    });
+
     // Build a valid challenge token signed with the same secret the controller uses
     const challengeToken = jwt.sign(
       { userId: VALID_USER.id, type: '2fa_challenge', jti: 'test-jti-banned' },
@@ -363,6 +378,129 @@ describe('POST /api/v1/auth/2fa/authenticate', () => {
 
     expect(res.status).toBe(403);
     expect(res.body.message).toMatch(/banned/i);
+
+    redis.isRedisReady.mockReturnValue(false);
+  });
+});
+
+// ─── 2FA AUTHENTICATE — AUTH-005 fail-closed replay protection ────────────────
+describe('POST /api/v1/auth/2fa/authenticate — AUTH-005 replay protection', () => {
+  let app, redis;
+
+  const TOTP_PLAIN_SECRET = authenticator.generateSecret(20);
+
+  function encryptSecret(plaintext) {
+    const iv  = crypto.randomBytes(16);
+    const key = crypto.scryptSync(process.env.TOTP_ENCRYPTION_KEY, 'halqa-totp-salt', 32);
+    const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
+    const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    return `${iv.toString('hex')}:${enc.toString('hex')}`;
+  }
+
+  function makeChallengeToken(jti) {
+    return jwt.sign(
+      { userId: VALID_USER.id, type: '2fa_challenge', jti },
+      process.env.JWT_SECRET,
+      { expiresIn: '5m' }
+    );
+  }
+
+  const ACTIVE_2FA_USER = () => ({
+    ...VALID_USER,
+    twoFactorEnabled: true,
+    twoFactorSecret:   encryptSecret(TOTP_PLAIN_SECRET),
+    school: { id: 'school-1', name: 'Test School', slug: 'test-school' },
+  });
+
+  beforeEach(() => {
+    app = buildApp(); jest.clearAllMocks();
+    redis = require('../utils/redis');
+    prisma.user.findUnique.mockResolvedValue(ACTIVE_2FA_USER());
+    prisma.user.update.mockResolvedValue({});
+    prisma.refreshToken.create.mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    redis.isRedisReady.mockReturnValue(false);
+  });
+
+  test('valid challenge with fresh JTI succeeds (Redis SET NX returns OK)', async () => {
+    redis.isRedisReady.mockReturnValue(true);
+    redis.getRedis.mockReturnValue({
+      set: jest.fn().mockResolvedValue('OK'),
+    });
+
+    const code = authenticator.generate(TOTP_PLAIN_SECRET);
+    const res = await request(app)
+      .post('/api/v1/auth/2fa/authenticate')
+      .send({ challengeToken: makeChallengeToken(crypto.randomUUID()), code });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.accessToken).toBeDefined();
+    expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('reused challenge (SET NX returns null) is rejected with 401', async () => {
+    redis.isRedisReady.mockReturnValue(true);
+    redis.getRedis.mockReturnValue({
+      set: jest.fn().mockResolvedValue(null), // key already existed
+    });
+
+    const code = authenticator.generate(TOTP_PLAIN_SECRET);
+    const res = await request(app)
+      .post('/api/v1/auth/2fa/authenticate')
+      .send({ challengeToken: makeChallengeToken(crypto.randomUUID()), code });
+
+    expect(res.status).toBe(401);
+    expect(res.body.message).toMatch(/already used/i);
+    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+  });
+
+  test('AUTH-005: Redis unavailable (not ready) returns 503 — no tokens issued', async () => {
+    redis.isRedisReady.mockReturnValue(false);
+
+    const code = authenticator.generate(TOTP_PLAIN_SECRET);
+    const res = await request(app)
+      .post('/api/v1/auth/2fa/authenticate')
+      .send({ challengeToken: makeChallengeToken(crypto.randomUUID()), code });
+
+    expect(res.status).toBe(503);
+    expect(res.body.message).toMatch(/temporarily unavailable/i);
+    expect(res.body.data).toBeUndefined();
+    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  test('AUTH-005: Redis error during SET returns 503 — no tokens issued', async () => {
+    redis.isRedisReady.mockReturnValue(true);
+    redis.getRedis.mockReturnValue({
+      set: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')),
+    });
+
+    const code = authenticator.generate(TOTP_PLAIN_SECRET);
+    const res = await request(app)
+      .post('/api/v1/auth/2fa/authenticate')
+      .send({ challengeToken: makeChallengeToken(crypto.randomUUID()), code });
+
+    expect(res.status).toBe(503);
+    expect(res.body.message).toMatch(/temporarily unavailable/i);
+    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+  });
+
+  test('AUTH-005: Redis command timeout returns 503 — no tokens issued', async () => {
+    redis.isRedisReady.mockReturnValue(true);
+    redis.getRedis.mockReturnValue({
+      set: jest.fn().mockRejectedValue(new Error('Command timed out')),
+    });
+
+    const code = authenticator.generate(TOTP_PLAIN_SECRET);
+    const res = await request(app)
+      .post('/api/v1/auth/2fa/authenticate')
+      .send({ challengeToken: makeChallengeToken(crypto.randomUUID()), code });
+
+    expect(res.status).toBe(503);
+    expect(res.body.message).toMatch(/temporarily unavailable/i);
+    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
   });
 });
 

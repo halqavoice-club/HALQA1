@@ -246,23 +246,27 @@ async function authenticate2FA(req, res) {
       return errorResponse(res, 'Invalid challenge token type', 401);
     }
 
-    const { userId } = challengePayload;
+    const { userId, jti } = challengePayload;
 
-    // Check this challenge has not already been used (Redis one-time key)
-    let alreadyUsed = false;
-    try {
-      const { isRedisReady, getRedis } = require('../utils/redis');
-      if (isRedisReady()) {
-        const key = `2fa:used:${challengePayload.jti}`;
-        const wasSet = await getRedis().set(key, '1', 'EX', 360, 'NX'); // NX = only if not exists
-        alreadyUsed = wasSet === null; // null means key already existed
-      }
-    } catch {
-      // Redis unavailable — proceed without one-time check (fail-open, logged below)
-      logger.warn('[2fa:authenticate] Redis unavailable — one-time challenge check skipped');
+    // AUTH-005: replay protection — atomic SET NX EX marks the challenge JTI
+    // as used. Fail-closed: if Redis is unavailable we CANNOT prove the
+    // challenge is one-time, so we reject instead of proceeding.
+    const { isRedisReady, getRedis } = require('../utils/redis');
+    if (!isRedisReady()) {
+      logger.error('[2fa:authenticate] Redis unavailable — cannot verify challenge one-time use; rejecting for security');
+      return errorResponse(res, 'Authentication service temporarily unavailable. Please try again.', 503);
     }
-    if (alreadyUsed) {
-      return errorResponse(res, 'This 2FA challenge has already been used. Please log in again.', 401);
+
+    let wasNew;
+    try {
+      // Atomic SET NX EX: succeeds ('OK') only if the key does not exist yet
+      wasNew = await getRedis().set(`auth:2fa:used:${jti}`, '1', 'NX', 'EX', 360);
+    } catch (redisErr) {
+      logger.error('[2fa:authenticate] Redis unavailable — cannot verify challenge one-time use; rejecting for security', redisErr.message);
+      return errorResponse(res, 'Authentication service temporarily unavailable. Please try again.', 503);
+    }
+    if (!wasNew) {
+      return errorResponse(res, 'Challenge already used. Please log in again.', 401);
     }
 
     const user = await prisma.user.findUnique({
