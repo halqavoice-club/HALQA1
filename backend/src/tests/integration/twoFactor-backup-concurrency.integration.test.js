@@ -99,9 +99,17 @@ suite('AUTH-021 — atomic backup-code consumption (MariaDB, halqa_test)', () =>
     );
 
     // Two consumers read the same snapshot and both try the conditional UPDATE
+    // $executeRawUnsafe is required because $executeRaw tagged templates cannot
+    // interpolate table names (they become parameterised placeholders, error 1146).
     const [r1, r2] = await Promise.all([
-      prisma.$executeRaw`UPDATE \`${TABLE}\` SET codes = ${updated} WHERE id = ${1} AND codes = ${snapshot}`,
-      prisma.$executeRaw`UPDATE \`${TABLE}\` SET codes = ${updated} WHERE id = ${1} AND codes = ${snapshot}`,
+      prisma.$executeRawUnsafe(
+        `UPDATE \`${TABLE}\` SET codes = ? WHERE id = ? AND codes = ?`,
+        updated, 1, snapshot
+      ),
+      prisma.$executeRawUnsafe(
+        `UPDATE \`${TABLE}\` SET codes = ? WHERE id = ? AND codes = ?`,
+        updated, 1, snapshot
+      ),
     ]);
 
     expect(r1 + r2).toBe(1);
@@ -117,8 +125,15 @@ suite('AUTH-021 — atomic backup-code consumption (MariaDB, halqa_test)', () =>
       snapshot
     );
 
-    const first = await prisma.$executeRaw`UPDATE \`${TABLE}\` SET codes = ${updated} WHERE id = ${1} AND codes = ${snapshot}`;
-    const second = await prisma.$executeRaw`UPDATE \`${TABLE}\` SET codes = ${updated} WHERE id = ${1} AND codes = ${snapshot}`;
+    // $executeRawUnsafe required: table name cannot be a tagged-template parameter
+    const first  = await prisma.$executeRawUnsafe(
+      `UPDATE \`${TABLE}\` SET codes = ? WHERE id = ? AND codes = ?`,
+      updated, 1, snapshot
+    );
+    const second = await prisma.$executeRawUnsafe(
+      `UPDATE \`${TABLE}\` SET codes = ? WHERE id = ? AND codes = ?`,
+      updated, 1, snapshot
+    );
 
     expect(first).toBe(1);
     expect(second).toBe(0);
@@ -134,10 +149,16 @@ suite('AUTH-021 — atomic backup-code consumption (MariaDB, halqa_test)', () =>
     );
 
     // A replay presenting the ORIGINAL snapshot: the row no longer holds it
-    const rows = await prisma.$executeRaw`UPDATE \`${TABLE}\` SET codes = ${original} WHERE id = ${1} AND codes = ${original}`;
+    // $executeRawUnsafe required: table name cannot be a tagged-template parameter
+    const rows = await prisma.$executeRawUnsafe(
+      `UPDATE \`${TABLE}\` SET codes = ? WHERE id = ? AND codes = ?`,
+      original, 1, original
+    );
     expect(rows).toBe(0);
 
-    const [row] = await prisma.$queryRaw`SELECT codes FROM \`${TABLE}\` WHERE id = ${1}`;
+    const [row] = await prisma.$queryRawUnsafe(
+      `SELECT codes FROM \`${TABLE}\` WHERE id = ?`, 1
+    );
     // Remaining codes preserved
     const stored = JSON.parse(typeof row.codes === 'string' ? row.codes : row.codes.toString());
     expect(stored).toHaveLength(2);
