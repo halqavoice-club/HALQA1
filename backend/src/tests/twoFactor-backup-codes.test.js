@@ -147,6 +147,8 @@ beforeEach(() => {
   twoFactorAttempts.checkFailedAttempts.mockResolvedValue({ blocked: false });
   twoFactorAttempts.recordFailedAttempt.mockResolvedValue(undefined);
   twoFactorAttempts.clearFailedAttempts.mockResolvedValue(undefined);
+  // AUTH-021 default: optimistic UPDATE matches (1 row affected)
+  if (prisma.$executeRaw) prisma.$executeRaw.mockResolvedValue(1);
 });
 
 const BASE_USER = {
@@ -222,13 +224,116 @@ test('recoverWith2FABackupCode succeeds with valid backup code and returns token
   expect(res.body.data).toHaveProperty('refreshToken');
   expect(res.body.data.codesRemaining).toBe(7);
 
-  // The first update call should persist 7 remaining codes
+  // AUTH-021: consumption is a conditional raw UPDATE, not a blind user.update
+  expect(prisma.$executeRaw).toHaveBeenCalled();
+  const rawCall = prisma.$executeRaw.mock.calls[0];
+  const sql     = rawCall[0].join('???');
+  expect(sql).toMatch(/UPDATE\s+users/i);
+  expect(sql).toMatch(/twoFactorBackupCodes\s*=\s*\?/i);
+  // WHERE guard on the snapshot we read: id AND twoFactorBackupCodes
+  const rawSql = rawCall[0].raw.join('???');
+  expect(rawSql).toMatch(/WHERE\s+id\s*=\s+\?\?\?\s*\n?\s*AND\s+twoFactorBackupCodes\s*=\s+\?\?\?/i);
+  // Params: [updatedCodesJSON, userId, snapshotCodesJSON]
+  const updatedJson = JSON.parse(rawCall[1]);
+  expect(updatedJson).toHaveLength(7);
+  // Remaining codes preserved: exactly the original set minus the used one
+  const originalHashes = JSON.parse(HASHED_CODES_JSON);
+  originalHashes.slice(1).forEach(h => expect(updatedJson).toContain(h));
+  expect(updatedJson).not.toContain(originalHashes[0]);
+  expect(rawCall[2]).toBe('user-1');
+  expect(rawCall[3]).toBe(HASHED_CODES_JSON);
+
+  // The ORM user.update path must NOT be used for code consumption
   const backupUpdateCall = prisma.user.update.mock.calls.find(
     ([args]) => args && args.data && Object.prototype.hasOwnProperty.call(args.data, 'twoFactorBackupCodes')
   );
-  expect(backupUpdateCall).toBeDefined();
-  const remaining = JSON.parse(backupUpdateCall[0].data.twoFactorBackupCodes);
-  expect(remaining).toHaveLength(7);
+  expect(backupUpdateCall).toBeUndefined();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Test 2b (AUTH-021): optimistic UPDATE affecting 0 rows → 401
+// ─────────────────────────────────────────────────────────────────────────────
+test('AUTH-021: previously consumed code (UPDATE affects 0 rows) returns 401', async () => {
+  const challengeToken = makeChallengeToken('user-1');
+
+  prisma.user.findUnique.mockResolvedValue({
+    ...BASE_USER,
+    twoFactorBackupCodes: HASHED_CODES_JSON,
+  });
+  // Simulate a concurrent request that consumed the same code first:
+  // the WHERE clause no longer matches our snapshot → 0 rows affected
+  prisma.$executeRaw.mockResolvedValueOnce(0);
+  prisma.user.update.mockResolvedValue({});
+
+  const res = await request(app)
+    .post('/api/v1/auth/2fa/recover')
+    .send({ challengeToken, backupCode: PLAIN_CODES[0] });
+
+  expect(res.status).toBe(401);
+  expect(res.body.message).toMatch(/already used or invalid/i);
+  // The losing request records a failed attempt, not a success
+  expect(twoFactorAttempts.recordFailedAttempt).toHaveBeenCalledWith('user-1', 'backup');
+  // No tokens issued
+  expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Test 2c (AUTH-021): two simultaneous requests with the same code — exactly one wins
+// ─────────────────────────────────────────────────────────────────────────────
+test('AUTH-021: two concurrent requests with the same backup code — exactly one succeeds', async () => {
+  const challengeToken = makeChallengeToken('user-1');
+
+  // Both requests read the same snapshot of codes
+  prisma.user.findUnique.mockResolvedValue({
+    ...BASE_USER,
+    twoFactorBackupCodes: HASHED_CODES_JSON,
+  });
+  // First UPDATE matches the snapshot (1 row); second no longer matches (0 rows)
+  prisma.$executeRaw
+    .mockResolvedValueOnce(1)
+    .mockResolvedValueOnce(0);
+  prisma.user.update.mockResolvedValue({});
+  prisma.refreshToken.create.mockResolvedValue({});
+
+  const [res1, res2] = await Promise.all([
+    request(app).post('/api/v1/auth/2fa/recover').send({ challengeToken, backupCode: PLAIN_CODES[0] }),
+    request(app).post('/api/v1/auth/2fa/recover').send({ challengeToken, backupCode: PLAIN_CODES[0] }),
+  ]);
+
+  const statuses = [res1.status, res2.status].sort();
+  expect(statuses).toEqual([200, 401]);
+  // Exactly one refresh token was created
+  expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Test 2d (AUTH-021): concurrent requests with different valid codes — both succeed
+// ─────────────────────────────────────────────────────────────────────────────
+test('AUTH-021: concurrent use of different valid backup codes — both succeed', async () => {
+  const challengeToken = makeChallengeToken('user-1');
+
+  prisma.user.findUnique.mockResolvedValue({
+    ...BASE_USER,
+    twoFactorBackupCodes: HASHED_CODES_JSON,
+  });
+  // Each code's UPDATE matches (distinct snapshots in a real DB; both succeed here)
+  prisma.$executeRaw
+    .mockResolvedValueOnce(1)
+    .mockResolvedValueOnce(1);
+  prisma.user.update.mockResolvedValue({});
+  prisma.refreshToken.create.mockResolvedValue({});
+
+  const [res1, res2] = await Promise.all([
+    request(app).post('/api/v1/auth/2fa/recover').send({ challengeToken, backupCode: PLAIN_CODES[0] }),
+    request(app).post('/api/v1/auth/2fa/recover').send({ challengeToken, backupCode: PLAIN_CODES[1] }),
+  ]);
+
+  expect(res1.status).toBe(200);
+  expect(res2.status).toBe(200);
+  expect(prisma.refreshToken.create).toHaveBeenCalledTimes(2);
+  // Each response reports one code consumed
+  expect(res1.body.data.codesRemaining).toBe(7);
+  expect(res2.body.data.codesRemaining).toBe(7);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

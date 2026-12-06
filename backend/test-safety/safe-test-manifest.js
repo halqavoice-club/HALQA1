@@ -290,6 +290,10 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // paths, production mount refusal, real-time emit verification).
   'src/tests/unit/school-liveclass-guards.test.js',
   'src/tests/unit/e2e-send-dm.test.js',
+  // AUTH-021: backup-code atomic consumption concurrency tests — requires
+  // AUTH021_TEST_DATABASE_URL (halqa_test on 127.0.0.1:3307).
+  // Self-skipping suite when the test MariaDB is unavailable.
+  'src/tests/integration/twoFactor-backup-concurrency.integration.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

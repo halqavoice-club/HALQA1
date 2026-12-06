@@ -410,12 +410,20 @@ async function recoverWith2FABackupCode(req, res) {
       return errorResponse(res, 'Invalid backup code', 401);
     }
 
-    // Remove the used code atomically
+    // Remove the used code atomically (AUTH-021 — optimistic concurrency).
+    // The WHERE clause matches the codes array we just read, so a concurrent
+    // request that consumed the same code first will make this affect 0 rows.
     const updatedCodes = codes.filter((_, i) => i !== matchIndex);
-    await prisma.user.update({
-      where: { id: user.id },
-      data:  { twoFactorBackupCodes: JSON.stringify(updatedCodes) }
-    });
+    const result = await prisma.$executeRaw`
+      UPDATE users
+      SET twoFactorBackupCodes = ${JSON.stringify(updatedCodes)}
+      WHERE id = ${user.id}
+      AND twoFactorBackupCodes = ${user.twoFactorBackupCodes}
+    `;
+    if (result === 0) {
+      await recordFailedAttempt(userId, 'backup');
+      return errorResponse(res, 'Backup code already used or invalid', 401);
+    }
 
     await clearFailedAttempts(userId, 'backup');
 

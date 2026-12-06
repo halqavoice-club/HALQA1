@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(208); // 207 prior +1: twoFactorAttempts.test.js (AUTH-022 real lockout module)
+    expect(SAFE_UNIT_TESTS).toHaveLength(209); // 207 prior +1: twoFactorAttempts.test.js (AUTH-022 real lockout module) +1: twoFactor-backup-concurrency.integration.test.js (AUTH-021 self-skipping suite)
     expect(DESTRUCTIVE_TESTS).toHaveLength(29); // +1: social-block-http.integration.test.js (SOC-024, premerge-blockers), +1: integration/school-isolation.integration.test.js (REM-C05), +1: integration/dm-transaction.integration.test.js (WS5/EV-5.6), +1: integration/stripe-webhook.integration.test.js (WS6/EV-5.6), +3: redis-integration / socketio-integration / bullmq-integration (WS7, FEAT-007 self-skipping suites)
-    expect(discovered).toHaveLength(237); // 208 safe + 29 destructive
+    expect(discovered).toHaveLength(238); // 209 safe + 29 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );
