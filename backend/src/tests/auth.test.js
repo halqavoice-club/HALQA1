@@ -166,13 +166,54 @@ describe('POST /api/v1/auth/login', () => {
     prisma.user.update.mockResolvedValue(VALID_USER);
   });
 
-  test('returns tokens on valid credentials', async () => {
+  test('AUTH-004 (web): login body has NO refreshToken — HttpOnly cookie only', async () => {
     const res = await request(app).post('/api/v1/auth/login')
       .send({ email: VALID_USER.email, password: 'Test1234' });
     expect(res.status).toBe(200);
     expect(res.body.data.accessToken).toBeDefined();
-    expect(res.body.data.refreshToken).toBeDefined();
+    // Browser requests (no X-Client-Platform header) must never see the
+    // refresh token in the JSON body — the cookie is the only transport.
+    expect(res.body.data.refreshToken).toBeUndefined();
+    expect(JSON.stringify(res.body)).not.toContain('"refreshToken"');
     expect(res.body.data.user.passwordHash).toBeUndefined();
+  });
+
+  test('AUTH-004 (mobile): login body includes refreshToken for mobile clients', async () => {
+    const res = await request(app).post('/api/v1/auth/login')
+      .set('X-Client-Platform', 'mobile')
+      .send({ email: VALID_USER.email, password: 'Test1234' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.refreshToken).toBeDefined();
+  });
+
+  test('AUTH-004: browser spoofing the mobile header (with Origin) gets NO body refreshToken', async () => {
+    // A browser always sends Origin on POST — the platform header alone
+    // must not unlock the mobile response path.
+    const res = await request(app).post('/api/v1/auth/login')
+      .set('X-Client-Platform', 'mobile')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: VALID_USER.email, password: 'Test1234' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.refreshToken).toBeUndefined();
+  });
+
+  test('AUTH-004: login cookie has httpOnly, sameSite=strict, path=/ and secure in production', async () => {
+    // NODE_ENV=production for this request cycle
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const prodApp = buildApp();
+    const res = await request(prodApp).post('/api/v1/auth/login')
+      .send({ email: VALID_USER.email, password: 'Test1234' });
+    process.env.NODE_ENV = prevNodeEnv;
+
+    const cookies = res.headers['set-cookie'] || [];
+    const rtCookie = cookies.find(c => c.startsWith('refreshToken='));
+    expect(rtCookie).toBeDefined();
+    expect(rtCookie).toMatch(/HttpOnly/i);
+    expect(rtCookie).toMatch(/SameSite=Strict/i);
+    expect(rtCookie).toMatch(/Secure/i);
+    expect(rtCookie).toMatch(/Path=\//i);
+    expect(rtCookie).toMatch(/Max-Age=/i);
   });
 
   test('sets httpOnly refreshToken cookie', async () => {
@@ -271,6 +312,34 @@ describe('POST /api/v1/auth/refresh', () => {
       .send({ refreshToken: validRT });
     expect(res.status).toBe(200);
     expect(res.body.data.accessToken).toBeDefined();
+  });
+
+  test('AUTH-004 (mobile): rotation returns new refreshToken in body (body-token client)', async () => {
+    const res = await request(app).post('/api/v1/auth/refresh')
+      .set('X-Client-Platform', 'mobile')
+      .send({ refreshToken: validRT });
+    expect(res.status).toBe(200);
+    expect(res.body.data.refreshToken).toBeDefined();
+    expect(res.body.data.refreshToken).not.toBe(validRT);
+  });
+
+  test('AUTH-004 (web): cookie-authenticated refresh NEVER returns refreshToken in body', async () => {
+    // Browser path: the httpOnly cookie authenticates the request. Even a
+    // browser that spoofs X-Client-Platform must not get a body token.
+    const res = await request(app).post('/api/v1/auth/refresh')
+      .set('X-Client-Platform', 'mobile')
+      .set('Cookie', [`refreshToken=${validRT}`])
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body.data.refreshToken).toBeUndefined();
+    expect(res.body.data.accessToken).toBeDefined();
+    // New rotated token must arrive via the httpOnly cookie only
+    const cookies = res.headers['set-cookie'] || [];
+    const rtCookie = cookies.find(c => c.startsWith('refreshToken='));
+    expect(rtCookie).toBeDefined();
+    expect(rtCookie).toMatch(/HttpOnly/i);
+    expect(rtCookie).toMatch(/SameSite=Strict/i);
+    expect(rtCookie).toMatch(/Path=\//i);
   });
 
   test('returns 401 for revoked token', async () => {

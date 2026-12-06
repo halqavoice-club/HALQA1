@@ -113,6 +113,11 @@ export const useAuthStore = create<AuthState>()(
         set({ isLoading: true })
         try {
           const response = await api.post('/auth/login', { email, password })
+          // AUTH-004 (web contract): the login response body contains NO
+          // refreshToken for browser clients — the web app relies solely on the
+          // HttpOnly `refreshToken` cookie set by the backend. Any
+          // `refreshToken` field in the body is a mobile-only contract
+          // (X-Client-Platform: mobile) and is deliberately ignored here.
           const { user, accessToken, mustChangePassword = false } = response.data.data
           // Clear ALL cached queries before setting new user so stale data
           // from a previous session never leaks into the new account's view.

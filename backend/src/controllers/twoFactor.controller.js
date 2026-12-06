@@ -30,6 +30,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prisma');
 const { generateAccessToken, generateRefreshToken } = require('../utils/jwt');
+const { isMobileClient } = require('../utils/clientPlatform');
 const { successResponse, errorResponse } = require('../utils/response');
 const logger = require('../utils/logger');
 const { checkFailedAttempts, recordFailedAttempt, clearFailedAttempts } = require('../utils/twoFactorAttempts');
@@ -314,17 +315,22 @@ async function authenticate2FA(req, res) {
       httpOnly: true,
       secure:   process.env.NODE_ENV === 'production',
       sameSite: 'strict',
+      path:     '/',
       maxAge:   7 * 24 * 60 * 60 * 1000
     });
 
     const { passwordHash, twoFactorSecret, twoFactorBackupCodes, ...safeUser } = user;
 
-    return successResponse(res, {
+    // AUTH-004: refresh token in body only for mobile clients (see
+    // utils/clientPlatform). Browsers use the HttpOnly cookie exclusively.
+    const responseBody = {
       user: safeUser,
       accessToken,
-      refreshToken,
       expiresIn: process.env.JWT_EXPIRES_IN || '15m'
-    }, 'Login successful');
+    };
+    if (isMobileClient(req)) responseBody.refreshToken = refreshToken;
+
+    return successResponse(res, responseBody, 'Login successful');
   } catch (err) {
     logger.error('[2fa:authenticate]', err.message);
     return errorResponse(res, 'Authentication failed', 500);
@@ -455,6 +461,7 @@ async function recoverWith2FABackupCode(req, res) {
       httpOnly: true,
       secure:   process.env.NODE_ENV === 'production',
       sameSite: 'strict',
+      path:     '/',
       maxAge:   7 * 24 * 60 * 60 * 1000
     });
 
@@ -462,13 +469,17 @@ async function recoverWith2FABackupCode(req, res) {
 
     logger.info(`[2fa:recover] Backup code used for user ${user.id} — ${updatedCodes.length} codes remaining`);
 
-    return successResponse(res, {
+    // AUTH-004: refresh token in body only for mobile clients (see
+    // utils/clientPlatform). Browsers use the HttpOnly cookie exclusively.
+    const responseBody = {
       user: safeUser,
       accessToken,
-      refreshToken,
       expiresIn:       process.env.JWT_EXPIRES_IN || '15m',
       codesRemaining:  updatedCodes.length,
-    }, 'Login successful via backup code');
+    };
+    if (isMobileClient(req)) responseBody.refreshToken = refreshToken;
+
+    return successResponse(res, responseBody, 'Login successful via backup code');
   } catch (err) {
     logger.error('[2fa:recover]', err.message);
     return errorResponse(res, 'Recovery failed', 500);

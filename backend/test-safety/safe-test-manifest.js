@@ -225,6 +225,19 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // round-trip, (3) validateEnv fails in production mode when key is absent.
   // No DB, no network, no real credentials.
   'src/tests/auth-002-totp-key.test.js',
+  // AUTH-004: web refresh-token body exposure contract — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, otplib, and logger
+  // calls are mocked. Tests assert browser requests never receive a refresh
+  // token in the JSON body (2FA authenticate + backup recovery), mobile
+  // clients (X-Client-Platform, no Origin) do, and spoofed browser requests
+  // (Origin present) do not. No DB, no network, no real credentials.
+  'src/tests/auth004-token-contract.test.js',
+  // AUTH-004: Google sign-in web/mobile refresh-token body contract — SAFE
+  // Justification: Pure unit tests. google-auth-library, Prisma, Redis, and
+  // logger are all mocked. No DB, no network, no real Google credentials.
+  // (The destructive-classified google-auth.test.js never runs under the
+  // safe launcher, so the Google leg of AUTH-004 is verified here.)
+  'src/tests/auth004-google-contract.test.js',
   // AUTH-001: TOTP backup code persistence and recovery — SAFE
   // Justification: Pure unit tests. All Prisma, Redis, otplib, and logger calls
   // are mocked. Tests verify2FA persists hashed codes, recoverWith2FABackupCode

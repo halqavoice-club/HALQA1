@@ -83,7 +83,9 @@ test('Valid Google credential creates new MEMBER user and returns HALQA tokens',
   expect(res.body.data.user.email).toBe('new_google@example.com');
   expect(res.body.data.user.role).toBe('MEMBER');  // NEVER any education role
   expect(res.body.data.accessToken).toBeDefined();
-  expect(res.body.data.refreshToken).toBeDefined();
+  // AUTH-004: web (browser) response must NOT expose the refresh token in
+  // the body — the HttpOnly cookie is the only web transport.
+  expect(res.body.data.refreshToken).toBeUndefined();
   expect(res.body.data.isNewUser).toBe(true);
 
   // Verify AuthProvider record was created
@@ -334,6 +336,7 @@ test('Refresh token works after Google login', async () => {
 
   const loginRes = await request(app)
     .post('/api/v1/auth/google')
+    .set('X-Client-Platform', 'mobile') // AUTH-004: body refreshToken is a mobile-only contract
     .send({ credential: 'token' });
 
   expect(loginRes.status).toBe(200);
@@ -356,6 +359,7 @@ test('Logout works after Google login', async () => {
 
   const loginRes = await request(app)
     .post('/api/v1/auth/google')
+    .set('X-Client-Platform', 'mobile') // AUTH-004: body refreshToken is a mobile-only contract
     .send({ credential: 'token' });
 
   expect(loginRes.status).toBe(200);

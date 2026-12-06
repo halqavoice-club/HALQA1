@@ -4,6 +4,7 @@ const { generateAccessToken, generateRefreshToken, generate2FAChallengeToken, ve
 const { generateOtp, getOtpExpiry } = require('../utils/otp');
 const { sendOtpEmail, isEmailConfigured } = require('../utils/email');
 const { successResponse, errorResponse } = require('../utils/response');
+const { isMobileClient } = require('../utils/clientPlatform');
 const logger = require('../utils/logger');
 
 // ─── getMe cache helpers (REQ-18.3, 18.4, 18.5) ──────────────────────────────
@@ -327,24 +328,32 @@ async function login(req, res, next) {
     });
 
     // Set refresh token cookie
+    // AUTH-004: cookie attributes are explicit (httpOnly, secure in prod,
+    // strict sameSite, root path, 7-day maxAge).
     res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict',
+      path: '/',
       maxAge: 7 * 24 * 60 * 60 * 1000
     });
 
     const { passwordHash, ...userWithoutPassword } = user;
 
-    return successResponse(res, {
+    // AUTH-004: refresh token is exposed in the JSON body ONLY for mobile
+    // clients (X-Client-Platform: mobile, no Origin — see utils/clientPlatform).
+    // Web browsers rely solely on the HttpOnly cookie above.
+    const responseBody = {
       user: userWithoutPassword,
       accessToken,
-      refreshToken, // included for mobile clients that can't use httpOnly cookies
       expiresIn: process.env.JWT_EXPIRES_IN || '15m',
       // Step 8: signal to frontend to redirect to change-password screen
       // before allowing any other navigation. Clear after successful change.
       mustChangePassword: user.mustChangePassword || false,
-    }, 'Login successful');
+    };
+    if (isMobileClient(req)) responseBody.refreshToken = refreshToken;
+
+    return successResponse(res, responseBody, 'Login successful');
   } catch (error) {
     next(error);
   }
@@ -359,6 +368,10 @@ async function login(req, res, next) {
  */
 async function refreshToken(req, res, next) {
   try {
+    // AUTH-004: cookie source = web client; body source = mobile client.
+    // Track which transport delivered the token — a cookie-authenticated
+    // (browser) request must never receive a refresh token in the JSON body.
+    const tokenFromCookie = !!req.cookies.refreshToken;
     const token = req.cookies.refreshToken || req.body.refreshToken;
     if (!token) return errorResponse(res, 'Refresh token required', 401);
 
@@ -417,15 +430,22 @@ async function refreshToken(req, res, next) {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict',
+      path: '/',
       maxAge: 7 * 24 * 60 * 60 * 1000
     });
 
-    return successResponse(res, {
+    // AUTH-004: rotated refresh token is returned in the body ONLY when the
+    // request authenticated with a body refresh token (mobile contract).
+    // Cookie-authenticated (browser) requests get the new token via the
+    // HttpOnly cookie above only — no JS-readable copy.
+    const refreshResponseBody = {
       accessToken: newAccessToken,
-      refreshToken: newRefreshToken, // included for mobile clients
       user,
       expiresIn: process.env.JWT_EXPIRES_IN || '15m'
-    }, 'Token refreshed');
+    };
+    if (!tokenFromCookie) refreshResponseBody.refreshToken = newRefreshToken;
+
+    return successResponse(res, refreshResponseBody, 'Token refreshed');
   } catch (error) {
     next(error);
   }

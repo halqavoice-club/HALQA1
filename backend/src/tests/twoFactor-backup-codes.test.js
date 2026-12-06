@@ -217,6 +217,7 @@ test('recoverWith2FABackupCode succeeds with valid backup code and returns token
 
   const res = await request(app)
     .post('/api/v1/auth/2fa/recover')
+    .set('X-Client-Platform', 'mobile') // AUTH-004: body refreshToken is a mobile-only contract
     .send({ challengeToken, backupCode: PLAIN_CODES[0] });
 
   expect(res.status).toBe(200);

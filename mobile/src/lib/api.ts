@@ -82,6 +82,12 @@ export function applyURLOverride(apiUrl: string) {
 const api = axios.create({
   baseURL: _baseURL,
   timeout: 30000,
+  // AUTH-004: identify this client as mobile for the backend refresh-token
+  // contract. Native HTTP clients send no Origin header, so the backend can
+  // safely return the refresh token in the JSON body (SecureStore handles it).
+  headers: {
+    'X-Client-Platform': 'mobile',
+  },
   // Note: Content-Type is NOT set globally here.
   // For JSON requests (default), axios sets 'application/json' automatically.
   // For FormData requests (file uploads), React Native's FormData sets

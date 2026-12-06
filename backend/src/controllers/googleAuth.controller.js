@@ -32,6 +32,7 @@ const { OAuth2Client } = require('google-auth-library');
 const { v4: uuidv4 } = require('uuid');
 const prisma = require('../utils/prisma');
 const { generateAccessToken, generateRefreshToken } = require('../utils/jwt');
+const { isMobileClient } = require('../utils/clientPlatform');
 const { successResponse, errorResponse } = require('../utils/response');
 const logger = require('../utils/logger');
 
@@ -301,19 +302,24 @@ async function googleSignIn(req, res, next) {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict',
+      path: '/',
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     });
 
     // ── Step 6: Return the same response shape as normal login ────────────────
     // The { passwordHash, ...rest } spread is not needed since we used select: {}
-    return successResponse(res, {
+    // AUTH-004: refresh token in body only for mobile clients (see
+    // utils/clientPlatform). Browsers use the HttpOnly cookie exclusively.
+    const responseBody = {
       user,
       accessToken,
-      refreshToken,
       expiresIn:          process.env.JWT_EXPIRES_IN || '15m',
       mustChangePassword: false,   // Google users never need to change a password
       isNewUser,                   // frontend can show a welcome message if desired
-    }, isNewUser ? 'Account created. Welcome to HALQA!' : 'Welcome back!');
+    };
+    if (isMobileClient(req)) responseBody.refreshToken = refreshToken;
+
+    return successResponse(res, responseBody, isNewUser ? 'Account created. Welcome to HALQA!' : 'Welcome back!');
 
   } catch (error) {
     logger.error(`[googleAuth] Unexpected error: ${error.message}`, { stack: error.stack });
