@@ -231,6 +231,11 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // validates and consumes backup codes, disable2FA clears codes, and
   // regenerateBackupCodes issues new codes. No DB, no network, no real credentials.
   'src/tests/twoFactor-backup-codes.test.js',
+  // AUTH-022: twoFactorAttempts Redis lockout module — SAFE
+  // Justification: Pure unit tests. The Redis util and logger are mocked.
+  // Tests check/clear/record behavior, block threshold, and fail-open
+  // degradation when Redis is unavailable. No DB, no network.
+  'src/tests/twoFactorAttempts.test.js',
   // Phase 2 E2E: socket revocation — SAFE
   // Justification: Uses isolated test fixtures, no production data, no external
   // services required. Mocks replace all DB / Redis / LiveKit calls.

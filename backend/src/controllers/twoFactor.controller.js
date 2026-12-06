@@ -32,6 +32,7 @@ const prisma = require('../utils/prisma');
 const { generateAccessToken, generateRefreshToken } = require('../utils/jwt');
 const { successResponse, errorResponse } = require('../utils/response');
 const logger = require('../utils/logger');
+const { checkFailedAttempts, recordFailedAttempt, clearFailedAttempts } = require('../utils/twoFactorAttempts');
 
 // ─── Secret encryption/decryption ────────────────────────────────────────────
 // The TOTP secret is stored AES-256-CBC encrypted so a DB dump alone is not
@@ -361,17 +362,8 @@ async function recoverWith2FABackupCode(req, res) {
 
     const { userId } = challengePayload;
 
-    // Check rate-limit for failed backup-code attempts
-    let checkFailedAttempts, recordFailedAttempt, clearFailedAttempts;
-    try {
-      ({ checkFailedAttempts, recordFailedAttempt, clearFailedAttempts } = require('../utils/twoFactorAttempts'));
-    } catch {
-      // Fallback: no-ops if the utility is absent
-      checkFailedAttempts  = async () => ({});
-      recordFailedAttempt  = async () => {};
-      clearFailedAttempts  = async () => {};
-    }
-
+    // Check rate-limit for failed backup-code attempts (AUTH-022 — real module,
+    // no soft import: a missing util is a deploy error, not a silent bypass)
     const attemptCheck = await checkFailedAttempts(userId, 'backup');
     if (attemptCheck.blocked) {
       return errorResponse(res, 'Too many failed attempts. Please try again later.', 429);

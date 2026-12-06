@@ -88,7 +88,7 @@ jest.mock('../utils/twoFactorAttempts', () => ({
   checkFailedAttempts:  jest.fn().mockResolvedValue({ blocked: false }),
   recordFailedAttempt:  jest.fn().mockResolvedValue(undefined),
   clearFailedAttempts:  jest.fn().mockResolvedValue(undefined),
-}), { virtual: true });
+}));
 
 // ─── Set env vars before any module loads ────────────────────────────────────
 const TOTP_KEY = crypto.randomBytes(32).toString('hex');
