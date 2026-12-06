@@ -23,6 +23,13 @@ if (/mysql:\/\/root:password@localhost/i.test(DATABASE_URL) ||
   );
 }
 
+// AUTH-020: centralized database safety guard. Runs before every integration
+// test file, covering all suites that use real Prisma. Throws unless
+// DATABASE_URL points at an isolated test database (e.g. halqa_test on
+// localhost/127.0.0.1) and never at the application DB or a production host.
+const { assertTestDatabase } = require('../src/tests/helpers/db-safety');
+assertTestDatabase();
+
 if (!process.env.NODE_ENV) {
   process.env.NODE_ENV = 'test';
 }

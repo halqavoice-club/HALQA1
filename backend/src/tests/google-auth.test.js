@@ -11,6 +11,12 @@
 
 const request = require('supertest');
 
+// ─── AUTH-020: database safety guard ──────────────────────────────────────────
+// This suite is destructive-classified and may run against a real database.
+// Fail closed unless DATABASE_URL points at an isolated test database.
+const { assertTestDatabase } = require('./helpers/db-safety');
+beforeAll(() => { assertTestDatabase(); });
+
 // ─── Mock google-auth-library BEFORE requiring app ───────────────────────────
 // This ensures the require() in googleAuth.controller.js gets the mock.
 jest.mock('google-auth-library', () => {

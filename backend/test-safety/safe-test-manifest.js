@@ -16,6 +16,10 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/community-socket.test.js',
   'src/tests/creator.test.js',
   'src/tests/db-hardening.test.js',
+  // AUTH-020: database safety guard unit tests — SAFE
+  // Justification: Pure unit tests. Only process.env.DATABASE_URL strings are
+  // manipulated; no database, Redis, or network connection is made.
+  'src/tests/db-safety.test.js',
   'src/tests/def001-def002-allMuted.test.js',
   'src/tests/def005-individual-mute-livekit.test.js',
   'src/tests/economy-config.test.js',
