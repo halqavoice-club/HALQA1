@@ -127,9 +127,10 @@ router.put('/:id/pay', ...eduAdmin, async (req, res, next) => {
 // ─── POST /fees/:id/checkout — Pay fee via Stripe Checkout ────────────────────
 // Creates a Stripe Checkout session for a specific fee record.
 // Reuses the existing Stripe infrastructure from stripe.controller.js.
-// The webhook handler is extended below to handle fee payments.
 // Accessible by: GUARDIAN (paying for their student) or SCHOOL_ADMIN
-router.post('/:id/checkout', async (req, res, next) => {
+// FIX P1: ...eduMember ensures requireSchoolMember() runs so req.schoolMembership
+// is populated before the isAdmin check inside the handler.
+router.post('/:id/checkout', ...eduMember, async (req, res, next) => {
   try {
     const fee = await prisma.feeRecord.findUnique({
       where: { id: req.params.id },

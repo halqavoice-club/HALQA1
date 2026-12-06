@@ -125,7 +125,8 @@ async function submitExam(req, res) {
   try {
     const { id } = req.params;
     const { answers, attachments } = req.body;
-    const userId = req.user.id;
+    const userId   = req.user.id;
+    const schoolId = req.schoolId;
 
     const submission = await prisma.examSubmission.findUnique({
       where: { id }
@@ -142,8 +143,21 @@ async function submitExam(req, res) {
       });
     }
 
-    // Check if user is the student
-    if (submission.studentId !== userId) {
+    // FIX P0: resolve the Student record for this user+school so we compare
+    // Student.id against Student.id (not User.id against Student.id).
+    const myStudent = await prisma.student.findFirst({
+      where: { userId, schoolId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!myStudent) {
+      return res.status(403).json({
+        success: false,
+        error:({ code: 'AUTH_001', message: 'Student profile not found in this school', statusCode: 403 })
+      });
+    }
+
+    // FIX P0: compare Student.id to Student.id
+    if (submission.studentId !== myStudent.id) {
       return res.status(403).json({
         success: false,
         error:({
@@ -229,8 +243,27 @@ async function autoGradeExam(req, res) {
     // F-5 FIX: Use effectiveRole — recognizes MEMBER users with school-scoped TEACHER/ADMIN.
     const effectiveRole = req.schoolMembership?.role || req.user.role;
 
-    // Check if user is the teacher
-    if (submission.teacherId !== userId && effectiveRole !== 'SCHOOL_ADMIN' && effectiveRole !== 'SUPER_ADMIN') {
+    // FIX P1: teacherId on submissions is always null (FIND-02 fix).
+    // A TEACHER can grade/auto-grade submissions in classes they are assigned to teach.
+    // SCHOOL_ADMIN and SUPER_ADMIN can grade any submission in the school.
+    if (effectiveRole === 'SCHOOL_ADMIN' || effectiveRole === 'SUPER_ADMIN') {
+      // admin — allowed
+    } else if (effectiveRole === 'TEACHER') {
+      const teacherClass = await prisma.teacherClass.findFirst({
+        where: { classId: submission.classId, teacher: { userId } },
+        select: { id: true }
+      });
+      if (!teacherClass) {
+        return res.status(403).json({
+          success: false,
+          error:({
+            code: 'AUTH_001',
+            message: 'Not authorized to grade this exam',
+            statusCode: 403
+          })
+        });
+      }
+    } else {
       return res.status(403).json({
         success: false,
         error:({
@@ -240,8 +273,6 @@ async function autoGradeExam(req, res) {
         })
       });
     }
-
-    // Calculate score based on correct answers
     let score = 0;
     const answers = submission.answers || {};
     
@@ -291,21 +322,31 @@ async function getStudentExamSubmissions(req, res) {
   try {
     const { studentId } = req.params;
     const { status, gradeId } = req.query;
-    const userId = req.user.id;
+    const userId   = req.user.id;
+    const schoolId = req.schoolId;
 
     // F-5 FIX: Use effectiveRole — recognizes MEMBER users with school-scoped roles.
     const effectiveRole = req.schoolMembership?.role || req.user.role;
 
-    // Check if user is the student or a teacher/admin
-    if (studentId !== userId && effectiveRole !== 'TEACHER' && effectiveRole !== 'SCHOOL_ADMIN' && effectiveRole !== 'SUPER_ADMIN') {
-      return res.status(403).json({
-        success: false,
-        error:({
-          code: 'AUTH_001',
-          message: 'Not authorized to view these submissions',
-          statusCode: 403
-        })
+    // FIX P0: students present a Student.id in the route param.
+    // Verify ownership by looking up their own Student record and comparing.
+    const isStaff = effectiveRole === 'TEACHER' || effectiveRole === 'SCHOOL_ADMIN' || effectiveRole === 'SUPER_ADMIN';
+
+    if (!isStaff) {
+      const myStudent = await prisma.student.findFirst({
+        where: { userId, schoolId, deletedAt: null },
+        select: { id: true }
       });
+      if (!myStudent || myStudent.id !== studentId) {
+        return res.status(403).json({
+          success: false,
+          error:({
+            code: 'AUTH_001',
+            message: 'Not authorized to view these submissions',
+            statusCode: 403
+          })
+        });
+      }
     }
 
     const where = { studentId };
@@ -434,8 +475,27 @@ async function gradeExamSubmission(req, res) {
     // F-5 FIX: Use effectiveRole for manual grading auth.
     const effectiveRoleGrade = req.schoolMembership?.role || req.user.role;
 
-    // Check if user is the teacher
-    if (submission.teacherId !== userId && effectiveRoleGrade !== 'SCHOOL_ADMIN' && effectiveRoleGrade !== 'SUPER_ADMIN') {
+    // FIX P1: teacherId on submissions is always null (FIND-02 fix).
+    // A TEACHER can manually grade submissions in classes they are assigned to teach.
+    // SCHOOL_ADMIN and SUPER_ADMIN can grade any submission in the school.
+    if (effectiveRoleGrade === 'SCHOOL_ADMIN' || effectiveRoleGrade === 'SUPER_ADMIN') {
+      // admin — allowed
+    } else if (effectiveRoleGrade === 'TEACHER') {
+      const teacherClass = await prisma.teacherClass.findFirst({
+        where: { classId: submission.classId, teacher: { userId } },
+        select: { id: true }
+      });
+      if (!teacherClass) {
+        return res.status(403).json({
+          success: false,
+          error:({
+            code: 'AUTH_001',
+            message: 'Not authorized to grade this exam',
+            statusCode: 403
+          })
+        });
+      }
+    } else {
       return res.status(403).json({
         success: false,
         error:({
@@ -518,9 +578,29 @@ async function getExamSubmission(req, res) {
     // Check authorization
     // F-5 FIX: Use effectiveRole — recognizes MEMBER users with school-scoped roles.
     const effectiveRole = req.schoolMembership?.role || req.user.role;
-    const isStudent = submission.studentId === userId;
-    const isTeacher = submission.teacherId === userId;
     const isAdmin = effectiveRole === 'SCHOOL_ADMIN' || effectiveRole === 'SUPER_ADMIN';
+
+    // FIX P1: submission.teacherId is always null at creation (FIND-02 fix).
+    // Teachers access submissions via class assignment, not teacherId on the record.
+    // FIX P0: isStudent compares Student.id against Student.id.
+    let isStudent = false;
+    let isTeacher = false;
+
+    if (effectiveRole === 'TEACHER') {
+      // Teacher can view submissions in classes they are assigned to teach
+      const teacherClass = await prisma.teacherClass.findFirst({
+        where: { classId: submission.classId, teacher: { userId: req.user.id } },
+        select: { id: true }
+      });
+      isTeacher = !!teacherClass;
+    } else if (!isAdmin) {
+      // For students: resolve Student record and compare
+      const myStudent = await prisma.student.findFirst({
+        where: { userId: req.user.id, schoolId: req.schoolId, deletedAt: null },
+        select: { id: true }
+      });
+      isStudent = !!myStudent && myStudent.id === submission.studentId;
+    }
 
     if (!isStudent && !isTeacher && !isAdmin) {
       return res.status(403).json({
@@ -557,7 +637,8 @@ async function updateExamSubmission(req, res) {
   try {
     const { id } = req.params;
     const { title, answers, attachments } = req.body;
-    const userId = req.user.id;
+    const userId   = req.user.id;
+    const schoolId = req.schoolId;
 
     const submission = await prisma.examSubmission.findUnique({
       where: { id }
@@ -574,6 +655,14 @@ async function updateExamSubmission(req, res) {
       });
     }
 
+    // FIX cross-school: reject if submission belongs to a different school
+    if (submission.schoolId && submission.schoolId !== schoolId) {
+      return res.status(403).json({
+        success: false,
+        error:({ code: 'AUTH_001', message: 'Not authorized to update this submission', statusCode: 403 })
+      });
+    }
+
     // Only allow updates for draft submissions
     if (submission.status !== 'DRAFT') {
       return res.status(400).json({
@@ -586,8 +675,12 @@ async function updateExamSubmission(req, res) {
       });
     }
 
-    // Check if user is the student
-    if (submission.studentId !== userId) {
+    // FIX P0: resolve Student record and compare Student.id to Student.id
+    const myStudent = await prisma.student.findFirst({
+      where: { userId, schoolId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!myStudent || myStudent.id !== submission.studentId) {
       return res.status(403).json({
         success: false,
         error:({
@@ -632,7 +725,8 @@ async function updateExamSubmission(req, res) {
 async function deleteExamSubmission(req, res) {
   try {
     const { id } = req.params;
-    const userId = req.user.id;
+    const userId   = req.user.id;
+    const schoolId = req.schoolId;
 
     const submission = await prisma.examSubmission.findUnique({
       where: { id }
@@ -649,6 +743,14 @@ async function deleteExamSubmission(req, res) {
       });
     }
 
+    // FIX cross-school: reject if submission belongs to a different school
+    if (submission.schoolId && submission.schoolId !== schoolId) {
+      return res.status(403).json({
+        success: false,
+        error:({ code: 'AUTH_001', message: 'Not authorized to delete this submission', statusCode: 403 })
+      });
+    }
+
     // Only allow deletion for draft submissions
     if (submission.status !== 'DRAFT') {
       return res.status(400).json({
@@ -661,8 +763,12 @@ async function deleteExamSubmission(req, res) {
       });
     }
 
-    // Check if user is the student
-    if (submission.studentId !== userId) {
+    // FIX P0: resolve Student record and compare Student.id to Student.id
+    const myStudent = await prisma.student.findFirst({
+      where: { userId, schoolId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!myStudent || myStudent.id !== submission.studentId) {
       return res.status(403).json({
         success: false,
         error:({

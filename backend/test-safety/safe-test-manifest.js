@@ -24,6 +24,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/def005-individual-mute-livekit.test.js',
   'src/tests/economy-config.test.js',
   'src/tests/encryption.test.js',
+  'src/tests/assignment-exam-submission.test.js',
   'src/tests/erp-remediation.test.js',
   'src/tests/errors.test.js',
   'src/tests/feed-block-enforcement.test.js',
