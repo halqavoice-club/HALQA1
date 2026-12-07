@@ -42,9 +42,12 @@ jest.mock('../utils/prisma', () => {
     feeRecord: {
       findFirst: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn(),
       count: jest.fn().mockResolvedValue(0),
+      aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       delete: jest.fn(),
     },
     $disconnect: jest.fn(),
@@ -152,11 +155,10 @@ describe('FEE-P0-001: GET /fees role-based filtering', () => {
     );
     expect(mainCall[0].where.studentId).toBe('stu-1');
     expect(mainCall[0].where.schoolId).toBe(SCHOOL_A);
-    // Summary query is also student-scoped
-    const summaryCall = prisma.feeRecord.findMany.mock.calls.find(
-      c => !c[0].orderBy
-    );
-    expect(summaryCall[0].where.studentId).toBe('stu-1');
+    // Summary now uses aggregate (Finding 7) — verify it is student-scoped too
+    expect(prisma.feeRecord.aggregate).toHaveBeenCalled();
+    const aggCall = prisma.feeRecord.aggregate.mock.calls[0];
+    expect(aggCall[0].where.studentId).toBe('stu-1');
   });
 
   test('student with ?studentId=OTHER still gets only own fees', async () => {
@@ -400,6 +402,7 @@ describe('FEE-P1-002: DELETE /fees/:id PAID guard + soft delete', () => {
     setUser('admin');
     prisma.feeRecord.findMany.mockResolvedValue([]);
     prisma.feeRecord.count.mockResolvedValue(0);
+    prisma.feeRecord.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
 
     const res = await request(app)
       .get('/api/v1/fees')
@@ -409,8 +412,11 @@ describe('FEE-P1-002: DELETE /fees/:id PAID guard + soft delete', () => {
     expect(res.status).toBe(200);
     const mainCall = prisma.feeRecord.findMany.mock.calls.find(c => c[0].orderBy);
     expect(mainCall[0].where.deletedAt).toBeNull();
-    const summaryCall = prisma.feeRecord.findMany.mock.calls.find(c => !c[0].orderBy);
-    expect(summaryCall[0].where.deletedAt).toBeNull();
+    // Summary now uses prisma.feeRecord.aggregate (Finding 7 fix) — verify it was called
+    // with deletedAt: null in the where clause.
+    expect(prisma.feeRecord.aggregate).toHaveBeenCalled();
+    const aggCall = prisma.feeRecord.aggregate.mock.calls[0];
+    expect(aggCall[0].where.deletedAt).toBeNull();
   });
 
   test('financial history preserved: PAID fee row is never removed from the DB', async () => {
@@ -440,7 +446,8 @@ describe('FEE-P1-003: school scoping on pay / waive / delete / checkout', () => 
   test('pay: same-school fee → proceeds', async () => {
     setUser('admin');
     prisma.feeRecord.findFirst.mockResolvedValue({ id: 'fee-1', schoolId: SCHOOL_A, status: 'PENDING' });
-    prisma.feeRecord.update.mockResolvedValue({ id: 'fee-1', status: 'PAID' });
+    prisma.feeRecord.updateMany.mockResolvedValue({ count: 1 });
+    prisma.feeRecord.findUnique.mockResolvedValue({ id: 'fee-1', status: 'PAID' });
 
     const res = await request(app)
       .put('/api/v1/fees/fee-1/pay')
@@ -451,7 +458,10 @@ describe('FEE-P1-003: school scoping on pay / waive / delete / checkout', () => 
     expect(prisma.feeRecord.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: 'fee-1', schoolId: SCHOOL_A }) })
     );
-    expect(prisma.feeRecord.update).toHaveBeenCalled();
+    // Finding 12: updateMany with full scope (schoolId + deletedAt) closes TOCTOU window
+    expect(prisma.feeRecord.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 'fee-1', schoolId: SCHOOL_A, deletedAt: null }) })
+    );
   });
 
   test('pay: cross-school fee → 404 (no update)', async () => {
@@ -483,7 +493,8 @@ describe('FEE-P1-003: school scoping on pay / waive / delete / checkout', () => 
   test('waive: same-school fee → proceeds', async () => {
     setUser('admin');
     prisma.feeRecord.findFirst.mockResolvedValue({ id: 'fee-1', schoolId: SCHOOL_A, status: 'PENDING' });
-    prisma.feeRecord.update.mockResolvedValue({ id: 'fee-1', status: 'WAIVED' });
+    prisma.feeRecord.updateMany.mockResolvedValue({ count: 1 });
+    prisma.feeRecord.findUnique.mockResolvedValue({ id: 'fee-1', status: 'WAIVED' });
 
     const res = await request(app)
       .put('/api/v1/fees/fee-1/waive')
@@ -494,6 +505,10 @@ describe('FEE-P1-003: school scoping on pay / waive / delete / checkout', () => 
     expect(res.status).toBe(200);
     expect(prisma.feeRecord.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: 'fee-1', schoolId: SCHOOL_A }) })
+    );
+    // Finding 12: updateMany with full scope (schoolId + deletedAt) closes TOCTOU window
+    expect(prisma.feeRecord.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 'fee-1', schoolId: SCHOOL_A, deletedAt: null }) })
     );
   });
 

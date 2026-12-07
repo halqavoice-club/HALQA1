@@ -355,6 +355,12 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   // Self-skipping when test DB unavailable. Uses real Prisma client and DB
   // for soft-delete, bulk mark, concurrent upsert, and stats groupBy proofs.
   'src/tests/integration/attendance-grades.integration.test.js',
+  // FEES-P0-P1-REMED: Fees module real-Prisma integration tests — DESTRUCTIVE
+  // Justification: Requires halqa_test database on 127.0.0.1:3307.
+  // Self-skipping when test DB unavailable. Tests: schema drift guard (deletedAt),
+  // soft-delete + restore, create+pay via updateMany, webhook restore-and-pay
+  // (Finding 2), dedup tombstone exclusion (Finding 4), cross-school scoping (Finding 12).
+  'src/tests/integration/fees.integration.test.js',
   'src/tests/def001-def002-real-db.test.js',
   'src/tests/def005-mute-real-db.test.js',
   'src/tests/google-auth.test.js',

@@ -572,7 +572,11 @@ describe('SEC-T01 (7): Supported event types handled; unknown events acknowledge
   // ── checkout.session.completed (fee payment) ───────────────────────────────
   test('checkout.session.completed (fee_payment type) → 200, feeRecord updated', async () => {
     if (!prisma.feeRecord) prisma.feeRecord = {};
-    prisma.feeRecord.findFirst = jest.fn().mockResolvedValue(null);
+    // First findFirst: idempotency check (id + stripeSessionId) → null (not yet paid)
+    // Second findFirst: load fee by id to check deletedAt state → live fee
+    prisma.feeRecord.findFirst = jest.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'fee-sec-1', status: 'PENDING', deletedAt: null, notes: null });
     prisma.feeRecord.update    = jest.fn().mockResolvedValue({ id: 'fee-sec-1', status: 'PAID', stripeSessionId: 'cs_fee_sec' });
 
     const event = JSON.stringify({

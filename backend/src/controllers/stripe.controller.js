@@ -189,17 +189,58 @@ async function handleWebhook(req, res) {
           return res.json({ received: true });
         }
 
-        // ── Update fee record with stripeSessionId (P2002 = already processed) ──
+        // ── Update fee record — handles live fees and soft-deleted (resurrection) ──
+        // Finding 2: a genuine successful payment must never be invisible.
+        // If the fee was soft-deleted after the checkout session was created, we
+        // restore it atomically in the same transaction that marks it PAID.
+        // Three-layer idempotency is preserved: DB-first → Redis → P2002.
         try {
-          await prisma.feeRecord.update({
-            where: { id: feeId },
-            data:  {
-              status:          'PAID',
-              paidAt:          new Date(),
-              stripeSessionId: session.id,
-              notes:           `Paid via Stripe session ${session.id}`
-            }
-          });
+          // Load the fee (regardless of deletedAt) to determine its current state.
+          const feeToUpdate = await prisma.feeRecord.findFirst({
+            where: { id: feeId }
+          }).catch(() => null);
+
+          if (!feeToUpdate) {
+            // Fee record doesn't exist at all — log and acknowledge (nothing to reconcile).
+            logger.error(`[stripe] Fee ${feeId} not found in DB for session ${session.id} — cannot reconcile`);
+            return res.json({ received: true });
+          }
+
+          const restorationTimestamp = new Date().toISOString();
+          const wasDeleted = feeToUpdate.deletedAt !== null && feeToUpdate.deletedAt !== undefined;
+
+          if (wasDeleted) {
+            // Fee was soft-deleted after the checkout was created.
+            // Restore it and mark PAID atomically. The captured money must be reconciled.
+            // Finding 2: restore-and-pay path — atomic $transaction preserves financial integrity.
+            await prisma.$transaction(async (tx) => {
+              await tx.feeRecord.update({
+                where: { id: feeId },
+                data:  {
+                  deletedAt:       null,   // restore visibility
+                  status:          'PAID',
+                  paidAt:          new Date(),
+                  stripeSessionId: session.id,
+                  notes:           [
+                    feeToUpdate.notes,
+                    `[webhook-restored ${restorationTimestamp}] Fee restored from soft-delete and marked PAID by completed Stripe session ${session.id}`
+                  ].filter(Boolean).join('\n')
+                }
+              });
+            });
+            logger.warn(`[stripe] Fee ${feeId} was soft-deleted — restored and marked PAID (session ${session.id})`);
+          } else {
+            // Fee is live — normal update path (existing three-layer idempotency preserved).
+            await prisma.feeRecord.update({
+              where: { id: feeId },
+              data:  {
+                status:          'PAID',
+                paidAt:          new Date(),
+                stripeSessionId: session.id,
+                notes:           `Paid via Stripe session ${session.id}`
+              }
+            });
+          }
         } catch (updateErr) {
           // P2002 = unique constraint on stripeSessionId — concurrent webhook already processed it
           if (updateErr.code === 'P2002') {

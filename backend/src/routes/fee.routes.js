@@ -103,18 +103,23 @@ router.get('/', ...eduMember, async (req, res, next) => {
       prisma.feeRecord.count({ where })
     ]);
 
-    // Summary — uses the same role-scoped studentFilter (FEE-P0-001),
-    // and excludes soft-deleted fees (FEE-P1-002).
-    const summaryWhere = { schoolId: schoolId || undefined, deletedAt: null };
-    if (role === 'STUDENT' || role === 'GUARDIAN') {
-      summaryWhere.studentId = studentFilter.studentId;
-    }
-    const allFees = await prisma.feeRecord.findMany({ where: summaryWhere });
+    // FEE-P2-003 / Finding 7: summary totals use the SAME effective where as the list.
+    // Previously summaryWhere did not include staff-supplied ?studentId, ?status,
+    // or ?search filters, causing the summary totals to diverge from the list.
+    // Now summaryWhere is built from the same `where` object already assembled above
+    // (which includes role scoping + all query filters), then aggregated via
+    // prisma.feeRecord.aggregate instead of a full-scan JS sum.
+    const [paidAgg, pendingAgg, overdueAgg, totalAgg] = await Promise.all([
+      prisma.feeRecord.aggregate({ where: { ...where, status: 'PAID'    }, _sum: { amount: true } }),
+      prisma.feeRecord.aggregate({ where: { ...where, status: 'PENDING' }, _sum: { amount: true } }),
+      prisma.feeRecord.aggregate({ where: { ...where, status: 'OVERDUE' }, _sum: { amount: true } }),
+      prisma.feeRecord.aggregate({ where,                                   _sum: { amount: true } }),
+    ]);
     const summary = {
-      total: allFees.reduce((s, f) => s + Number(f.amount), 0),
-      paid: allFees.filter(f => f.status === 'PAID').reduce((s, f) => s + Number(f.amount), 0),
-      pending: allFees.filter(f => f.status === 'PENDING').reduce((s, f) => s + Number(f.amount), 0),
-      overdue: allFees.filter(f => f.status === 'OVERDUE').reduce((s, f) => s + Number(f.amount), 0),
+      total:   Number(totalAgg._sum.amount   || 0),
+      paid:    Number(paidAgg._sum.amount    || 0),
+      pending: Number(pendingAgg._sum.amount || 0),
+      overdue: Number(overdueAgg._sum.amount || 0),
     };
 
     return res.json({
@@ -140,30 +145,37 @@ router.post('/',
       const { studentId, amount, description, dueDate, feeType } = req.body;
       const schoolId = req.schoolId || req.user.schoolId;
 
-      // Auto-mark overdue if due date is in the past
-      let status = 'PENDING';
-      if (dueDate && new Date(dueDate) < new Date()) status = 'OVERDUE';
-
-      // Dedup guard: prevent duplicate active fees of same type for same student
-      const existingFee = await prisma.feeRecord.findFirst({
-        where: {
-          studentId,
-          feeType,
-          status: { in: ['PENDING', 'OVERDUE'] }
-        }
-      });
-      if (existingFee) {
-        return errorResponse(res, `An active ${feeType} fee already exists for this student`, 409);
-      }
-
-      // FEE-P1-001: Verify student belongs to the authorized school.
-      // 404 (not 403) avoids confirming whether a cross-school student exists.
-      // schoolId comes from the authenticated request context, never the body.
+      // FEE-P1-001 / Finding 3: student school-ownership check FIRST (404 safe),
+      // then duplicate check. Previous order ran dedup before the ownership
+      // guard, leaking cross-school fee existence via 409 responses.
       const student = await prisma.student.findFirst({
         where: { id: studentId, schoolId, deletedAt: null }
       });
       if (!student) {
         return errorResponse(res, 'Student not found in this school', 404);
+      }
+
+      // Auto-mark overdue if due date is in the past
+      let status = 'PENDING';
+      if (dueDate && new Date(dueDate) < new Date()) status = 'OVERDUE';
+
+      // Finding 3 + 4: dedup guard now scoped to schoolId AND excludes soft-deleted fees.
+      // Adding schoolId: schoolId prevents cross-school leakage (Finding 3).
+      // Adding deletedAt: null means tombstoned pending fees no longer block recreation (Finding 4).
+      // Tradeoff: a tombstoned fee of the same type/student is treated as deleted and
+      // a new active fee can be created. This is the correct behaviour — the admin
+      // explicitly deleted the old fee and wants a fresh one.
+      const existingFee = await prisma.feeRecord.findFirst({
+        where: {
+          studentId,
+          schoolId,
+          feeType,
+          deletedAt: null,
+          status: { in: ['PENDING', 'OVERDUE'] }
+        }
+      });
+      if (existingFee) {
+        return errorResponse(res, `An active ${feeType} fee already exists for this student`, 409);
       }
 
       const fee = await prisma.feeRecord.create({
@@ -188,6 +200,8 @@ router.post('/',
 );
 
 // Mark as paid — admin
+// Finding 12: carry schoolId + deletedAt scope into the WRITE (updateMany with count check)
+// to close the TOCTOU window between the read-then-write.
 router.put('/:id/pay', ...eduAdmin, async (req, res, next) => {
     try {
       // FEE-P1-003: School-scoped load — a fee from another school is a 404.
@@ -195,11 +209,25 @@ router.put('/:id/pay', ...eduAdmin, async (req, res, next) => {
         where: { id: req.params.id, schoolId: req.schoolId, deletedAt: null }
       });
       if (!fee) return errorResponse(res, 'Fee not found', 404);
+      if (fee.status === 'PAID')   return errorResponse(res, 'Fee is already paid', 400);
+      if (fee.status === 'WAIVED') return errorResponse(res, 'Waived fees cannot be marked paid', 400);
 
-      const paid = await prisma.feeRecord.update({
-        where: { id: req.params.id },
-        data:  { status: 'PAID', paidAt: new Date() }
+      // Finding 12: use updateMany with the full scope so a concurrent delete
+      // or state change between the read above and this write is detected.
+      // If count === 0 the fee was mutated (soft-deleted / status changed) in the window.
+      const result = await prisma.feeRecord.updateMany({
+        where: {
+          id:        req.params.id,
+          schoolId:  req.schoolId,
+          deletedAt: null,
+          status:    { in: ['PENDING', 'OVERDUE'] }
+        },
+        data: { status: 'PAID', paidAt: new Date() }
       });
+      if (result.count === 0) {
+        return errorResponse(res, 'Fee state changed before update could be applied', 400);
+      }
+      const paid = await prisma.feeRecord.findUnique({ where: { id: req.params.id } });
       return successResponse(res, paid, 'Marked as paid');
     } catch (error) { next(error); }
 });
@@ -207,7 +235,13 @@ router.put('/:id/pay', ...eduAdmin, async (req, res, next) => {
 // ─── POST /fees/:id/checkout — Pay fee via Stripe Checkout ────────────────────
 // Creates a Stripe Checkout session for a specific fee record.
 // Reuses the existing Stripe infrastructure from stripe.controller.js.
-// Accessible by: GUARDIAN (paying for their student) or SCHOOL_ADMIN
+// Accessible by: GUARDIAN (paying for their student) or SCHOOL_ADMIN.
+//
+// Finding 8 (student self-payment): Student self-payment is NOT enabled.
+// Product owner has not approved it. Current restriction (admin + linked guardians only)
+// is preserved and pinned by test. See: src/tests/fees-authorization.test.js
+// "student checkout → 403" test case. Awaits explicit product-owner approval.
+//
 // FIX P1: ...eduMember ensures requireSchoolMember() runs so req.schoolMembership
 // is populated before the isAdmin check inside the handler.
 router.post('/:id/checkout', ...eduMember, async (req, res, next) => {
@@ -234,7 +268,9 @@ router.post('/:id/checkout', ...eduMember, async (req, res, next) => {
     // Authorization: school admin (via SchoolMembership) or the student's guardian.
     // SA-FEE-01: SUPER_ADMIN platform role does NOT grant school-level fee administration.
     // Fee payment is a school-scoped action — use SchoolMembership role, not User.role.
-    const isAdmin    = req.schoolMembership?.role === 'SCHOOL_ADMIN' || req.schoolMembership?.role === 'SUPER_ADMIN';
+    // Finding 10: removed the dead SUPER_ADMIN arm. SchoolMembership rows with role
+    // SUPER_ADMIN cannot exist (DB CHECK constraint + requireSchoolMember blocks it).
+    const isAdmin    = req.schoolMembership?.role === 'SCHOOL_ADMIN';
     const isGuardian = fee.student?.guardianLinks?.some(gl => gl.guardian?.userId === req.user.id);
     if (!isAdmin && !isGuardian) {
       return errorResponse(res, 'Not authorized to pay this fee', 403);
@@ -288,6 +324,7 @@ router.post('/:id/checkout', ...eduMember, async (req, res, next) => {
 });
 
 // Waive fee — admin
+// Finding 12: same TOCTOU fix as pay — carry scope into the write.
 router.put('/:id/waive', ...eduAdmin, async (req, res, next) => {
     try {
       // FEE-P1-003: School-scoped load — a fee from another school is a 404.
@@ -295,18 +332,43 @@ router.put('/:id/waive', ...eduAdmin, async (req, res, next) => {
         where: { id: req.params.id, schoolId: req.schoolId, deletedAt: null }
       });
       if (!fee) return errorResponse(res, 'Fee not found', 404);
+      if (fee.status === 'WAIVED') return errorResponse(res, 'Fee is already waived', 400);
+      if (fee.status === 'PAID')   return errorResponse(res, 'Paid fees cannot be waived', 400);
 
-      const waived = await prisma.feeRecord.update({
-        where: { id: req.params.id },
-        data: { status: 'WAIVED', notes: req.body.reason || 'Waived by admin' }
+      // Finding 12: carry schoolId + deletedAt scope into the write.
+      const result = await prisma.feeRecord.updateMany({
+        where: {
+          id:        req.params.id,
+          schoolId:  req.schoolId,
+          deletedAt: null,
+          status:    { in: ['PENDING', 'OVERDUE'] }
+        },
+        data: {
+          status: 'WAIVED',
+          notes:  req.body.reason || 'Waived by admin'
+        }
       });
+      if (result.count === 0) {
+        return errorResponse(res, 'Fee state changed before update could be applied', 400);
+      }
+      const waived = await prisma.feeRecord.findUnique({ where: { id: req.params.id } });
       return successResponse(res, waived, 'Fee waived');
     } catch (error) { next(error); }
 });
 
 // Delete fee — admin
-// FEE-P1-002: PAID fees are never deleted (financial history preserved) and
-// deletion is a soft delete (deletedAt tombstone) so records stay auditable.
+// FEE-P1-002: PAID and WAIVED fees are never deleted (financial history preserved).
+//   - PAID: fee has been paid; deleting it would leave captured money unreconciled.
+//   - WAIVED: waiver is a financial decision with actor/reason/timestamp (in notes).
+//     Deleting it removes the evidence of who waived, when, and why (Finding 5).
+// Deletion guard for open Stripe sessions (Finding 2):
+//   If stripeSessionId is set AND status is not PAID or WAIVED, the fee has an
+//   active or recently-completed checkout session. Blocking deletion prevents the
+//   webhook resurrection race where an admin deletes a fee while a webhook is in
+//   flight, causing a captured payment to be associated with a tombstoned record.
+//   Tradeoff: sessions expire after 30 minutes (see checkout expires_at above).
+//   An admin who created a checkout and wishes to delete before it expires must
+//   wait for session expiry. This is intentional — money may already be in flight.
 // FEE-P1-003: school-scoped load — a fee from another school is a 404.
 router.delete('/:id', ...eduAdmin, async (req, res, next) => {
     try {
@@ -315,8 +377,20 @@ router.delete('/:id', ...eduAdmin, async (req, res, next) => {
       });
       if (!fee) return errorResponse(res, 'Fee not found', 404);
 
-      if (fee.status === 'PAID') {
-        return errorResponse(res, 'Paid fees cannot be deleted. Waive the fee instead.', 400);
+      // Finding 5: extend guard to WAIVED (not just PAID).
+      if (fee.status === 'PAID' || fee.status === 'WAIVED') {
+        return errorResponse(res, 'Paid or waived fees cannot be deleted', 400);
+      }
+
+      // Finding 2: block deletion when an open Stripe session exists.
+      // If stripeSessionId is set AND status is PENDING or OVERDUE, an active
+      // checkout session was created for this fee. The webhook may deliver at
+      // any moment and would mark this fee PAID, leaving captured money on a
+      // tombstoned (invisible) record — the worst possible outcome.
+      // Block deletion; the admin can wait for session expiry (30 min) or the
+      // payment to complete/fail naturally.
+      if (fee.stripeSessionId) {
+        return errorResponse(res, 'Cannot delete a fee with an active Stripe checkout session. Wait for the session to expire or complete.', 409);
       }
 
       await prisma.feeRecord.update({

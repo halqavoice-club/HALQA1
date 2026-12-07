@@ -33,9 +33,12 @@ jest.mock('../utils/prisma', () => ({
   feeRecord: {
     findFirst: jest.fn().mockResolvedValue(null),
     findMany: jest.fn().mockResolvedValue([]),
+    findUnique: jest.fn().mockResolvedValue(null),
     count: jest.fn().mockResolvedValue(0),
+    aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
     create: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     delete: jest.fn(),
   },
   coinPackage: {
@@ -140,8 +143,16 @@ function makeFeePaymentEvent({ feeId = 'fee-1', studentId = 'stu-1', sessionId =
 describe('FEE-P0-SEC-001: full-app Stripe webhook signature verification', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    // Idempotency: no existing processed fee
-    prisma.feeRecord.findFirst.mockResolvedValue(null);
+    // Idempotency: no existing processed fee (first findFirst call: id+stripeSessionId check)
+    // Second findFirst call: load fee by id to determine deletedAt state
+    prisma.feeRecord.findFirst
+      .mockResolvedValueOnce(null)  // idempotency: not yet paid
+      .mockResolvedValueOnce({      // fee exists, not deleted
+        id: 'fee-1',
+        status: 'PENDING',
+        deletedAt: null,
+        notes: null,
+      });
     prisma.feeRecord.update.mockResolvedValue({
       id: 'fee-1',
       status: 'PAID',

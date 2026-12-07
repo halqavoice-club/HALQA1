@@ -1123,7 +1123,10 @@ model FeeRecord {
   paidAt          DateTime?
   notes           String?  @db.Text
   createdBy       String?
-  stripeSessionId String?  @unique @db.VarChar(255) // M-C: Stripe session ID for fee-payment idempotency guard
+  // FEES Finding 1: soft-delete tombstone. NULL = visible; set = tombstoned.
+  // Authorized by product owner (Option A). Nullable, no default, no backfill.
+  deletedAt       DateTime?
+  stripeSessionId String?  @unique @map("stripe_session_id") @db.VarChar(255) // M-C: Stripe session ID for fee-payment idempotency guard
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

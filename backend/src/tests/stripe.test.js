@@ -210,9 +210,12 @@ describe('POST /api/v1/stripe/webhook — fee payment', () => {
     process.env.NODE_ENV = 'test';
     app = buildApp();
     // Redis not ready → Redis idempotency check skipped
-    // DB idempotency check (Task 8.1): findFirst returns null = not yet processed
+    // DB idempotency check (Task 8.1): first findFirst returns null = not yet processed
+    // Finding 2: second findFirst returns a live fee (not soft-deleted)
     if (!prisma.feeRecord) prisma.feeRecord = {};
-    prisma.feeRecord.findFirst = jest.fn().mockResolvedValue(null);
+    prisma.feeRecord.findFirst = jest.fn()
+      .mockResolvedValueOnce(null)                                           // idempotency: not yet paid
+      .mockResolvedValueOnce({ id: 'fee-1', status: 'PENDING', deletedAt: null, notes: null }); // load fee
     prisma.feeRecord.update.mockResolvedValue({ id: 'fee-1', status: 'PAID', stripeSessionId: 'cs_fee' });
   });
   afterAll(() => { delete process.env.STRIPE_SECRET_KEY; });
