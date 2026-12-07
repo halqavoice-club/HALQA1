@@ -1254,6 +1254,14 @@ app.use(cookieParser());
 // Body parser limits raised to 50mb to match multer's audio upload limit (50mb).
 // JSON/urlencoded don't parse multipart/form-data, but aligning limits avoids
 // any size mismatch across the upload pipeline.
+
+// FEE-P0-SEC-001: Stripe webhook requires raw body for signature verification.
+// This must be registered BEFORE express.json() to prevent body consumption.
+// express.json() on the same path would parse the Buffer into a JS object,
+// making stripe.webhooks.constructEvent fail with a signature mismatch.
+// All other routes continue to use the global JSON parser below.
+app.use('/api/v1/stripe/webhook', express.raw({ type: 'application/json' }));
+
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 

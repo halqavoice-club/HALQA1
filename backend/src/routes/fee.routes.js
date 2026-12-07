@@ -17,9 +17,68 @@ router.get('/', ...eduMember, async (req, res, next) => {
     const schoolId = req.schoolId || req.user.schoolId;
     const { skip, ...pagination } = getPagination(page, limit);
 
-    const where = { schoolId: schoolId || undefined };
+    const where = { schoolId: schoolId || undefined, deletedAt: null };
     if (status) where.status = status;
-    if (studentId) where.studentId = studentId;
+
+    // FEE-P0-001: Role-based fee visibility.
+    // STUDENT sees only their own fees; GUARDIAN sees only fees of students
+    // linked to them via GuardianStudent; TEACHER/SCHOOL_ADMIN see all
+    // school fees. The client-supplied studentId query param can never
+    // override these constraints.
+    const { role } = req.schoolMembership || {}; // role is from SchoolMembership, not User.role
+
+    let studentFilter = {};
+
+    if (role === 'STUDENT') {
+      // Resolve this user's student record for this school
+      const myStudent = await prisma.student.findFirst({
+        where: { userId: req.user.id, schoolId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!myStudent) return errorResponse(res, 'Student profile not found', 404);
+      studentFilter = { studentId: myStudent.id };
+
+    } else if (role === 'GUARDIAN') {
+      // Find all students linked to this guardian in this school
+      const guardian = await prisma.guardian.findFirst({
+        where: { userId: req.user.id, schoolId, deletedAt: null },
+        select: { id: true, students: { select: { studentId: true } } }
+      });
+      if (!guardian) return errorResponse(res, 'Guardian profile not found', 404);
+      const linkedStudentIds = guardian.students.map(l => l.studentId);
+      if (linkedStudentIds.length === 0) {
+        return res.json({
+          success: true,
+          data: [],
+          summary: { total: 0, paid: 0, pending: 0, overdue: 0 },
+          pagination: buildPaginationMeta(0, pagination.page, pagination.limit)
+        });
+      }
+      studentFilter = { studentId: { in: linkedStudentIds } };
+
+      // GUARDIAN + ?studentId= — must be one of the linked students.
+      // If valid, narrow the filter to exactly that student.
+      if (studentId) {
+        if (!linkedStudentIds.includes(studentId)) {
+          return errorResponse(res, 'You are not linked to this student', 403);
+        }
+        studentFilter = { studentId };
+      }
+
+    } else {
+      // TEACHER or SCHOOL_ADMIN: school-wide access (already school-scoped)
+    }
+
+    // Merge role-derived student filter into the where clause
+    if (role === 'STUDENT') {
+      where.studentId = studentFilter.studentId;
+    } else if (role === 'GUARDIAN') {
+      where.studentId = studentFilter.studentId;
+    } else if (studentId) {
+      // TEACHER/SCHOOL_ADMIN may filter by studentId within the school
+      where.studentId = studentId;
+    }
+
     if (search) {
       where.student = {
         user: {
@@ -44,8 +103,13 @@ router.get('/', ...eduMember, async (req, res, next) => {
       prisma.feeRecord.count({ where })
     ]);
 
-    // Summary
-    const allFees = await prisma.feeRecord.findMany({ where: { schoolId: schoolId || undefined } });
+    // Summary — uses the same role-scoped studentFilter (FEE-P0-001),
+    // and excludes soft-deleted fees (FEE-P1-002).
+    const summaryWhere = { schoolId: schoolId || undefined, deletedAt: null };
+    if (role === 'STUDENT' || role === 'GUARDIAN') {
+      summaryWhere.studentId = studentFilter.studentId;
+    }
+    const allFees = await prisma.feeRecord.findMany({ where: summaryWhere });
     const summary = {
       total: allFees.reduce((s, f) => s + Number(f.amount), 0),
       paid: allFees.filter(f => f.status === 'PAID').reduce((s, f) => s + Number(f.amount), 0),
@@ -92,6 +156,16 @@ router.post('/',
         return errorResponse(res, `An active ${feeType} fee already exists for this student`, 409);
       }
 
+      // FEE-P1-001: Verify student belongs to the authorized school.
+      // 404 (not 403) avoids confirming whether a cross-school student exists.
+      // schoolId comes from the authenticated request context, never the body.
+      const student = await prisma.student.findFirst({
+        where: { id: studentId, schoolId, deletedAt: null }
+      });
+      if (!student) {
+        return errorResponse(res, 'Student not found in this school', 404);
+      }
+
       const fee = await prisma.feeRecord.create({
         data: {
           studentId,
@@ -116,11 +190,17 @@ router.post('/',
 // Mark as paid — admin
 router.put('/:id/pay', ...eduAdmin, async (req, res, next) => {
     try {
-      const fee = await prisma.feeRecord.update({
+      // FEE-P1-003: School-scoped load — a fee from another school is a 404.
+      const fee = await prisma.feeRecord.findFirst({
+        where: { id: req.params.id, schoolId: req.schoolId, deletedAt: null }
+      });
+      if (!fee) return errorResponse(res, 'Fee not found', 404);
+
+      const paid = await prisma.feeRecord.update({
         where: { id: req.params.id },
         data:  { status: 'PAID', paidAt: new Date() }
       });
-      return successResponse(res, fee, 'Marked as paid');
+      return successResponse(res, paid, 'Marked as paid');
     } catch (error) { next(error); }
 });
 
@@ -132,8 +212,9 @@ router.put('/:id/pay', ...eduAdmin, async (req, res, next) => {
 // is populated before the isAdmin check inside the handler.
 router.post('/:id/checkout', ...eduMember, async (req, res, next) => {
   try {
-    const fee = await prisma.feeRecord.findUnique({
-      where: { id: req.params.id },
+    // FEE-P1-003: School-scoped load — a fee from another school is a 404.
+    const fee = await prisma.feeRecord.findFirst({
+      where: { id: req.params.id, schoolId: req.schoolId, deletedAt: null },
       include: {
         student: {
           include: {
@@ -209,18 +290,39 @@ router.post('/:id/checkout', ...eduMember, async (req, res, next) => {
 // Waive fee — admin
 router.put('/:id/waive', ...eduAdmin, async (req, res, next) => {
     try {
-      const fee = await prisma.feeRecord.update({
+      // FEE-P1-003: School-scoped load — a fee from another school is a 404.
+      const fee = await prisma.feeRecord.findFirst({
+        where: { id: req.params.id, schoolId: req.schoolId, deletedAt: null }
+      });
+      if (!fee) return errorResponse(res, 'Fee not found', 404);
+
+      const waived = await prisma.feeRecord.update({
         where: { id: req.params.id },
         data: { status: 'WAIVED', notes: req.body.reason || 'Waived by admin' }
       });
-      return successResponse(res, fee, 'Fee waived');
+      return successResponse(res, waived, 'Fee waived');
     } catch (error) { next(error); }
 });
 
 // Delete fee — admin
+// FEE-P1-002: PAID fees are never deleted (financial history preserved) and
+// deletion is a soft delete (deletedAt tombstone) so records stay auditable.
+// FEE-P1-003: school-scoped load — a fee from another school is a 404.
 router.delete('/:id', ...eduAdmin, async (req, res, next) => {
     try {
-      await prisma.feeRecord.delete({ where: { id: req.params.id } });
+      const fee = await prisma.feeRecord.findFirst({
+        where: { id: req.params.id, schoolId: req.schoolId, deletedAt: null }
+      });
+      if (!fee) return errorResponse(res, 'Fee not found', 404);
+
+      if (fee.status === 'PAID') {
+        return errorResponse(res, 'Paid fees cannot be deleted. Waive the fee instead.', 400);
+      }
+
+      await prisma.feeRecord.update({
+        where: { id: req.params.id },
+        data: { deletedAt: new Date() }
+      });
       return successResponse(res, null, 'Fee deleted');
     } catch (error) { next(error); }
 });
@@ -230,7 +332,7 @@ router.get('/export', ...eduAdmin, async (req, res, next) => {
     try {
       const schoolId = req.schoolId || req.user.schoolId;
       const fees = await prisma.feeRecord.findMany({
-        where: { schoolId: schoolId || undefined },
+        where: { schoolId: schoolId || undefined, deletedAt: null },
         include: {
           student: { include: { user: { select: { firstName: true, lastName: true } } } }
         },

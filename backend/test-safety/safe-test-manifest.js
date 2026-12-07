@@ -26,6 +26,17 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/encryption.test.js',
   'src/tests/assignment-exam-submission.test.js',
   'src/tests/erp-remediation.test.js',
+  // FEES-P0/P1-REMED: Fees module authorization + Stripe webhook raw-body tests — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, Socket.IO, and (in the
+  // webhook file) Stripe SDK calls are mocked; the webhook test uses real
+  // stripe.webhooks.generateTestHeaderString + constructEvent locally with a
+  // per-run crypto-random test secret (no network, no real credentials).
+  // fees-authorization.test.js covers FEE-P0-001, FEE-P1-001, FEE-P1-002, FEE-P1-003.
+  // fees-p0-sec001.test.js mounts the FULL app (src/app.js) to verify the real
+  // middleware order: raw webhook body → signature verification → PAID, invalid
+  // signature → 400, and normal JSON routes still parse JSON.
+  'src/tests/fees-authorization.test.js',
+  'src/tests/fees-p0-sec001.test.js',
   'src/tests/errors.test.js',
   'src/tests/feed-block-enforcement.test.js',
   'src/tests/cf18-completion.test.js',
