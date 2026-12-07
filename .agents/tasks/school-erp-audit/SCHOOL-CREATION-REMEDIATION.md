@@ -8,7 +8,7 @@
 
 ## 1. Exact commit SHA and files changed
 
-Commit: **see `git log -1` in the branch — SHA recorded at the bottom of this report** (filled at commit time).
+**Implementation commit:** `b539dcf7e6beed4af90f6c162139d563270fc0c0` (branch `school-creation-remed`, base `7c3a203`)
 
 Files changed (complete diff vs `7c3a203`):
 
@@ -156,4 +156,4 @@ All three tasks are complete: **Task 1** (SchoolSettings atomic in the create-sc
 
 ---
 
-*Commit SHA: `COMMIT_SHA_PLACEHOLDER` (see `git log -1` on branch `school-creation-remed`).*
+*Implementation commit SHA: `b539dcf7e6beed4af90f6c162139d563270fc0c0`.*
