@@ -206,6 +206,8 @@ describe('Privilege Escalation Security Tests — SUPER_ADMIN Protection', () =>
       prisma.$transaction.mockImplementation(async (fn) => {
         const txResult = await fn({
           school:           { create: jest.fn().mockResolvedValue(createdSchool) },
+          // SCHOOL-CREATION-REMEDIATION: settings now created inside the same transaction
+          schoolSettings:   { create: jest.fn().mockResolvedValue({ id: 'settings-new', schoolId: 'school-new' }) },
           schoolMembership: { create: jest.fn().mockResolvedValue(createdMembership) },
           // class.create is called by the route to set up the default class
           class:            { create: jest.fn().mockResolvedValue({ id: 'cls-default', name: 'General', schoolId: 'school-new' }) },
@@ -247,6 +249,8 @@ describe('Privilege Escalation Security Tests — SUPER_ADMIN Protection', () =>
       prisma.$transaction.mockImplementation(async (fn) => {
         const txResult = await fn({
           school:           { create: jest.fn().mockResolvedValue(createdSchool) },
+          // SCHOOL-CREATION-REMEDIATION: settings now created inside the same transaction
+          schoolSettings:   { create: jest.fn().mockResolvedValue({ id: 'settings-new', schoolId: 'school-new' }) },
           schoolMembership: {
             create: jest.fn().mockImplementation(({ data }) => {
               capturedMembershipRole = data.role;  // capture what role was used

@@ -114,6 +114,7 @@ const prismaMock = {
   postView:              modelMock(),
   storyView:             modelMock(),
   schoolMembership:      modelMock(),
+  schoolSettings:        modelMock(),
   userReport:            modelMock(),
   postReport:            modelMock(),
   friendship:            modelMock(),

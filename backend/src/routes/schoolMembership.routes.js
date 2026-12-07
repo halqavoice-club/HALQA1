@@ -697,6 +697,9 @@ router.post('/create-school',
           }
         });
 
+        // SCHOOL-SETTINGS GAP FIX — schema defaults, same $transaction.
+        const settings = await tx.schoolSettings.create({ data: { schoolId: school.id } });
+
         const membership = await tx.schoolMembership.create({
           data: {
             userId: req.user.id,

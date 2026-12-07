@@ -312,6 +312,19 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // AUTH021_TEST_DATABASE_URL (halqa_test on 127.0.0.1:3307).
   // Self-skipping suite when the test MariaDB is unavailable.
   'src/tests/integration/twoFactor-backup-concurrency.integration.test.js',
+  // SCHOOL-CREATION-REMEDIATION Task 2: self-service school creation coverage.
+  // Self-skipping suite: runs ONLY when DATABASE_URL points at halqa_test on
+  // 127.0.0.1:3307 (unit mode strips DATABASE_URL, so the safe launcher always
+  // skips it). Real MariaDB evidence is produced via run-integration.js.
+  'src/tests/integration/school-creation.integration.test.js',
+  // SCHOOL-CREATION-REMEDIATION Task 2: $transaction rollback proofs (C-08/C-09)
+  // for the create-school handler. Pure unit tests — Prisma $transaction is
+  // simulated in-memory; no DB, no network.
+  'src/tests/school-creation-rollback.test.js',
+  // SCHOOL-CREATION-REMEDIATION Task 3: SUPER_ADMIN assign-admin endpoint unit
+  // tests. Pure unit tests — all Prisma and Redis calls are mocked; no DB, no
+  // network.
+  'src/tests/admin-assign-admin.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
