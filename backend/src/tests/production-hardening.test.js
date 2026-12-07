@@ -337,6 +337,8 @@ describe('Production Hardening — Security Regression Tests', () => {
       prisma.student.findFirst.mockResolvedValue({ id: 'my-student-id', userId: 'u-student-a', deletedAt: null });
       prisma.attendance.findMany.mockResolvedValue([]);
       prisma.attendance.count.mockResolvedValue(0);
+      // groupBy required by ATT-P2-003 fix for stats calculation
+      prisma.attendance.groupBy.mockResolvedValue([]);
 
       const res = await request(app)
         .get('/attendance/student/my-student-id')
@@ -362,6 +364,8 @@ describe('Production Hardening — Security Regression Tests', () => {
       mockMembership('u-teacher-a', 'school-a', MEMBERSHIPS.teacherA_schoolA);
       prisma.attendance.findMany.mockResolvedValue([]);
       prisma.attendance.count.mockResolvedValue(0);
+      // groupBy required by ATT-P2-003 fix for stats calculation
+      prisma.attendance.groupBy.mockResolvedValue([]);
 
       const res = await request(app)
         .get('/attendance/student/any-student-id')
@@ -439,8 +443,10 @@ describe('Production Hardening — Security Regression Tests', () => {
     it('SCHOOL_ADMIN cannot update attendance record from another school', async () => {
       mockUser(USERS.adminA);
       mockMembership('u-admin-a', 'school-a', MEMBERSHIPS.adminA_schoolA);
-      // Attendance record belongs to school-b
-      prisma.attendance.findUnique.mockResolvedValue({ id: 'att-1', schoolId: 'school-b', teacherId: null });
+      // Attendance record belongs to school-b — updated controller uses findFirst with deletedAt:null
+      const att = { id: 'att-1', schoolId: 'school-b', teacherId: null, deletedAt: null };
+      prisma.attendance.findUnique.mockResolvedValue(att);
+      prisma.attendance.findFirst.mockResolvedValue(att);
 
       const res = await request(app)
         .put('/attendance/att-1')

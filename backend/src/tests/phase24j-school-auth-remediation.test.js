@@ -136,6 +136,14 @@ beforeEach(() => {
   if (!prisma.attendanceLog) prisma.attendanceLog = {};
   prisma.attendanceLog.create = jest.fn().mockResolvedValue({});
 
+  // TeacherClass — required by POLICY 02 enforcement in attendance + grade controllers
+  if (!prisma.teacherClass) prisma.teacherClass = {};
+  prisma.teacherClass.findFirst = jest.fn().mockResolvedValue(null);
+
+  // SchoolSettings — required by POLICY 06 GPS check in attendance controller
+  if (!prisma.schoolSettings) prisma.schoolSettings = {};
+  prisma.schoolSettings.findUnique = jest.fn().mockResolvedValue({ requireGpsCheckIn: false });
+
   // Teacher
   if (!prisma.teacher) prisma.teacher = {};
   prisma.teacher.findFirst  = jest.fn().mockResolvedValue(null);
@@ -361,6 +369,11 @@ describe('P2-002: Attendance — cross-school IDOR authorization', () => {
     setupUser('u-at4', 'MEMBER', SCHOOL_A);
     setupMembership('u-at4', SCHOOL_A, 'TEACHER');
     prisma.teacher.findFirst.mockResolvedValue({ id: 'teacher-a-id' });
+    // POLICY 02: teacher must have TeacherClass assignment for the class
+    prisma.teacherClass.findFirst.mockResolvedValue({ teacherId: 'teacher-a-id', classId: 'class-a' });
+    // GPS enforcement: not required
+    if (!prisma.schoolSettings) prisma.schoolSettings = {};
+    prisma.schoolSettings.findUnique = jest.fn().mockResolvedValue({ requireGpsCheckIn: false });
     // Both class and student belong to SCHOOL_A
     prisma.class.findFirst.mockResolvedValue({ id: 'class-a', schoolId: SCHOOL_A });
     prisma.student.findFirst.mockResolvedValue({ id: 'student-a', schoolId: SCHOOL_A });

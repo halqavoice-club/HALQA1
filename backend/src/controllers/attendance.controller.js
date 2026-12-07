@@ -1,7 +1,98 @@
+'use strict';
 const prisma = require('../utils/prisma');
 const { successResponse, errorResponse, paginatedResponse, getPagination, buildPaginationMeta } = require('../utils/response');
 const { sendAttendanceAlert } = require('../utils/email');
 const { getIo } = require('../sockets');
+const logger = require('../utils/logger');
+
+// ─── Internal helpers ─────────────────────────────────────────────────────────
+
+/**
+ * Verify that a teacher (by userId) has a TeacherClass assignment for classId.
+ * Returns the Teacher record on success, or null if not found/not assigned.
+ * POLICY 02: Teachers may manage only assigned classes.
+ */
+async function resolveTeacherClass(userId, classId) {
+  const teacher = await prisma.teacher.findFirst({ where: { userId, deletedAt: null }, select: { id: true } });
+  if (!teacher) return null;
+  const assignment = await prisma.teacherClass.findFirst({ where: { teacherId: teacher.id, classId } });
+  if (!assignment) return null;
+  return teacher;
+}
+
+/**
+ * Send parent notifications for an attendance record in an isolated try/catch.
+ * Never throws. Logs failures with logger.warn.
+ * Does NOT set notifiedParent: true on failure (so retry is possible).
+ * Returns true if notification was sent, false if skipped or failed.
+ * POLICY: isolation of notification side-effects (ATT-P1-001 fix).
+ */
+async function notifyParentsIsolated(attendance, status, date, classId) {
+  if (!['ABSENT', 'LATE'].includes(status)) return false;
+  if (attendance.notifiedParent) return false; // already notified — idempotent
+
+  // Need guardianLinks — load them if not already included
+  let studentData = attendance.student;
+  if (!studentData?.guardianLinks) {
+    studentData = await prisma.student.findUnique({
+      where: { id: attendance.studentId },
+      include: {
+        user: { select: { firstName: true, lastName: true } },
+        guardianLinks: {
+          include: {
+            guardian: {
+              include: { user: { select: { email: true, firstName: true } } }
+            }
+          }
+        }
+      }
+    });
+    if (!studentData) return false;
+  }
+
+  const studentName = `${studentData.user.firstName} ${studentData.user.lastName}`;
+
+  try {
+    for (const link of (studentData.guardianLinks || [])) {
+      const guardianEmail = link.guardian.user.email;
+      if (guardianEmail) {
+        await sendAttendanceAlert(guardianEmail, studentName, status, date);
+      }
+    }
+
+    // Mark notified only after emails succeed
+    await prisma.attendance.update({
+      where: { id: attendance.id },
+      data: { notifiedParent: true }
+    });
+
+    // Real-time socket notification
+    try {
+      const io = getIo();
+      if (io) {
+        for (const link of (studentData.guardianLinks || [])) {
+          io.to(`user:${link.guardian.userId}`).emit('attendance:alert', {
+            studentName,
+            status,
+            date,
+            classId
+          });
+        }
+      }
+    } catch (socketErr) {
+      logger.warn(`[attendance] socket emit failed for record ${attendance.id}: ${socketErr.message}`);
+    }
+
+    return true;
+  } catch (err) {
+    // ATT-P1-001: Notification failure must NEVER propagate to the HTTP response.
+    // notifiedParent remains false so the notification can be retried.
+    logger.warn(`[attendance] notification failed for record ${attendance.id}: ${err.message}`);
+    return false;
+  }
+}
+
+// ─── Controllers ─────────────────────────────────────────────────────────────
 
 async function markAttendance(req, res, next) {
   try {
@@ -13,18 +104,10 @@ async function markAttendance(req, res, next) {
     const attendanceDate = new Date(date);
     attendanceDate.setUTCHours(0, 0, 0, 0);
 
-    // Resolve the Teacher record for the authenticated user (if they are a TEACHER)
-    // Use school membership role (effectiveRole) — NOT req.user.role — so MEMBER users
-    // with a TEACHER school membership are correctly identified.
     const effectiveRole = req.schoolMembership?.role || req.user.role;
-    let teacherId = null;
-    if (effectiveRole === 'TEACHER' || effectiveRole === 'SCHOOL_ADMIN') {
-      const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id, deletedAt: null }, select: { id: true } });
-      teacherId = teacher?.id ?? null;
-    }
+    const schoolId = req.schoolId || req.user.schoolId;
 
     // P2-002 FIX: Verify classId and studentId both belong to the caller's school.
-    const schoolId = req.schoolId || req.user.schoolId;
     if (schoolId) {
       const [cls, student] = await Promise.all([
         prisma.class.findFirst({ where: { id: classId, schoolId, deletedAt: null }, select: { id: true } }),
@@ -34,116 +117,81 @@ async function markAttendance(req, res, next) {
       if (!student) return errorResponse(res, 'Student not found in your school', 403);
     }
 
+    // POLICY 02: TEACHER must have TeacherClass assignment for this classId.
+    // SCHOOL_ADMIN has school-wide write access — no TeacherClass restriction.
+    let teacherId = null;
+    if (effectiveRole === 'TEACHER') {
+      const teacher = await resolveTeacherClass(req.user.id, classId);
+      if (!teacher) return errorResponse(res, 'You are not assigned to this class', 403);
+      teacherId = teacher.id;
+    } else if (effectiveRole === 'SCHOOL_ADMIN') {
+      const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id, deletedAt: null }, select: { id: true } });
+      teacherId = teacher?.id ?? null;
+    }
+
+    // POLICY 06: GPS enforcement for self-service check-in.
+    // For teacher-initiated markAttendance: GPS is optional regardless of setting.
+    // (GPS enforcement applies to qrCheckIn / student self-service paths.)
+
     // Upsert attendance record — handle concurrent requests gracefully
     let attendance;
-    try {
-      attendance = await prisma.attendance.upsert({
-        where: {
-          classId_studentId_date: {
-            classId,
-            studentId,
-            date: attendanceDate
-          }
-        },
-        update: {
-          status,
-          checkInTime: checkInTime ? new Date(checkInTime) : undefined,
-          checkOutTime: checkOutTime ? new Date(checkOutTime) : undefined,
-          checkInMethod,
-          checkInLat,
-          checkInLng,
-          notes,
-          teacherId: teacherId ?? undefined
-        },
-        create: {
-          classId,
-          studentId,
-          date: attendanceDate,
-          status,
-          checkInTime: checkInTime ? new Date(checkInTime) : null,
-          checkOutTime: checkOutTime ? new Date(checkOutTime) : null,
-          checkInMethod: checkInMethod || 'manual',
-          checkInLat,
-          checkInLng,
-          notes,
-          teacherId,
-          schoolId: (req.schoolId || req.user.schoolId)
-        },
-        include: {
-          student: {
-            include: {
-              user: { select: { firstName: true, lastName: true } },
-              guardianLinks: {
-                include: {
-                  guardian: {
-                    include: { user: { select: { email: true, firstName: true } } }
-                  }
+    const upsertPayload = {
+      update: {
+        status,
+        checkInTime: checkInTime ? new Date(checkInTime) : undefined,
+        checkOutTime: checkOutTime ? new Date(checkOutTime) : undefined,
+        checkInMethod,
+        checkInLat,
+        checkInLng,
+        notes,
+        teacherId: teacherId ?? undefined
+      },
+      create: {
+        classId,
+        studentId,
+        date: attendanceDate,
+        status,
+        checkInTime: checkInTime ? new Date(checkInTime) : null,
+        checkOutTime: checkOutTime ? new Date(checkOutTime) : null,
+        checkInMethod: checkInMethod || 'manual',
+        checkInLat,
+        checkInLng,
+        notes,
+        teacherId,
+        schoolId: (req.schoolId || req.user.schoolId)
+      },
+      include: {
+        student: {
+          include: {
+            user: { select: { firstName: true, lastName: true } },
+            guardianLinks: {
+              include: {
+                guardian: {
+                  include: { user: { select: { email: true, firstName: true } } }
                 }
               }
             }
           }
         }
+      }
+    };
+
+    try {
+      attendance = await prisma.attendance.upsert({
+        where: { classId_studentId_date: { classId, studentId, date: attendanceDate } },
+        ...upsertPayload
       });
     } catch (upsertError) {
-      // P2002 = unique constraint violated by concurrent request (race condition)
-      // P2025 = record not found in update fallback (also race condition)
       if (upsertError.code === 'P2002' || upsertError.code === 'P2025') {
-        // Retry upsert once — the conflicting record now exists so upsert will take the update path
         try {
           attendance = await prisma.attendance.upsert({
-            where: {
-              classId_studentId_date: {
-                classId,
-                studentId,
-                date: attendanceDate
-              }
-            },
-            update: {
-              status,
-              checkInTime: checkInTime ? new Date(checkInTime) : undefined,
-              checkOutTime: checkOutTime ? new Date(checkOutTime) : undefined,
-              checkInMethod,
-              checkInLat,
-              checkInLng,
-              notes,
-              teacherId: teacherId ?? undefined
-            },
-            create: {
-              classId,
-              studentId,
-              date: attendanceDate,
-              status,
-              checkInTime: checkInTime ? new Date(checkInTime) : null,
-              checkOutTime: checkOutTime ? new Date(checkOutTime) : null,
-              checkInMethod: checkInMethod || 'manual',
-              checkInLat,
-              checkInLng,
-              notes,
-              teacherId,
-              schoolId: (req.schoolId || req.user.schoolId)
-            },
-            include: {
-              student: {
-                include: {
-                  user: { select: { firstName: true, lastName: true } },
-                  guardianLinks: {
-                    include: {
-                      guardian: {
-                        include: { user: { select: { email: true, firstName: true } } }
-                      }
-                    }
-                  }
-                }
-              }
-            }
+            where: { classId_studentId_date: { classId, studentId, date: attendanceDate } },
+            ...upsertPayload
           });
         } catch (retryError) {
-          // If the retry also fails with P2002 fall back to a plain update
           if (retryError.code === 'P2002') {
             attendance = await prisma.attendance.update({
-              where: {
-                classId_studentId_date: { classId, studentId, date: attendanceDate }
-              },
+              where: { classId_studentId_date: { classId, studentId, date: attendanceDate } },
               data: {
                 status,
                 checkInTime: checkInTime ? new Date(checkInTime) : undefined,
@@ -186,35 +234,10 @@ async function markAttendance(req, res, next) {
       }
     });
 
-    // Notify parents for absences/late
-    if (['ABSENT', 'LATE'].includes(status) && !attendance.notifiedParent) {
-      const studentName = `${attendance.student.user.firstName} ${attendance.student.user.lastName}`;
-
-      for (const link of attendance.student.guardianLinks) {
-        const guardianEmail = link.guardian.user.email;
-        if (guardianEmail) {
-          await sendAttendanceAlert(guardianEmail, studentName, status, date);
-        }
-      }
-
-      await prisma.attendance.update({
-        where: { id: attendance.id },
-        data: { notifiedParent: true }
-      });
-
-      // Real-time notification via socket
-      const io = getIo();
-      if (io) {
-        for (const link of attendance.student.guardianLinks) {
-          io.to(`user:${link.guardian.userId}`).emit('attendance:alert', {
-            studentName,
-            status,
-            date,
-            classId
-          });
-        }
-      }
-    }
+    // ATT-P1-001 FIX: Notification failure must never propagate to the HTTP response.
+    // Runs after the response-critical upsert+log succeed.
+    // notifyParentsIsolated is fire-and-forget with internal error isolation.
+    notifyParentsIsolated(attendance, status, date, classId).catch(() => {});
 
     return successResponse(res, attendance, 'Attendance marked successfully');
   } catch (error) {
@@ -238,13 +261,10 @@ async function bulkMarkAttendance(req, res, next) {
     const effectiveRole = req.schoolMembership?.role || req.user.role;
 
     // P2-002/P2-003 FIX: Validate classId and all studentIds belong to the caller's school.
-    // Removed dead SUPER_ADMIN bypass — requireSchoolMember already blocks SUPER_ADMIN upstream.
     if (schoolId) {
-      // Validate classId belongs to this school
       const cls = await prisma.class.findFirst({ where: { id: classId, schoolId, deletedAt: null }, select: { id: true } });
       if (!cls) return errorResponse(res, 'Class not found in your school', 403);
 
-      // Validate all studentIds belong to this school
       const studentIds = [...new Set(records.map(r => r.studentId))];
       const validStudents = await prisma.student.findMany({
         where: { id: { in: studentIds }, schoolId, deletedAt: null },
@@ -257,9 +277,14 @@ async function bulkMarkAttendance(req, res, next) {
       }
     }
 
+    // POLICY 02: TEACHER must have TeacherClass assignment.
     let teacherId = null;
     if (effectiveRole === 'TEACHER') {
-      const teacher = await prisma.teacher.findUnique({ where: { userId: req.user.id }, select: { id: true } });
+      const teacher = await resolveTeacherClass(req.user.id, classId);
+      if (!teacher) return errorResponse(res, 'You are not assigned to this class', 403);
+      teacherId = teacher.id;
+    } else if (effectiveRole === 'SCHOOL_ADMIN') {
+      const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id, deletedAt: null }, select: { id: true } });
       teacherId = teacher?.id ?? null;
     }
 
@@ -292,10 +317,20 @@ async function bulkMarkAttendance(req, res, next) {
       )
     );
 
-    const succeeded = results.filter(r => r.status === 'fulfilled').length;
+    const succeeded = results.filter(r => r.status === 'fulfilled').map(r => r.value);
     const failed = results.filter(r => r.status === 'rejected').length;
 
-    return successResponse(res, { succeeded, failed, total: records.length }, 'Bulk attendance marked');
+    // ATT-P2-001 FIX: Send notifications for ABSENT/LATE records after bulk upserts complete.
+    // Fire-and-forget: HTTP response returns before notification processing.
+    // Checks notifiedParent flag for idempotency.
+    const toNotify = succeeded.filter(a => ['ABSENT', 'LATE'].includes(a.status) && !a.notifiedParent);
+    if (toNotify.length > 0) {
+      Promise.allSettled(
+        toNotify.map(att => notifyParentsIsolated(att, att.status, date, classId))
+      ).catch(() => {});
+    }
+
+    return successResponse(res, { succeeded: succeeded.length, failed, total: records.length }, 'Bulk attendance marked');
   } catch (error) {
     next(error);
   }
@@ -303,7 +338,7 @@ async function bulkMarkAttendance(req, res, next) {
 
 async function qrCheckIn(req, res, next) {
   try {
-    const { qrCode, classId } = req.body;
+    const { qrCode, classId, checkInLat, checkInLng } = req.body;
 
     const student = await prisma.student.findUnique({
       where: { qrCode },
@@ -311,8 +346,7 @@ async function qrCheckIn(req, res, next) {
     });
     if (!student) return errorResponse(res, 'Invalid QR code', 404);
 
-    // H-7 FIX: Verify the student belongs to the same school as the caller,
-    // and that the classId also belongs to that school.
+    // H-7 FIX: Verify the student belongs to the same school as the caller.
     const schoolId = req.schoolId || req.user.schoolId;
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     if (effectiveRole !== 'SUPER_ADMIN' && schoolId) {
@@ -324,6 +358,27 @@ async function qrCheckIn(req, res, next) {
         select: { id: true }
       });
       if (!cls) return errorResponse(res, 'Class not found in your school', 404);
+    }
+
+    // POLICY 06: GPS enforcement for self-service (QR) check-in.
+    if (schoolId) {
+      const settings = await prisma.schoolSettings.findUnique({
+        where: { schoolId },
+        select: { requireGpsCheckIn: true }
+      });
+      if (settings?.requireGpsCheckIn) {
+        if (!checkInLat || !checkInLng) {
+          return errorResponse(res, 'GPS coordinates required by school policy', 400);
+        }
+        const lat = Number(checkInLat);
+        const lng = Number(checkInLng);
+        if (isNaN(lat) || lat < -90 || lat > 90) {
+          return errorResponse(res, 'Invalid latitude: must be between -90 and 90', 400);
+        }
+        if (isNaN(lng) || lng < -180 || lng > 180) {
+          return errorResponse(res, 'Invalid longitude: must be between -180 and 180', 400);
+        }
+      }
     }
 
     const today = new Date();
@@ -340,7 +395,9 @@ async function qrCheckIn(req, res, next) {
       update: {
         checkInTime: new Date(),
         checkInMethod: 'qr',
-        status: 'PRESENT'
+        status: 'PRESENT',
+        checkInLat: checkInLat ? Number(checkInLat) : undefined,
+        checkInLng: checkInLng ? Number(checkInLng) : undefined
       },
       create: {
         classId,
@@ -349,9 +406,22 @@ async function qrCheckIn(req, res, next) {
         status: 'PRESENT',
         checkInTime: new Date(),
         checkInMethod: 'qr',
+        checkInLat: checkInLat ? Number(checkInLat) : null,
+        checkInLng: checkInLng ? Number(checkInLng) : null,
         schoolId: student.schoolId
       }
     });
+
+    // ATT-P2-002 related: log QR check-in creation
+    await prisma.attendanceLog.create({
+      data: {
+        attendanceId: attendance.id,
+        action: 'created',
+        newStatus: 'PRESENT',
+        performedBy: req.user.id,
+        notes: 'QR check-in'
+      }
+    }).catch(err => logger.warn(`[attendance] qrCheckIn log failed: ${err.message}`));
 
     return successResponse(res, {
       attendance,
@@ -371,6 +441,8 @@ async function getClassAttendance(req, res, next) {
     const { date, startDate, endDate, month, status } = req.query;
 
     // M-2 FIX: Verify classId belongs to the caller's school.
+    // Read access is available to any school member (not restricted by TeacherClass).
+    // Teachers may read attendance for any class in the school to support reporting.
     const schoolId = req.schoolId || req.user.schoolId;
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     if (effectiveRole !== 'SUPER_ADMIN' && schoolId) {
@@ -381,7 +453,8 @@ async function getClassAttendance(req, res, next) {
       if (!cls) return errorResponse(res, 'Class not found in your school', 404);
     }
 
-    const where = { classId };
+    // ATT-P2-002: Exclude soft-deleted records from reads.
+    const where = { classId, deletedAt: null };
 
     if (date) {
       const d = new Date(date);
@@ -424,7 +497,6 @@ async function getStudentAttendance(req, res, next) {
     const { skip, ...pagination } = getPagination(page, limit);
 
     // H-4 FIX: Students can only view their own attendance records.
-    // Guardians can only view their linked students' records.
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     if (effectiveRole === 'STUDENT') {
       const myStudent = await prisma.student.findFirst({
@@ -445,22 +517,22 @@ async function getStudentAttendance(req, res, next) {
       }
     }
 
-    const where = { studentId };
-    if (classId) where.classId = classId;
+    // ATT-P2-002: Exclude soft-deleted records.
+    const baseWhere = { studentId, deletedAt: null };
+    if (classId) baseWhere.classId = classId;
     if (month) {
-      // month = 'YYYY-MM' — filter to that calendar month
       const [y, m] = month.split('-').map(Number);
-      where.date = {
+      baseWhere.date = {
         gte: new Date(y, m - 1, 1),
         lt:  new Date(y, m, 1),
       };
     } else if (startDate && endDate) {
-      where.date = { gte: new Date(startDate), lte: new Date(endDate) };
+      baseWhere.date = { gte: new Date(startDate), lte: new Date(endDate) };
     }
 
     const [records, total] = await Promise.all([
       prisma.attendance.findMany({
-        where,
+        where: baseWhere,
         include: {
           class: { select: { id: true, name: true } }
         },
@@ -468,19 +540,37 @@ async function getStudentAttendance(req, res, next) {
         skip,
         take: pagination.limit
       }),
-      prisma.attendance.count({ where })
+      prisma.attendance.count({ where: baseWhere })
     ]);
 
-    // Calculate stats
+    // ATT-P2-003 FIX: Compute stats from a groupBy over the full dataset, NOT
+    // from the paginated page. This ensures statistics always reflect all records
+    // regardless of which page is being viewed.
+    const statusCounts = await prisma.attendance.groupBy({
+      by: ['status'],
+      where: { ...baseWhere, deletedAt: null },
+      _count: { status: true }
+    });
+
+    // POLICY 03: EXCUSED excluded from denominator.
+    // POLICY 04: LEFT_EARLY counted as attended.
+    // Comment: EXCUSED excluded from denominator per POLICY 03; LEFT_EARLY counted as attended per POLICY 04.
+    const countFor = (s) => statusCounts.find(r => r.status === s)?._count.status || 0;
+    const present = countFor('PRESENT') + countFor('LEFT_EARLY');
+    const absent  = countFor('ABSENT');
+    const late    = countFor('LATE');
+    const excused = countFor('EXCUSED');
+    const eligibleTotal = total - excused;
+    const percentage = eligibleTotal > 0 ? Math.round((present / eligibleTotal) * 100) : 0;
+
     const stats = {
       total,
-      present: records.filter(r => r.status === 'PRESENT').length,
-      absent: records.filter(r => r.status === 'ABSENT').length,
-      late: records.filter(r => r.status === 'LATE').length,
-      excused: records.filter(r => r.status === 'EXCUSED').length,
-      percentage: total > 0
-        ? Math.round((records.filter(r => r.status === 'PRESENT').length / total) * 100)
-        : 0
+      present,
+      absent,
+      late,
+      excused,
+      leftEarly: countFor('LEFT_EARLY'),
+      percentage
     };
 
     return paginatedResponse(res, { records, stats }, buildPaginationMeta(total, pagination.page, pagination.limit));
@@ -495,13 +585,14 @@ async function getAttendanceAnalytics(req, res, next) {
     const schoolId = (req.schoolId || req.user.schoolId);
 
     const where = {};
-    if (classId) where.classId = classId;
-    // NF-7 FIX: Use effectiveRole for SUPER_ADMIN bypass check.
     const effectiveRoleAnalytics = req.schoolMembership?.role || req.user.role;
     if (schoolId && effectiveRoleAnalytics !== 'SUPER_ADMIN') where.schoolId = schoolId;
+    if (classId) where.classId = classId;
     if (startDate && endDate) {
       where.date = { gte: new Date(startDate), lte: new Date(endDate) };
     }
+    // ATT-P2-002: Exclude soft-deleted records.
+    where.deletedAt = null;
 
     const records = await prisma.attendance.groupBy({
       by: ['status', 'date'],
@@ -518,14 +609,23 @@ async function getAttendanceAnalytics(req, res, next) {
       heatmap[dateKey][r.status] = r._count.status;
     });
 
-    // Overall stats
+    // Overall stats grouped by status
     const totals = await prisma.attendance.groupBy({
       by: ['status'],
       where,
       _count: { status: true }
     });
 
-    return successResponse(res, { heatmap, totals }, 'Analytics fetched');
+    // POLICY 03 + POLICY 04 compliant summary
+    // Comment: EXCUSED excluded from denominator per POLICY 03; LEFT_EARLY counted as attended per POLICY 04.
+    const countFor = (s) => totals.find(r => r.status === s)?._count.status || 0;
+    const totalAll = totals.reduce((sum, r) => sum + r._count.status, 0);
+    const present  = countFor('PRESENT') + countFor('LEFT_EARLY');
+    const excused  = countFor('EXCUSED');
+    const eligibleTotal = totalAll - excused;
+    const percentage = eligibleTotal > 0 ? Math.round((present / eligibleTotal) * 100) : 0;
+
+    return successResponse(res, { heatmap, totals, summary: { total: totalAll, present, excused, percentage } }, 'Analytics fetched');
   } catch (error) {
     next(error);
   }
@@ -536,24 +636,25 @@ async function updateAttendance(req, res, next) {
     const { id } = req.params;
     const { status, notes, checkInTime, checkOutTime } = req.body;
 
-    const existing = await prisma.attendance.findUnique({
-      where: { id },
+    // ATT-P2-002: Exclude soft-deleted records.
+    const existing = await prisma.attendance.findFirst({
+      where: { id, deletedAt: null },
       include: { teacher: true }
     });
     if (!existing) return errorResponse(res, 'Attendance record not found', 404);
 
-    // H-3 FIX: School isolation check — verify the record belongs to the caller's school.
+    // H-3 FIX: School isolation check.
     const schoolId = req.schoolId || req.user.schoolId;
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     if (effectiveRole !== 'SUPER_ADMIN' && schoolId && existing.schoolId && existing.schoolId !== schoolId) {
       return errorResponse(res, 'Access denied to this school\'s attendance record', 403);
     }
 
-    // Role-based ownership: teacher can only update their own records
+    // POLICY 02: TEACHER must own the record AND be assigned to the class.
     if (effectiveRole === 'TEACHER') {
-      const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id } });
+      const teacher = await resolveTeacherClass(req.user.id, existing.classId);
       if (!teacher || existing.teacherId !== teacher.id) {
-        return errorResponse(res, 'You can only update your own attendance records', 403);
+        return errorResponse(res, 'You can only update your own attendance records for assigned classes', 403);
       }
     }
 
@@ -575,9 +676,19 @@ async function updateAttendance(req, res, next) {
         previousStatus: existing.status,
         newStatus: status,
         performedBy: req.user.id,
-        notes: `Updated by ${req.user.role}`
+        notes: `Updated by ${effectiveRole}`
       }
     });
+
+    // C2: If status changes to ABSENT/LATE, trigger notification with isolation.
+    if (['ABSENT', 'LATE'].includes(status) && !existing.notifiedParent) {
+      notifyParentsIsolated(
+        { id: updated.id, studentId: updated.studentId, notifiedParent: updated.notifiedParent },
+        status,
+        updated.date,
+        updated.classId
+      ).catch(() => {});
+    }
 
     return successResponse(res, updated, 'Attendance updated');
   } catch (error) { next(error); }
@@ -586,26 +697,44 @@ async function updateAttendance(req, res, next) {
 async function deleteAttendance(req, res, next) {
   try {
     const { id } = req.params;
+    const { reason } = req.body || {};
 
-    const existing = await prisma.attendance.findUnique({ where: { id } });
+    // ATT-P2-002: Exclude soft-deleted records.
+    const existing = await prisma.attendance.findFirst({ where: { id, deletedAt: null } });
     if (!existing) return errorResponse(res, 'Attendance record not found', 404);
 
-    // H-3 FIX: School isolation — verify record belongs to caller's school.
+    // H-3 FIX: School isolation.
     const schoolId = req.schoolId || req.user.schoolId;
     const effectiveRole = req.schoolMembership?.role || req.user.role;
     if (effectiveRole !== 'SUPER_ADMIN' && schoolId && existing.schoolId && existing.schoolId !== schoolId) {
       return errorResponse(res, 'Access denied to this school\'s attendance record', 403);
     }
 
-    // Role-based ownership: teacher can only delete their own records
+    // POLICY 02: TEACHER must own the record AND be assigned to the class.
     if (effectiveRole === 'TEACHER') {
-      const teacher = await prisma.teacher.findFirst({ where: { userId: req.user.id } });
+      const teacher = await resolveTeacherClass(req.user.id, existing.classId);
       if (!teacher || existing.teacherId !== teacher.id) {
-        return errorResponse(res, 'You can only delete your own attendance records', 403);
+        return errorResponse(res, 'You can only delete your own attendance records for assigned classes', 403);
       }
     }
 
-    await prisma.attendance.delete({ where: { id } });
+    // ATT-P2-002 FIX: Soft delete + AttendanceLog in a transaction.
+    await prisma.$transaction([
+      prisma.attendanceLog.create({
+        data: {
+          attendanceId: id,
+          action: 'deleted',
+          previousStatus: existing.status,
+          newStatus: null,
+          performedBy: req.user.id,
+          notes: reason || null
+        }
+      }),
+      prisma.attendance.update({
+        where: { id },
+        data: { deletedAt: new Date() }
+      })
+    ]);
 
     return successResponse(res, null, 'Attendance record deleted');
   } catch (error) { next(error); }
@@ -625,9 +754,9 @@ async function getAttendanceReport(req, res, next) {
     if (startDate && endDate) {
       where.date = { gte: new Date(startDate), lte: new Date(endDate) };
     }
+    // ATT-P2-002: Exclude soft-deleted records.
+    where.deletedAt = null;
 
-    // For students — only their own records
-    // NF-7 FIX: Use effectiveRole so MEMBER users with STUDENT membership are correctly scoped.
     const effectiveRoleReport = req.schoolMembership?.role || req.user.role;
     if (effectiveRoleReport === 'STUDENT') {
       const student = await prisma.student.findFirst({ where: { userId: req.user.id } });
@@ -635,8 +764,6 @@ async function getAttendanceReport(req, res, next) {
       where.studentId = student.id;
     }
 
-    // For guardians — only linked students
-    // NF-7 FIX: Use effectiveRole for guardian check too.
     if (effectiveRoleReport === 'GUARDIAN') {
       const guardian = await prisma.guardian.findFirst({
         where: { userId: req.user.id },
@@ -659,18 +786,19 @@ async function getAttendanceReport(req, res, next) {
       orderBy: [{ date: 'desc' }, { student: { user: { firstName: 'asc' } } }]
     });
 
-    // Summary stats
-    const summary = {
-      total: records.length,
-      present: records.filter(r => r.status === 'PRESENT').length,
-      absent: records.filter(r => r.status === 'ABSENT').length,
-      late: records.filter(r => r.status === 'LATE').length,
-      excused: records.filter(r => r.status === 'EXCUSED').length,
-      leftEarly: records.filter(r => r.status === 'LEFT_EARLY').length,
-    };
-    summary.percentage = summary.total > 0
-      ? Math.round((summary.present / summary.total) * 100)
-      : 0;
+    // POLICY 03 + POLICY 04 compliant summary
+    // Comment: EXCUSED excluded from denominator per POLICY 03; LEFT_EARLY counted as attended per POLICY 04.
+    const countBy = (s) => records.filter(r => r.status === s).length;
+    const present   = countBy('PRESENT') + countBy('LEFT_EARLY');
+    const absent    = countBy('ABSENT');
+    const late      = countBy('LATE');
+    const excused   = countBy('EXCUSED');
+    const leftEarly = countBy('LEFT_EARLY');
+    const total     = records.length;
+    const eligibleTotal = total - excused;
+    const percentage = eligibleTotal > 0 ? Math.round((present / eligibleTotal) * 100) : 0;
+
+    const summary = { total, present, absent, late, excused, leftEarly, percentage };
 
     return successResponse(res, { records, summary }, 'Attendance report fetched');
   } catch (error) { next(error); }

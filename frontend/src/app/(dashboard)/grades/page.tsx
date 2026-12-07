@@ -313,26 +313,38 @@ export default function GradesPage() {
     if (!bulkTitle.trim()) return toast({ title: 'Enter an assessment title', variant: 'destructive' })
     const entries = Object.entries(bulkScores).filter(([, v]) => v !== '')
     if (!entries.length) return toast({ title: 'Enter at least one score', variant: 'destructive' })
+    // GRD-P2-002 FIX: Use bulk endpoint instead of Promise.all loop of individual POSTs.
+    // This runs as a single DB transaction; partial failures are reported per-record when
+    // the backend returns them, or as a general error if the whole transaction fails.
     try {
-      await Promise.all(
-        entries.map(([sid, score]) =>
-          api.post('/grades', {
-            studentId: sid,
-            classId: selectedClassId,
-            title: bulkTitle,
-            type: bulkType,
-            score: parseFloat(score),
-            maxScore: parseFloat(bulkMaxScore),
-          })
-        )
-      )
+      const response = await api.post('/grades/bulk', {
+        classId: selectedClassId,
+        title: bulkTitle,
+        type: bulkType,
+        maxScore: parseFloat(bulkMaxScore),
+        grades: entries.map(([studentId, score]) => ({
+          studentId,
+          score: parseFloat(score),
+        })),
+      })
       queryClient.invalidateQueries({ queryKey: ['grades-class', selectedClassId] })
-      toast({ title: `Saved ${entries.length} grades` })
+      const count = response.data?.data?.count ?? entries.length
+      toast({ title: `Saved ${count} grade${count !== 1 ? 's' : ''}` })
       setBulkScores({})
       setBulkTitle('')
       setShowBulkEntry(false)
     } catch (e: any) {
-      toast({ title: 'Bulk save failed', description: e.response?.data?.message, variant: 'destructive' })
+      // Surface per-record errors if the backend returns them, otherwise show a general message.
+      const errors: Array<{ studentId: string; error: string }> = e.response?.data?.data?.errors
+      if (errors && errors.length > 0) {
+        toast({
+          title: `Bulk save failed for ${errors.length} student(s)`,
+          description: errors.map(err => err.error).join('; '),
+          variant: 'destructive',
+        })
+      } else {
+        toast({ title: 'Bulk save failed', description: e.response?.data?.message, variant: 'destructive' })
+      }
     }
   }
 

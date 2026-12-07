@@ -308,6 +308,17 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // paths, production mount refusal, real-time emit verification).
   'src/tests/unit/school-liveclass-guards.test.js',
   'src/tests/unit/e2e-send-dm.test.js',
+  // ATT-GRADES-REMED: Attendance remediation unit tests — SAFE
+  // Justification: Pure unit tests. All Prisma, email, socket, and logger calls
+  // are mocked. No DB, no network. Tests ATT-P1-001, ATT-P2-001, ATT-P2-002,
+  // ATT-P2-003, POLICY 02 (TeacherClass), and POLICY 06 (GPS).
+  'src/tests/attendance-remediation.test.js',
+  // ATT-GRADES-REMED: Grades remediation unit tests — SAFE
+  // Justification: Pure unit tests. All Prisma calls are mocked. No DB, no network.
+  // Tests GRD-P2-001, GRD-P2-002, GRD-P3-001 (configurable grading scale),
+  // updateGrade validation, bulkCreateGrades transaction rollback, and
+  // historical letterGrade stability (POLICY 01 point 7).
+  'src/tests/grades-remediation.test.js',
   // AUTH-021: backup-code atomic consumption concurrency tests — requires
   // AUTH021_TEST_DATABASE_URL (halqa_test on 127.0.0.1:3307).
   // Self-skipping suite when the test MariaDB is unavailable.
@@ -328,6 +339,11 @@ const SAFE_UNIT_TESTS = Object.freeze([
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
+  // ATT-GRADES-REMED: Attendance & Grades integration tests — DESTRUCTIVE
+  // Justification: Requires halqa_test database on 127.0.0.1:3307.
+  // Self-skipping when test DB unavailable. Uses real Prisma client and DB
+  // for soft-delete, bulk mark, concurrent upsert, and stats groupBy proofs.
+  'src/tests/integration/attendance-grades.integration.test.js',
   'src/tests/def001-def002-real-db.test.js',
   'src/tests/def005-mute-real-db.test.js',
   'src/tests/google-auth.test.js',

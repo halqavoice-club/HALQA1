@@ -115,6 +115,12 @@ beforeEach(() => {
   if (!prisma.schoolMembership.findFirst)  prisma.schoolMembership.findFirst  = jest.fn().mockResolvedValue(null);
   if (!prisma.schoolMembership.findUnique) prisma.schoolMembership.findUnique = jest.fn().mockResolvedValue(null);
   if (!prisma.auditLog) prisma.auditLog = { create: jest.fn().mockResolvedValue({}) };
+  // SchoolSettings — required by POLICY 06 GPS check in qrCheckIn controller
+  if (!prisma.schoolSettings) prisma.schoolSettings = {};
+  prisma.schoolSettings.findUnique = jest.fn().mockResolvedValue({ requireGpsCheckIn: false });
+  // AttendanceLog — required by qrCheckIn controller to log the check-in
+  if (!prisma.attendanceLog) prisma.attendanceLog = {};
+  prisma.attendanceLog.create = jest.fn().mockResolvedValue({});
 });
 
 // ═════════════════════════════════════════════════════════════════════════════

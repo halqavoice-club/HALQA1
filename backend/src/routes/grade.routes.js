@@ -34,8 +34,15 @@ router.post('/bulk', ...eduStaff,
 router.get('/student/:studentId', ...eduMember, ctrl.getStudentGrades);
 router.get('/class/:classId',     ...eduMember, ctrl.getClassGrades);
 
+// D2: GRD-P3-001 — updateGrade route validation: score >= 0, maxScore >= 1, weight > 0
 router.put('/:id',
   ...eduStaff,
+  [
+    body('score').optional().isFloat({ min: 0 }).withMessage('score must be >= 0'),
+    body('maxScore').optional().isFloat({ min: 1 }).withMessage('maxScore must be >= 1'),
+    body('weight').optional().isFloat({ min: 0.0001 }).withMessage('weight must be > 0')
+  ],
+  validate,
   auditLog('UPDATE', 'grades'),
   ctrl.updateGrade
 );
