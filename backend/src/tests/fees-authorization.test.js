@@ -661,4 +661,100 @@ describe('FEE-P1-003: school scoping on pay / waive / delete / checkout', () => 
 
     expect(res.status).toBe(404);
   });
+
+  // Finding 8: Student self-payment is intentionally blocked.
+  // Awaits explicit product-owner approval before enabling.
+  test('checkout: student (not admin, not guardian) → 403 (self-payment pinned)', async () => {
+    setUser('student');
+    // Fee belongs to a different student so no guardian overlap
+    const FEE_OTHER = {
+      id: 'fee-other', schoolId: SCHOOL_A, studentId: 'stu-99', status: 'PENDING',
+      amount: 50, deletedAt: null,
+      student: {
+        user: { firstName: 'Other', lastName: 'Kid' },
+        guardianLinks: [],  // no guardian link to u-student
+      },
+    };
+    prisma.feeRecord.findFirst.mockResolvedValue(FEE_OTHER);
+
+    const res = await request(app)
+      .post('/api/v1/fees/fee-other/checkout')
+      .set('x-school-id', SCHOOL_A)
+      .set('Authorization', `Bearer ${tokenFor('student')}`);
+
+    expect(res.status).toBe(403);
+  });
+});
+
+// ─── FEE-P1-002 / Finding 5 — WAIVED deletion guard ────────────────────────
+describe('FEE-P1-002 / Finding 5: WAIVED fee deletion blocked', () => {
+  let app;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    app = buildApp();
+  });
+
+  test('DELETE /fees/:id on WAIVED fee → 400', async () => {
+    setUser('admin');
+    prisma.feeRecord.findFirst.mockResolvedValue({
+      id: 'fee-waived', schoolId: SCHOOL_A, studentId: 'stu-1',
+      status: 'WAIVED', deletedAt: null, stripeSessionId: null,
+    });
+
+    const res = await request(app)
+      .delete('/api/v1/fees/fee-waived')
+      .set('x-school-id', SCHOOL_A)
+      .set('Authorization', `Bearer ${tokenFor('admin')}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/waived/i);
+    // Waiver history not destroyed — no delete call
+    expect(prisma.feeRecord.update).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Finding 2 / open-session guard ─────────────────────────────────────────
+describe('Finding 2: open Stripe session blocks deletion', () => {
+  let app;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    app = buildApp();
+  });
+
+  test('DELETE /fees/:id when stripeSessionId is set (open checkout) → 409', async () => {
+    setUser('admin');
+    prisma.feeRecord.findFirst.mockResolvedValue({
+      id: 'fee-open', schoolId: SCHOOL_A, studentId: 'stu-1',
+      status: 'PENDING', deletedAt: null,
+      stripeSessionId: 'cs_live_abc123',  // session persisted at checkout creation
+    });
+
+    const res = await request(app)
+      .delete('/api/v1/fees/fee-open')
+      .set('x-school-id', SCHOOL_A)
+      .set('Authorization', `Bearer ${tokenFor('admin')}`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(/checkout session/i);
+    expect(prisma.feeRecord.update).not.toHaveBeenCalled();
+  });
+
+  test('DELETE /fees/:id when stripeSessionId is null (no open session) → 200', async () => {
+    setUser('admin');
+    prisma.feeRecord.findFirst.mockResolvedValue({
+      id: 'fee-no-session', schoolId: SCHOOL_A, studentId: 'stu-1',
+      status: 'PENDING', deletedAt: null, stripeSessionId: null,
+    });
+    prisma.feeRecord.update.mockResolvedValue({ id: 'fee-no-session', deletedAt: new Date() });
+
+    const res = await request(app)
+      .delete('/api/v1/fees/fee-no-session')
+      .set('x-school-id', SCHOOL_A)
+      .set('Authorization', `Bearer ${tokenFor('admin')}`);
+
+    expect(res.status).toBe(200);
+    expect(prisma.feeRecord.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ deletedAt: expect.any(Date) }) })
+    );
+  });
 });

@@ -314,6 +314,16 @@ router.post('/:id/checkout', ...eduMember, async (req, res, next) => {
       expires_at: Math.floor(Date.now() / 1000) + 1800
     });
 
+    // FEE-P0-SEC-001 / Finding 2: persist the Stripe session ID to the fee record
+    // immediately so the DELETE guard (if (fee.stripeSessionId)) is effective
+    // during the 30-minute in-flight window. Without this the guard was a no-op
+    // because stripeSessionId was only written at webhook time (after payment).
+    // The @unique constraint on stripeSessionId prevents double-booking.
+    await prisma.feeRecord.update({
+      where: { id: fee.id },
+      data:  { stripeSessionId: session.id }
+    });
+
     return successResponse(res, {
       sessionId:   session.id,
       checkoutUrl: session.url,
