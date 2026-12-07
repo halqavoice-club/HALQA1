@@ -272,3 +272,95 @@ describe('FEE-P0-SEC-001: normal JSON API routes unaffected', () => {
     expect(res.body.summary).toBeDefined();
   });
 });
+
+// ─── TEST D: checkout.session.expired clears stripeSessionId (FU-1 fix) ──────
+describe('FEE-P0-SEC-001: checkout.session.expired clears stripeSessionId', () => {
+  const stripe = new (require('stripe'))(process.env.STRIPE_SECRET_KEY, { apiVersion: '2024-11-20.acacia' });
+
+  function makeExpiredSessionEvent({ feeId = 'fee-1', sessionId = 'cs_expired_test' } = {}) {
+    return JSON.stringify({
+      id: 'evt_expired_test',
+      object: 'event',
+      type: 'checkout.session.expired',
+      data: {
+        object: {
+          id: sessionId,
+          object: 'checkout.session',
+          payment_status: 'unpaid',
+          metadata: { type: 'fee_payment', feeId },
+        },
+      },
+    });
+  }
+
+  beforeEach(() => jest.clearAllMocks());
+
+  test('expired fee_payment session → 200 and stripeSessionId cleared on fee', async () => {
+    prisma.feeRecord.updateMany.mockResolvedValue({ count: 1 });
+
+    const payload = makeExpiredSessionEvent();
+    const header  = stripe.webhooks.generateTestHeaderString({
+      payload, secret: TEST_WEBHOOK_SECRET,
+    });
+
+    const res = await request(app)
+      .post('/api/v1/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('stripe-signature', header)
+      .send(payload);
+
+    expect(res.status).toBe(200);
+    expect(prisma.feeRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 'fee-1', stripeSessionId: 'cs_expired_test' },
+      data:  { stripeSessionId: null },
+    });
+  });
+
+  test('expired session with no matching fee row → 200, no error (idempotent)', async () => {
+    prisma.feeRecord.updateMany.mockResolvedValue({ count: 0 });
+
+    const payload = makeExpiredSessionEvent({ feeId: 'fee-already-paid' });
+    const header  = stripe.webhooks.generateTestHeaderString({
+      payload, secret: TEST_WEBHOOK_SECRET,
+    });
+
+    const res = await request(app)
+      .post('/api/v1/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('stripe-signature', header)
+      .send(payload);
+
+    expect(res.status).toBe(200);
+    // updateMany called but matched 0 rows — no error, correct acknowledgement
+    expect(prisma.feeRecord.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  test('expired non-fee session (coin purchase) → 200, fee record untouched', async () => {
+    const payload = JSON.stringify({
+      id: 'evt_coin_expired',
+      object: 'event',
+      type: 'checkout.session.expired',
+      data: {
+        object: {
+          id: 'cs_coins_expired',
+          object: 'checkout.session',
+          payment_status: 'unpaid',
+          metadata: { type: 'coin_purchase', userId: 'u-1', packageId: 'pkg-gold' },
+        },
+      },
+    });
+    const header = stripe.webhooks.generateTestHeaderString({
+      payload, secret: TEST_WEBHOOK_SECRET,
+    });
+
+    const res = await request(app)
+      .post('/api/v1/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('stripe-signature', header)
+      .send(payload);
+
+    expect(res.status).toBe(200);
+    // Non-fee session: feeRecord must not be touched
+    expect(prisma.feeRecord.updateMany).not.toHaveBeenCalled();
+  });
+});

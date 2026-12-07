@@ -463,6 +463,42 @@ async function handleWebhook(req, res) {
     return res.json({ received: true });
   }
 
+  // ── Handle checkout.session.expired (FU-1 fix) ───────────────────────────
+  // When a Stripe checkout session expires (30 min without payment), clear the
+  // stripeSessionId from the fee record so the admin can delete the fee.
+  // Without this, the DELETE guard (if fee.stripeSessionId → 409) blocks
+  // deletion permanently even though no money was captured.
+  //
+  // Safety: uses updateMany with { id: feeId, stripeSessionId: session.id }
+  // so only the exact fee that opened this session is affected.
+  // Idempotent: if the session ID is already null (e.g. from a concurrent
+  // completed payment), updateMany matches 0 rows — no harm done.
+  // Does NOT touch fees that were paid (stripeSessionId would have been set
+  // to the same value by the completed webhook, but status is PAID — the
+  // updateMany clears the session ID which is harmless post-payment).
+  if (event.type === 'checkout.session.expired') {
+    const session = event.data.object;
+    if (session.metadata?.type === 'fee_payment' && session.metadata?.feeId) {
+      const feeId = session.metadata.feeId;
+      try {
+        const result = await prisma.feeRecord.updateMany({
+          where: { id: feeId, stripeSessionId: session.id },
+          data:  { stripeSessionId: null }
+        });
+        if (result.count > 0) {
+          logger.info(`[stripe] Cleared stripeSessionId on fee ${feeId} — checkout session ${session.id} expired`);
+        } else {
+          logger.info(`[stripe] checkout.session.expired for fee ${feeId} — no matching row to clear (already paid or cleared)`);
+        }
+      } catch (expErr) {
+        logger.error(`[stripe] Failed to clear stripeSessionId on fee ${feeId}: ${expErr.message}`);
+        // Return 500 so Stripe retries — this is a recoverable error
+        return res.status(500).json({ error: 'Database error — will retry' });
+      }
+    }
+    return res.json({ received: true });
+  }
+
   // Acknowledge all other event types
   return res.json({ received: true });
 }
