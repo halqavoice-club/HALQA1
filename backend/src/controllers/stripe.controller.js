@@ -189,17 +189,58 @@ async function handleWebhook(req, res) {
           return res.json({ received: true });
         }
 
-        // ── Update fee record with stripeSessionId (P2002 = already processed) ──
+        // ── Update fee record — handles live fees and soft-deleted (resurrection) ──
+        // Finding 2: a genuine successful payment must never be invisible.
+        // If the fee was soft-deleted after the checkout session was created, we
+        // restore it atomically in the same transaction that marks it PAID.
+        // Three-layer idempotency is preserved: DB-first → Redis → P2002.
         try {
-          await prisma.feeRecord.update({
-            where: { id: feeId },
-            data:  {
-              status:          'PAID',
-              paidAt:          new Date(),
-              stripeSessionId: session.id,
-              notes:           `Paid via Stripe session ${session.id}`
-            }
-          });
+          // Load the fee (regardless of deletedAt) to determine its current state.
+          const feeToUpdate = await prisma.feeRecord.findFirst({
+            where: { id: feeId }
+          }).catch(() => null);
+
+          if (!feeToUpdate) {
+            // Fee record doesn't exist at all — log and acknowledge (nothing to reconcile).
+            logger.error(`[stripe] Fee ${feeId} not found in DB for session ${session.id} — cannot reconcile`);
+            return res.json({ received: true });
+          }
+
+          const restorationTimestamp = new Date().toISOString();
+          const wasDeleted = feeToUpdate.deletedAt !== null && feeToUpdate.deletedAt !== undefined;
+
+          if (wasDeleted) {
+            // Fee was soft-deleted after the checkout was created.
+            // Restore it and mark PAID atomically. The captured money must be reconciled.
+            // Finding 2: restore-and-pay path — atomic $transaction preserves financial integrity.
+            await prisma.$transaction(async (tx) => {
+              await tx.feeRecord.update({
+                where: { id: feeId },
+                data:  {
+                  deletedAt:       null,   // restore visibility
+                  status:          'PAID',
+                  paidAt:          new Date(),
+                  stripeSessionId: session.id,
+                  notes:           [
+                    feeToUpdate.notes,
+                    `[webhook-restored ${restorationTimestamp}] Fee restored from soft-delete and marked PAID by completed Stripe session ${session.id}`
+                  ].filter(Boolean).join('\n')
+                }
+              });
+            });
+            logger.warn(`[stripe] Fee ${feeId} was soft-deleted — restored and marked PAID (session ${session.id})`);
+          } else {
+            // Fee is live — normal update path (existing three-layer idempotency preserved).
+            await prisma.feeRecord.update({
+              where: { id: feeId },
+              data:  {
+                status:          'PAID',
+                paidAt:          new Date(),
+                stripeSessionId: session.id,
+                notes:           `Paid via Stripe session ${session.id}`
+              }
+            });
+          }
         } catch (updateErr) {
           // P2002 = unique constraint on stripeSessionId — concurrent webhook already processed it
           if (updateErr.code === 'P2002') {
@@ -419,6 +460,42 @@ async function handleWebhook(req, res) {
     }
 
     logger.info(`[stripe:dispute] Transaction ${tx.id} (user ${tx.userId}) flagged as DISPUTED`);
+    return res.json({ received: true });
+  }
+
+  // ── Handle checkout.session.expired (FU-1 fix) ───────────────────────────
+  // When a Stripe checkout session expires (30 min without payment), clear the
+  // stripeSessionId from the fee record so the admin can delete the fee.
+  // Without this, the DELETE guard (if fee.stripeSessionId → 409) blocks
+  // deletion permanently even though no money was captured.
+  //
+  // Safety: uses updateMany with { id: feeId, stripeSessionId: session.id }
+  // so only the exact fee that opened this session is affected.
+  // Idempotent: if the session ID is already null (e.g. from a concurrent
+  // completed payment), updateMany matches 0 rows — no harm done.
+  // Does NOT touch fees that were paid (stripeSessionId would have been set
+  // to the same value by the completed webhook, but status is PAID — the
+  // updateMany clears the session ID which is harmless post-payment).
+  if (event.type === 'checkout.session.expired') {
+    const session = event.data.object;
+    if (session.metadata?.type === 'fee_payment' && session.metadata?.feeId) {
+      const feeId = session.metadata.feeId;
+      try {
+        const result = await prisma.feeRecord.updateMany({
+          where: { id: feeId, stripeSessionId: session.id },
+          data:  { stripeSessionId: null }
+        });
+        if (result.count > 0) {
+          logger.info(`[stripe] Cleared stripeSessionId on fee ${feeId} — checkout session ${session.id} expired`);
+        } else {
+          logger.info(`[stripe] checkout.session.expired for fee ${feeId} — no matching row to clear (already paid or cleared)`);
+        }
+      } catch (expErr) {
+        logger.error(`[stripe] Failed to clear stripeSessionId on fee ${feeId}: ${expErr.message}`);
+        // Return 500 so Stripe retries — this is a recoverable error
+        return res.status(500).json({ error: 'Database error — will retry' });
+      }
+    }
     return res.json({ received: true });
   }
 

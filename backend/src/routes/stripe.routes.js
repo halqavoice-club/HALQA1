@@ -5,18 +5,19 @@
  * New file — does NOT modify wallet.routes.js
  */
 const router = require('express').Router();
-const express = require('express');
 const { body } = require('express-validator');
 const validate = require('../middleware/validate');
 const { authenticate } = require('../middleware/auth.middleware');
 const { createCheckoutSession, handleWebhook } = require('../controllers/stripe.controller');
 
-// ─── Webhook — MUST use raw body (before any JSON parsing) ───────────────────
-// Stripe signature verification requires the raw Buffer, not parsed JSON.
-// express.raw() is applied ONLY to this route.
+// ─── Webhook — raw body is captured at the app level (app.js) ────────────────
+// Finding 9: the router-level express.raw() that was here has been removed.
+// app.js registers express.raw({ type: () => true }) scoped to /api/v1/stripe/webhook
+// BEFORE the global express.json(), so the Buffer reaches signature verification
+// correctly regardless of proxy content-type rewrites (Finding 11).
+// Do NOT add a parser here — the app-level mount is the single source of truth.
 router.post(
   '/webhook',
-  express.raw({ type: 'application/json' }),
   handleWebhook
 );
 
