@@ -94,8 +94,13 @@ async function resolveStudentScoped(req, res, studentId) {
     }
   }
   if (effectiveRole === 'GUARDIAN') {
+    // Reviewer finding R1: include deletedAt:null on the guardian itself so a
+    // soft-deleted guardian cannot access student records via a stale link row.
     const link = await prisma.guardianStudent.findFirst({
-      where: { guardian: { userId: req.user.id }, studentId }
+      where: {
+        guardian: { userId: req.user.id, deletedAt: null },
+        studentId
+      }
     });
     if (!link) {
       res.status(403).json({ success: false, message: 'Access denied — not your linked student' });

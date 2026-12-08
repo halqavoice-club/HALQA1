@@ -304,8 +304,9 @@ describe('SEC-003: unlinkStudent cross-school rejection', () => {
   test('guardian in same school → delete succeeds', async () => {
     setupUser('u-admin2', 'MEMBER', SCHOOL_A);
     setupMembership('u-admin2', SCHOOL_A, 'SCHOOL_ADMIN');
-    // guardian found in same school
+    // R2 fix: unlinkStudent now validates both guardian AND student sides (Promise.all)
     prisma.guardian.findFirst.mockResolvedValue({ id: 'grd-a', schoolId: SCHOOL_A });
+    prisma.student.findFirst.mockResolvedValue({ id: 'stu-a', schoolId: SCHOOL_A });
     prisma.guardianStudent.delete.mockResolvedValue({});
 
     const res = await request(app)
