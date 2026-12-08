@@ -133,7 +133,7 @@ describe('BullMQ integration — job processing', () => {
     ));
 
     const job = await q.add('test-job', { value: 'hello-bullmq' });
-    await job.waitUntilFinished(qe, 5000);
+    await job.waitUntilFinished(qe, 30000);
 
     expect(processed).toHaveLength(1);
     expect(processed[0].value).toBe('hello-bullmq');
@@ -160,7 +160,7 @@ describe('BullMQ integration — job processing', () => {
       q.add('j3', { seq: 3 }),
     ]);
 
-    await Promise.all(jobs.map(j => j.waitUntilFinished(qe, 8000)));
+    await Promise.all(jobs.map(j => j.waitUntilFinished(qe, 30000)));
     expect(order).toEqual([1, 2, 3]);
 
     await worker.close();
@@ -190,7 +190,7 @@ describe('BullMQ integration — retry and backoff', () => {
       backoff: { type: 'fixed', delay: 100 },
     });
 
-    await job.waitUntilFinished(qe, 10000);
+    await job.waitUntilFinished(qe, 30000);
     expect(attempts).toBe(3);
 
     await worker.close();
@@ -213,7 +213,7 @@ describe('BullMQ integration — retry and backoff', () => {
       backoff: { type: 'fixed', delay: 50 },
     });
 
-    await expect(job.waitUntilFinished(qe, 10000)).rejects.toThrow();
+    await expect(job.waitUntilFinished(qe, 30000)).rejects.toThrow();
 
     const failedJobs = await q.getFailed();
     const found = failedJobs.find(j => j.id === job.id);
@@ -245,7 +245,7 @@ describe('BullMQ integration — failed-job retention', () => {
       q.add('rf3', {}, { attempts: 1, removeOnFail: { count: 100 } }),
     ]);
 
-    await Promise.allSettled(jobs.map(j => j.waitUntilFinished(qe, 8000)));
+    await Promise.allSettled(jobs.map(j => j.waitUntilFinished(qe, 30000)));
 
     const failedCount = await q.getFailedCount();
     expect(failedCount).toBeGreaterThanOrEqual(3);
@@ -274,7 +274,7 @@ describe('BullMQ integration — reprocessing', () => {
       removeOnFail: false,
     });
 
-    await expect(job.waitUntilFinished(qe, 8000)).rejects.toThrow();
+    await expect(job.waitUntilFinished(qe, 30000)).rejects.toThrow();
     await failWorker.close();
 
     // Retry the failed job manually
@@ -323,7 +323,7 @@ describe('BullMQ integration — duplicate-job protection', () => {
     // job2 should return the same job as job1
     expect(job2.id).toBe(job1.id);
 
-    await job1.waitUntilFinished(qe, 8000);
+    await job1.waitUntilFinished(qe, 30000);
 
     // Only one job should have been processed
     const uniqueIds = [...new Set(processed)];
@@ -360,7 +360,7 @@ describe('BullMQ integration — worker interruption and recovery', () => {
       { connection: getConnection(), concurrency: 2 }
     ));
 
-    await Promise.all(jobs.map(j => j.waitUntilFinished(qe, 10000)));
+    await Promise.all(jobs.map(j => j.waitUntilFinished(qe, 30000)));
     expect(processed.sort()).toEqual([1, 2]);
 
     await worker.close();

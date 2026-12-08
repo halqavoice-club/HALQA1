@@ -39,8 +39,122 @@
 const request = require('supertest');
 const bcrypt  = require('bcryptjs');
 const net     = require('net');
+const crypto  = require('crypto');
 const { io: sioClient } = require('socket.io-client');
 const prisma  = require('../../utils/prisma');
+
+// ─── Raw MySQL text-protocol DDL helper ───────────────────────────────────────
+// Prisma's query engine sends ALL statements via the prepared statement protocol,
+// which MariaDB 10.4 rejects for DDL (error 1295: "This command is not supported
+// in the prepared statement protocol yet"). mysql2 is not installed as a direct
+// dependency. This helper opens a plain TCP socket and speaks the MySQL wire
+// protocol's text query command (COM_QUERY = 0x03), which is NOT a prepared
+// statement — MariaDB accepts DDL over this path.
+// Only uses Node.js built-in modules (net, crypto). No external packages.
+function runMysqlTextQuery(dbUrl, sql) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(dbUrl);
+    const host   = parsed.hostname;
+    const port   = parseInt(parsed.port, 10) || 3306;
+    const user   = decodeURIComponent(parsed.username);
+    const pass   = decodeURIComponent(parsed.password);
+    const db     = parsed.pathname.slice(1);
+
+    const sha1 = d => crypto.createHash('sha1').update(d).digest();
+
+    function nativeAuth(password, scramble) {
+      if (!password) return Buffer.alloc(0);
+      const h1 = sha1(Buffer.from(password));
+      const h2 = sha1(h1);
+      const h3 = sha1(Buffer.concat([scramble, h2]));
+      return Buffer.from(h1.map((b, i) => b ^ h3[i]));
+    }
+
+    function packet(payload, seq) {
+      const hdr = Buffer.alloc(4);
+      hdr.writeUIntLE(payload.length, 0, 3);
+      hdr[3] = seq;
+      return Buffer.concat([hdr, payload]);
+    }
+
+    const sock = net.createConnection(port, host);
+    let buf = Buffer.alloc(0);
+    let state = 'handshake';
+    let done  = false;
+
+    function finish(err, val) {
+      if (done) return;
+      done = true;
+      sock.destroy();
+      err ? reject(err) : resolve(val);
+    }
+
+    sock.setTimeout(10000);
+    sock.on('timeout', () => finish(new Error('MySQL connection timeout')));
+    sock.on('error',   err => finish(err));
+
+    sock.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 4) {
+        const len = buf.readUIntLE(0, 3);
+        if (buf.length < 4 + len) break;
+        const pkt = buf.slice(4, 4 + len);
+        buf = buf.slice(4 + len);
+
+        if (state === 'handshake') {
+          // Extract auth scramble from server handshake packet
+          let off = 1;
+          while (pkt[off] !== 0 && off < pkt.length) off++;
+          off += 5; // skip null + conn-id
+          const s1 = pkt.slice(off, off + 8); off += 8 + 1 + 2 + 1 + 2 + 2;
+          const authLen = pkt[off]; off += 1 + 10;
+          const s2Len = Math.max(13, authLen - 8);
+          const s2 = pkt.slice(off, off + s2Len - 1);
+          const scramble = Buffer.concat([s1, s2]);
+
+          const authResp = nativeAuth(pass, scramble);
+          const CAP = 0x00000001 | 0x00000004 | 0x00000008 | 0x00000200 | 0x00008000 | 0x00080000;
+          const hdr = Buffer.alloc(32);
+          hdr.writeUInt32LE(CAP, 0);
+          hdr.writeUInt32LE(16777216, 4);
+          hdr[8] = 33;
+          const loginPayload = Buffer.concat([
+            hdr,
+            Buffer.from(user + '\0'),
+            Buffer.from([authResp.length]),
+            authResp,
+            Buffer.from(db + '\0'),
+            Buffer.from('mysql_native_password\0'),
+          ]);
+          state = 'login';
+          sock.write(packet(loginPayload, 1));
+
+        } else if (state === 'login') {
+          if (pkt[0] === 0x00) {
+            // OK — send COM_QUERY
+            state = 'query';
+            const sqlBuf = Buffer.from(sql, 'utf8');
+            sock.write(packet(Buffer.concat([Buffer.from([0x03]), sqlBuf]), 0));
+          } else {
+            const errno = pkt.readUInt16LE(1);
+            finish(new Error(`MySQL login error ${errno}: ${pkt.slice(9).toString()}`));
+          }
+
+        } else if (state === 'query') {
+          if (pkt[0] === 0x00 || pkt[0] === 0xFE) {
+            finish(null, 'OK');
+          } else if (pkt[0] === 0xFF) {
+            const errno = pkt.readUInt16LE(1);
+            finish(new Error(`MySQL query error ${errno}: ${pkt.slice(9).toString()}`));
+          } else {
+            // Result set header — treat as success (DDL returns OK, not result set)
+            finish(null, 'OK');
+          }
+        }
+      }
+    });
+  });
+}
 
 // ─── Database safety guard (school-isolation pattern) ────────────────────────
 const DATABASE_URL = process.env.DATABASE_URL || '';
@@ -193,8 +307,14 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!IS_SAFE_DB) return;
 
-  // Remove the fault-injection trigger no matter which describe ran last
-  try { await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${TRIGGER_NAME}`); } catch { /* ignore */ }
+  // Remove the fault-injection trigger no matter which describe ran last.
+  // Uses runMysqlTextQuery (COM_QUERY text protocol) to bypass Prisma error 1295.
+  try {
+    await runMysqlTextQuery(
+      process.env.TEST_DATABASE_URL || process.env.DATABASE_URL,
+      `DROP TRIGGER IF EXISTS ${TRIGGER_NAME}`
+    );
+  } catch { /* ignore */ }
 
   try { if (socketB) socketB.disconnect(); } catch { /* ignore */ }
 
@@ -363,16 +483,27 @@ describeOrSkip('DM transaction — atomic message + metadata commit (WS5, EV-5.6
       // Fail ONLY the second DB operation (dm_conversations UPDATE) for this
       // one row. The direct_messages INSERT still executes inside the real
       // transaction — rollback must remove it.
-      await prisma.$executeRawUnsafe(
+      //
+      // MariaDB 10.4 rejects DDL via Prisma's prepared-statement protocol (error
+      // 1295). runMysqlTextQuery sends COM_QUERY (text protocol) over a raw TCP
+      // socket — MariaDB accepts DDL over this path.
+      const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+      await runMysqlTextQuery(
+        dbUrl,
         `CREATE TRIGGER ${TRIGGER_NAME} BEFORE UPDATE ON dm_conversations ` +
-        `FOR EACH ROW IF NEW.id = '${convId}' THEN ` +
+        `FOR EACH ROW BEGIN IF NEW.id = '${convId}' THEN ` +
         `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected failure'; ` +
-        `END IF`
+        `END IF; END`
       );
     });
 
     afterAll(async () => {
-      try { await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${TRIGGER_NAME}`); } catch { /* ignore */ }
+      try {
+        await runMysqlTextQuery(
+          process.env.TEST_DATABASE_URL || process.env.DATABASE_URL,
+          `DROP TRIGGER IF EXISTS ${TRIGGER_NAME}`
+        );
+      } catch { /* ignore */ }
     });
 
     let faultRes;
@@ -449,7 +580,10 @@ describeOrSkip('DM transaction — atomic message + metadata commit (WS5, EV-5.6
     });
 
     test('recovery: with the trigger dropped, commit and dm:message event resume', async () => {
-      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${TRIGGER_NAME}`);
+      await runMysqlTextQuery(
+        process.env.TEST_DATABASE_URL || process.env.DATABASE_URL,
+        `DROP TRIGGER IF EXISTS ${TRIGGER_NAME}`
+      );
 
       const body = `recovered-${uid()}`;
       const res = await sendMsg(tokenA, body);

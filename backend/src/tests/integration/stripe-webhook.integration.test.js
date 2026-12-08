@@ -46,11 +46,119 @@
  */
 
 const crypto  = require('crypto');
+const net     = require('net');
 const express = require('express');
 const request = require('supertest');
 const bcrypt  = require('bcryptjs');
 const Stripe  = require('stripe');
 const prisma  = require('../../utils/prisma');
+
+// ─── Raw MySQL text-protocol DDL helper ───────────────────────────────────────
+// Prisma's query engine sends ALL statements via the prepared statement protocol,
+// which MariaDB 10.4 rejects for DDL (error 1295). This helper opens a plain TCP
+// socket and speaks COM_QUERY (MySQL text protocol) so MariaDB accepts DDL.
+// Only uses Node.js built-in modules (net, crypto). No external packages needed.
+function runMysqlTextQuery(dbUrl, sql) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(dbUrl);
+    const host   = parsed.hostname;
+    const port   = parseInt(parsed.port, 10) || 3306;
+    const user   = decodeURIComponent(parsed.username);
+    const pass   = decodeURIComponent(parsed.password);
+    const db     = parsed.pathname.slice(1);
+
+    const sha1 = d => crypto.createHash('sha1').update(d).digest();
+
+    function nativeAuth(password, scramble) {
+      if (!password) return Buffer.alloc(0);
+      const h1 = sha1(Buffer.from(password));
+      const h2 = sha1(h1);
+      const h3 = sha1(Buffer.concat([scramble, h2]));
+      return Buffer.from(h1.map((b, i) => b ^ h3[i]));
+    }
+
+    function packet(payload, seq) {
+      const hdr = Buffer.alloc(4);
+      hdr.writeUIntLE(payload.length, 0, 3);
+      hdr[3] = seq;
+      return Buffer.concat([hdr, payload]);
+    }
+
+    const sock = net.createConnection(port, host);
+    let buf = Buffer.alloc(0);
+    let state = 'handshake';
+    let done  = false;
+
+    function finish(err, val) {
+      if (done) return;
+      done = true;
+      sock.destroy();
+      err ? reject(err) : resolve(val);
+    }
+
+    sock.setTimeout(10000);
+    sock.on('timeout', () => finish(new Error('MySQL connection timeout')));
+    sock.on('error',   err => finish(err));
+
+    sock.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 4) {
+        const len = buf.readUIntLE(0, 3);
+        if (buf.length < 4 + len) break;
+        const pkt = buf.slice(4, 4 + len);
+        buf = buf.slice(4 + len);
+
+        if (state === 'handshake') {
+          let off = 1;
+          while (pkt[off] !== 0 && off < pkt.length) off++;
+          off += 5;
+          const s1 = pkt.slice(off, off + 8); off += 8 + 1 + 2 + 1 + 2 + 2;
+          const authLen = pkt[off]; off += 1 + 10;
+          const s2Len = Math.max(13, authLen - 8);
+          const s2 = pkt.slice(off, off + s2Len - 1);
+          const scramble = Buffer.concat([s1, s2]);
+
+          const authResp = nativeAuth(pass, scramble);
+          const CAP = 0x00000001 | 0x00000004 | 0x00000008 | 0x00000200 | 0x00008000 | 0x00080000;
+          const hdr = Buffer.alloc(32);
+          hdr.writeUInt32LE(CAP, 0);
+          hdr.writeUInt32LE(16777216, 4);
+          hdr[8] = 33;
+          const loginPayload = Buffer.concat([
+            hdr,
+            Buffer.from(user + '\0'),
+            Buffer.from([authResp.length]),
+            authResp,
+            Buffer.from(db + '\0'),
+            Buffer.from('mysql_native_password\0'),
+          ]);
+          state = 'login';
+          sock.write(packet(loginPayload, 1));
+
+        } else if (state === 'login') {
+          if (pkt[0] === 0x00) {
+            state = 'query';
+            const sqlBuf = Buffer.from(sql, 'utf8');
+            sock.write(packet(Buffer.concat([Buffer.from([0x03]), sqlBuf]), 0));
+          } else {
+            const errno = pkt.readUInt16LE(1);
+            finish(new Error(`MySQL login error ${errno}: ${pkt.slice(9).toString()}`));
+          }
+
+        } else if (state === 'query') {
+          if (pkt[0] === 0x00 || pkt[0] === 0xFE) {
+            finish(null, 'OK');
+          } else if (pkt[0] === 0xFF) {
+            const errno = pkt.readUInt16LE(1);
+            finish(new Error(`MySQL query error ${errno}: ${pkt.slice(9).toString()}`));
+          } else {
+            finish(null, 'OK');
+          }
+        }
+      }
+    });
+  });
+}
 
 // ─── Database safety guard (school-isolation pattern) ────────────────────────
 const DATABASE_URL      = process.env.DATABASE_URL      || '';
@@ -114,10 +222,13 @@ function buildWebhookApp(overrideSecret) {
     }
   }
   const app = express();
-  // Mount stripe routes without any preceding JSON body parser.
-  // The route definition applies express.raw({ type: 'application/json' })
-  // as route-level middleware before handleWebhook — it will now capture the
-  // raw Buffer correctly.
+  // stripe.routes.js no longer carries express.raw() on the webhook route —
+  // that middleware was moved to app.js (Finding 9 / app.js:1272).
+  // This minimal test app does not load app.js, so we must register the
+  // raw body parser here, scoped to the webhook path, before mounting the
+  // stripe router.  Mirrors exactly what app.js does:
+  //   app.use('/api/v1/stripe/webhook', express.raw({ type: () => true }));
+  app.use('/api/v1/stripe/webhook', express.raw({ type: () => true }));
   const stripeRoutes = require('../../routes/stripe.routes');
   app.use('/api/v1/stripe', stripeRoutes);
   return app;
@@ -224,8 +335,12 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!IS_SAFE_DB) return;
 
+  // Uses runMysqlTextQuery (COM_QUERY text protocol) to bypass Prisma error 1295.
   try {
-    await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS \`${TRIGGER_NAME}\``);
+    await runMysqlTextQuery(
+      process.env.TEST_DATABASE_URL || process.env.DATABASE_URL,
+      `DROP TRIGGER IF EXISTS \`${TRIGGER_NAME}\``
+    );
   } catch { /* ignore */ }
 
   if (testUser) {
@@ -393,23 +508,31 @@ describeOrSkip('Stripe webhook — DB transaction failure (case 9)', () => {
 
     // Scoped BEFORE INSERT trigger on platform_revenue_entries.
     // Fires ONLY for our specific source_id — no other rows affected.
-    await prisma.$executeRawUnsafe(`
-      CREATE TRIGGER \`${TRIGGER_NAME}\`
-      BEFORE INSERT ON platform_revenue_entries
-      FOR EACH ROW
-      BEGIN
-        IF NEW.source_id = '${faultSessionId}' THEN
-          SIGNAL SQLSTATE '45000'
-          SET MESSAGE_TEXT = 'injected failure for stripe-webhook integration test';
-        END IF;
-      END
-    `);
+    //
+    // MariaDB 10.4 rejects DDL via Prisma's prepared-statement protocol (error
+    // 1295). runMysqlTextQuery sends COM_QUERY (text protocol) over a raw TCP
+    // socket — MariaDB accepts DDL over this path.
+    const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+    await runMysqlTextQuery(dbUrl, [
+      `CREATE TRIGGER \`${TRIGGER_NAME}\``,
+      `BEFORE INSERT ON platform_revenue_entries`,
+      `FOR EACH ROW`,
+      `BEGIN`,
+      `  IF NEW.source_id = '${faultSessionId}' THEN`,
+      `    SIGNAL SQLSTATE '45000'`,
+      `    SET MESSAGE_TEXT = 'injected failure for stripe-webhook integration test';`,
+      `  END IF;`,
+      `END`,
+    ].join(' '));
   });
 
   afterAll(async () => {
     if (!IS_SAFE_DB) return;
     try {
-      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS \`${TRIGGER_NAME}\``);
+      await runMysqlTextQuery(
+        process.env.TEST_DATABASE_URL || process.env.DATABASE_URL,
+        `DROP TRIGGER IF EXISTS \`${TRIGGER_NAME}\``
+      );
     } catch { /* ignore */ }
   });
 
