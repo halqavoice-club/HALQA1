@@ -34,6 +34,9 @@ router.get('/student/:studentId/export/excel', ...eduMember, ctrl.exportExcel);
 // GET /api/reports/student/:studentId/export/pdf
 router.get('/student/:studentId/export/pdf', ...eduMember, ctrl.exportPDF);
 
+// GET /api/v1/student-reports/student/:studentId/grades/export/pdf
+router.get('/student/:studentId/grades/export/pdf', ...eduMember, ctrl.exportGradesPDF);
+
 // GET /api/reports/student/:studentId/trend
 // Weekly + monthly attendance trend using raw MySQL queries
 router.get('/student/:studentId/trend', ...eduMember, ctrl.getStudentTrend);

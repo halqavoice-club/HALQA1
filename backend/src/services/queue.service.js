@@ -97,6 +97,7 @@ function startWorkers() {
     createEconomyReconciliationWorker,
     createVoiceStaleSessionWorker,
     createVoiceRoomSleepWorker,
+    createAuditRetentionWorker,
   } = require('../workers');
 
   workers.email          = createEmailWorker(connection);
@@ -118,6 +119,9 @@ function startWorkers() {
   // Voice room sleep worker — durable LIVE→IDLE transition after HOST leaves.
   // Replaces the in-memory setTimeout in leaveRoom() which was lost on restart.
   workers.voiceRoomSleep = createVoiceRoomSleepWorker(connection);
+  // Audit retention worker (P2-007) — deletes AuditLog rows older than
+  // AUDIT_RETENTION_DAYS (default 365) daily at 02:00 UTC.
+  workers.auditRetention = createAuditRetentionWorker(connection);
 
   logger.info('[queue] Core workers started from src/workers/');
 
@@ -481,6 +485,10 @@ async function scheduleCleanup() {
     repeat: { every: 10 * 60 * 1000 }, // every 10 minutes
     jobId:  'voice-stale-sweep',
   });
+
+  // Audit retention (P2-007) — daily at 02:00 UTC, independent queue
+  const { scheduleAuditRetention } = require('../workers');
+  await scheduleAuditRetention(getConnection());
 }
 
 /**

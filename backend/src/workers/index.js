@@ -14,6 +14,7 @@ const { createLiveClassAutoEndWorker  } = require('./live-class-autoend.worker')
 const { createEconomyReconciliationWorker } = require('./economy-reconciliation.worker');
 const { createVoiceStaleSessionWorker } = require('./voice-stale-session.worker');
 const { createVoiceRoomSleepWorker    } = require('./voice-room-sleep.worker');
+const { createAuditRetentionWorker, scheduleAuditRetention } = require('./auditRetention.worker');
 
 module.exports = {
   createEmailWorker,
@@ -27,4 +28,6 @@ module.exports = {
   createEconomyReconciliationWorker,
   createVoiceStaleSessionWorker,
   createVoiceRoomSleepWorker,
+  createAuditRetentionWorker,
+  scheduleAuditRetention,
 };
