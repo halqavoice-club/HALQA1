@@ -399,7 +399,8 @@ jobs:
           echo "docker-compose.yml validation PASSED"
 
       - name: Validate docker-compose.prod.yml
-        # Prod compose uses bare ${VAR} (no :? guard) -- pass CI placeholders via env:.
+        # Prod compose uses ${VAR} with :? guards on required secrets (TOTP_ENCRYPTION_KEY)
+        # -- pass CI placeholders via env: to satisfy the guards.
         run: |
           docker compose -f docker-compose.prod.yml config --quiet
           echo "docker-compose.prod.yml validation PASSED"
@@ -407,6 +408,7 @@ jobs:
           MYSQL_ROOT_PASSWORD: ci_stub
           MYSQL_USER: ci_stub
           MYSQL_PASSWORD: ci_stub
+          TOTP_ENCRYPTION_KEY: ci_totp_encryption_key_placeholder
           REDIS_PASSWORD: ci_stub
           JWT_SECRET: ci_stub_jwt_secret_32_chars_placeholder
           JWT_REFRESH_SECRET: ci_stub_refresh_32_chars_placeholder
