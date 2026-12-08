@@ -154,8 +154,12 @@ describe('Auth — refresh token & logout', () => {
       }
     });
 
+    // AUTH-004: refresh token is only returned in the JSON body for mobile
+    // clients (X-Client-Platform: mobile, no Origin). Supertest does not set
+    // Origin by default, so only the platform header is needed here.
     const loginRes = await request(app)
       .post('/api/v1/auth/login')
+      .set('X-Client-Platform', 'mobile')
       .send({ email, password: VALID_PASSWORD });
 
     refreshToken = loginRes.body.data?.refreshToken;
@@ -183,8 +187,10 @@ describe('Auth — refresh token & logout', () => {
         status: 'ACTIVE', emailVerified: true,
       }
     });
+    // AUTH-004: mobile header required to get refreshToken in body
     const loginRes2 = await request(app)
       .post('/api/v1/auth/login')
+      .set('X-Client-Platform', 'mobile')
       .send({ email: email2, password: VALID_PASSWORD });
 
     const accessToken  = loginRes2.body.data?.accessToken;
