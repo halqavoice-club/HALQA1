@@ -442,6 +442,33 @@ describe('Class Management — P3-004 Capacity enforcement', () => {
     expect(res.body.message).toMatch(/full capacity/i);
   });
 
+  test('re-enroll already-enrolled student in a full class → 200 (B2: own row excluded from count)', async () => {
+    const app = buildStudentApp();
+    setupUser('admin1', 'SCHOOL_ADMIN', SCHOOL_A);
+    setupMembership('admin1', SCHOOL_A, 'SCHOOL_ADMIN');
+
+    prisma.student.findFirst.mockResolvedValue({ id: 'stu1', schoolId: SCHOOL_A });
+    // Class capacity = 30 and 30 active enrollments — one of them is stu1.
+    // Count excluding stu1 returns 29, so the idempotent upsert must proceed.
+    prisma.class.findFirst.mockResolvedValue({ id: 'c1', schoolId: SCHOOL_A, capacity: 30 });
+    prisma.enrollment.count.mockResolvedValue(29);
+    prisma.enrollment.upsert.mockResolvedValue({
+      id: 'enr1', studentId: 'stu1', classId: 'c1', isActive: true
+    });
+
+    const res = await request(app)
+      .post('/api/v1/students/stu1/enroll')
+      .set('Authorization', 'Bearer tok-admin1')
+      .set('x-school-id', SCHOOL_A)
+      .send({ classId: 'c1' });
+
+    expect([200, 201]).toContain(res.status);
+    expect(res.body.success).toBe(true);
+    // The capacity count must exclude the requesting student
+    const countWhere = prisma.enrollment.count.mock.calls[0]?.[0]?.where;
+    expect(countWhere.studentId).toEqual({ not: 'stu1' });
+  });
+
   test('enroll when capacity is null → no capacity check, proceeds', async () => {
     const app = buildStudentApp();
     setupUser('admin1', 'SCHOOL_ADMIN', SCHOOL_A);

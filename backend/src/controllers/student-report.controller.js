@@ -689,7 +689,7 @@ async function exportGradesPDF(req, res, next) {
       where: { id: studentId },
       include: {
         user:    { select: { firstName: true, lastName: true } },
-        school:  { select: { name: true, passingScore: true } },
+        school:  { select: { name: true, settings: { select: { passingGrade: true } } } },
         enrollments: {
           where:   { isActive: true },
           include: { class: { select: { name: true } } }
@@ -708,7 +708,7 @@ async function exportGradesPDF(req, res, next) {
     });
 
     const name        = `${student.user.firstName} ${student.user.lastName}`;
-    const passingPct  = student.school?.passingScore ?? 50;
+    const passingPct  = student.school?.settings?.passingGrade ?? 60;
     const classes     = student.enrollments.map(e => e.class.name).join(', ') || 'N/A';
 
     // ── Summary stats ──
