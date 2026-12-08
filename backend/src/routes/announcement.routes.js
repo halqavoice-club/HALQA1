@@ -11,11 +11,14 @@ const { notifySchool } = require('../services/notification.service');
 router.use(authenticate);
 
 // List announcements — any active school member sees their school's announcements
+// P1-005: STUDENT and GUARDIAN only see announcements targeted at their classes
+// (classIds is null/[] = school-wide). Staff see everything.
 router.get('/', ...eduMember, async (req, res, next) => {
   try {
     const now = new Date();
     // Use req.schoolId (set by requireSchoolMember) — school-scoped, not user.schoolId
     const schoolId = req.schoolId || req.user.schoolId;
+    const role = req.schoolMembership?.role || req.user.role;
     const where = {
       deletedAt: null,
       publishAt: { lte: now },
@@ -27,6 +30,55 @@ router.get('/', ...eduMember, async (req, res, next) => {
       where,
       orderBy: [{ isPinned: 'desc' }, { publishAt: 'desc' }]
     });
+
+    // P1-005: classIds is a JSON column — filter in application code, not SQL.
+    if (role === 'STUDENT' || role === 'GUARDIAN') {
+      let enrolledClassIds = [];
+      if (role === 'STUDENT') {
+        const student = await prisma.student.findFirst({
+          where: { userId: req.user.id, deletedAt: null },
+          select: { id: true }
+        });
+        if (student) {
+          const enrollments = await prisma.enrollment.findMany({
+            where: { studentId: student.id, isActive: true },
+            select: { classId: true }
+          });
+          enrolledClassIds = enrollments.map(e => e.classId);
+        }
+      } else {
+        const guardian = await prisma.guardian.findFirst({
+          where: { userId: req.user.id, deletedAt: null },
+          select: { id: true }
+        });
+        if (guardian) {
+          const links = await prisma.guardianStudent.findMany({
+            where: { guardianId: guardian.id },
+            select: { studentId: true }
+          });
+          const linkedStudentIds = links.map(l => l.studentId);
+          if (linkedStudentIds.length > 0) {
+            const enrollments = await prisma.enrollment.findMany({
+              where: { studentId: { in: linkedStudentIds }, isActive: true, student: { deletedAt: null } },
+              select: { classId: true }
+            });
+            enrolledClassIds = enrollments.map(e => e.classId);
+          }
+        }
+      }
+      const enrolledSet = new Set(enrolledClassIds);
+      const visible = announcements.filter(a => {
+        // classIds may be null, '[]', an empty array, or a JSON array of class IDs
+        let ids = a.classIds;
+        if (typeof ids === 'string') {
+          try { ids = JSON.parse(ids); } catch { return true; }
+        }
+        if (!Array.isArray(ids) || ids.length === 0) return true; // school-wide
+        return ids.some(id => enrolledSet.has(id));
+      });
+      return successResponse(res, visible);
+    }
+
     return successResponse(res, announcements);
   } catch (error) { next(error); }
 });

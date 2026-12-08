@@ -203,6 +203,122 @@ async function getBehaviorSummary(req, res, next) {
   }
 }
 
+// ─── P1-003: School-wide behavior leaderboard ─────────────────────────────────
+
+/**
+ * GET /api/v1/behavior/leaderboard
+ * Aggregates BehaviorLog points per student for the caller's school.
+ * Any active school member (teacher, student, admin) can view.
+ * Query params: classId (optional), period (week|month|term|all, default all),
+ * limit (default 50, capped at 100).
+ */
+async function getBehaviorLeaderboard(req, res, next) {
+  try {
+    const schoolId = req.schoolId || req.user.schoolId;
+    const { classId } = req.query;
+    const period = (req.query.period || 'all').toLowerCase();
+    if (!['week', 'month', 'term', 'all'].includes(period)) {
+      return errorResponse(res, 'Invalid period — must be week, month, term or all', 400);
+    }
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+
+    // Optional class filter — the class must belong to the caller's school
+    if (classId) {
+      const cls = await prisma.class.findFirst({
+        where: { id: classId, schoolId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!cls) return errorResponse(res, 'Class not found in your school', 404);
+    }
+
+    // All non-deleted students of the caller's school, with current active
+    // enrollments (newest first) for class name resolution.
+    const students = await prisma.student.findMany({
+      where: { schoolId, deletedAt: null },
+      select: {
+        id: true,
+        studentId: true,
+        user: { select: { firstName: true, lastName: true, avatarUrl: true } },
+        enrollments: {
+          where: { isActive: true },
+          orderBy: { enrolledAt: 'desc' },
+          select: { classId: true, class: { select: { name: true } } }
+        }
+      }
+    });
+
+    // classId filter: only students actively enrolled in that class
+    const scoped = classId
+      ? students.filter(s => s.enrollments.some(e => e.classId === classId))
+      : students;
+    const studentIds = scoped.map(s => s.id);
+
+    // Period window on log creation time
+    let createdAt;
+    if (period !== 'all') {
+      const since = new Date();
+      if (period === 'week')      since.setDate(since.getDate() - 7);
+      else if (period === 'month') since.setMonth(since.getMonth() - 1);
+      else if (period === 'term')  since.setMonth(since.getMonth() - 3);
+      createdAt = { gte: since };
+    }
+
+    const logs = studentIds.length > 0
+      ? await prisma.behaviorLog.findMany({
+          where: {
+            studentId: { in: studentIds },
+            deletedAt: null,
+            ...(createdAt && { createdAt })
+          },
+          select: { studentId: true, type: true, points: true }
+        })
+      : [];
+
+    // Aggregate per student — POSITIVE points add, NEGATIVE points subtract
+    const agg = new Map();
+    for (const log of logs) {
+      const a = agg.get(log.studentId) || {
+        totalPoints: 0, positivePoints: 0, negativePoints: 0, logCount: 0
+      };
+      if (log.type === 'NEGATIVE') {
+        const pts = Math.abs(log.points);
+        a.negativePoints += pts;
+        a.totalPoints -= pts;
+      } else {
+        a.positivePoints += log.points;
+        a.totalPoints += log.points;
+      }
+      a.logCount += 1;
+      agg.set(log.studentId, a);
+    }
+
+    const leaderboard = [...agg.entries()]
+      .map(([studentId, a]) => {
+        const s = scoped.find(x => x.id === studentId);
+        return {
+          studentId,
+          studentNumber: s?.studentId || null,
+          name: `${s?.user?.firstName || ''} ${s?.user?.lastName || ''}`.trim(),
+          avatarUrl: s?.user?.avatarUrl || null,
+          className: s?.enrollments[0]?.class?.name || null,
+          ...a
+        };
+      })
+      .sort((x, y) => y.totalPoints - x.totalPoints)
+      .slice(0, limit)
+      .map((entry, i) => ({ rank: i + 1, ...entry }));
+
+    return successResponse(res, {
+      leaderboard,
+      period,
+      schoolId,
+      generatedAt: new Date().toISOString()
+    }, 'Behavior leaderboard fetched');
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function updateBehaviorLog(req, res, next) {
   try {
     const { id } = req.params;
@@ -284,6 +400,7 @@ module.exports = {
   createBehaviorLog,
   getStudentBehavior,
   getBehaviorSummary,
+  getBehaviorLeaderboard,
   updateBehaviorLog,
   deleteBehaviorLog
 };

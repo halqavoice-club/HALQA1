@@ -83,6 +83,31 @@ async function notifyParentsIsolated(attendance, status, date, classId) {
       logger.warn(`[attendance] socket emit failed for record ${attendance.id}: ${socketErr.message}`);
     }
 
+    // P1-006: in-app notification for each linked guardian (ABSENT / LATE only —
+    // this function returns early for every other status).
+    // Failure must never propagate: notifiedParent was already set above, so a
+    // notification failure only loses the in-app bell item, not the email alert.
+    try {
+      const guardianUserIds = (studentData.guardianLinks || [])
+        .map(link => link.guardian.userId)
+        .filter(Boolean);
+      if (guardianUserIds.length > 0) {
+        await prisma.notification.createMany({
+          data: guardianUserIds.map(userId => ({
+            userId,
+            schoolId: attendance.schoolId,
+            type: 'SYSTEM',
+            title: status === 'ABSENT' ? '⚠️ Absence Alert' : '🕐 Late Arrival',
+            body: `${studentName} was marked ${status.toLowerCase()} on ${date}`,
+            data: JSON.stringify({ type: 'attendance_alert', studentId: attendance.studentId, attendanceId: attendance.id, status, date }),
+            isRead: false
+          }))
+        });
+      }
+    } catch (notifErr) {
+      logger.warn(`[attendance] in-app notification failed for record ${attendance.id}: ${notifErr.message}`);
+    }
+
     return true;
   } catch (err) {
     // ATT-P1-001: Notification failure must NEVER propagate to the HTTP response.
