@@ -52,19 +52,54 @@ async function notifyParentsIsolated(attendance, status, date, classId) {
 
   const studentName = `${studentData.user.firstName} ${studentData.user.lastName}`;
 
+  const guardianUserIds = (studentData.guardianLinks || [])
+    .map(link => link.guardian.userId)
+    .filter(Boolean);
+
   try {
+    // P1-006 (review fix): the in-app notification is created FIRST and in its own
+    // isolated try/catch — an email failure further down can no longer drop the
+    // in-app bell alert. `data` is stored as a plain object, matching the shape
+    // notification.service.notify writes to the same Json column.
+    try {
+      if (guardianUserIds.length > 0) {
+        await prisma.notification.createMany({
+          data: guardianUserIds.map(userId => ({
+            userId,
+            schoolId: attendance.schoolId,
+            type: 'SYSTEM',
+            title: status === 'ABSENT' ? '⚠️ Absence Alert' : '🕐 Late Arrival',
+            body: `${studentName} was marked ${status.toLowerCase()} on ${date}`,
+            data: { type: 'attendance_alert', studentId: attendance.studentId, attendanceId: attendance.id, status, date },
+            isRead: false
+          }))
+        });
+      }
+    } catch (notifErr) {
+      logger.warn(`[attendance] in-app notification failed for record ${attendance.id}: ${notifErr.message}`);
+    }
+
+    // Emails — each send is isolated so one rejected alert does not abort the rest
+    let allEmailsSent = true;
     for (const link of (studentData.guardianLinks || [])) {
       const guardianEmail = link.guardian.user.email;
       if (guardianEmail) {
-        await sendAttendanceAlert(guardianEmail, studentName, status, date);
+        try {
+          await sendAttendanceAlert(guardianEmail, studentName, status, date);
+        } catch (emailErr) {
+          allEmailsSent = false;
+          logger.warn(`[attendance] email alert failed for record ${attendance.id}: ${emailErr.message}`);
+        }
       }
     }
 
-    // Mark notified only after emails succeed
-    await prisma.attendance.update({
-      where: { id: attendance.id },
-      data: { notifiedParent: true }
-    });
+    // Mark notified only after all emails succeed
+    if (allEmailsSent) {
+      await prisma.attendance.update({
+        where: { id: attendance.id },
+        data: { notifiedParent: true }
+      });
+    }
 
     // Real-time socket notification
     try {
@@ -81,31 +116,6 @@ async function notifyParentsIsolated(attendance, status, date, classId) {
       }
     } catch (socketErr) {
       logger.warn(`[attendance] socket emit failed for record ${attendance.id}: ${socketErr.message}`);
-    }
-
-    // P1-006: in-app notification for each linked guardian (ABSENT / LATE only —
-    // this function returns early for every other status).
-    // Failure must never propagate: notifiedParent was already set above, so a
-    // notification failure only loses the in-app bell item, not the email alert.
-    try {
-      const guardianUserIds = (studentData.guardianLinks || [])
-        .map(link => link.guardian.userId)
-        .filter(Boolean);
-      if (guardianUserIds.length > 0) {
-        await prisma.notification.createMany({
-          data: guardianUserIds.map(userId => ({
-            userId,
-            schoolId: attendance.schoolId,
-            type: 'SYSTEM',
-            title: status === 'ABSENT' ? '⚠️ Absence Alert' : '🕐 Late Arrival',
-            body: `${studentName} was marked ${status.toLowerCase()} on ${date}`,
-            data: JSON.stringify({ type: 'attendance_alert', studentId: attendance.studentId, attendanceId: attendance.id, status, date }),
-            isRead: false
-          }))
-        });
-      }
-    } catch (notifErr) {
-      logger.warn(`[attendance] in-app notification failed for record ${attendance.id}: ${notifErr.message}`);
     }
 
     return true;

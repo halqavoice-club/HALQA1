@@ -231,28 +231,6 @@ async function getBehaviorLeaderboard(req, res, next) {
       if (!cls) return errorResponse(res, 'Class not found in your school', 404);
     }
 
-    // All non-deleted students of the caller's school, with current active
-    // enrollments (newest first) for class name resolution.
-    const students = await prisma.student.findMany({
-      where: { schoolId, deletedAt: null },
-      select: {
-        id: true,
-        studentId: true,
-        user: { select: { firstName: true, lastName: true, avatarUrl: true } },
-        enrollments: {
-          where: { isActive: true },
-          orderBy: { enrolledAt: 'desc' },
-          select: { classId: true, class: { select: { name: true } } }
-        }
-      }
-    });
-
-    // classId filter: only students actively enrolled in that class
-    const scoped = classId
-      ? students.filter(s => s.enrollments.some(e => e.classId === classId))
-      : students;
-    const studentIds = scoped.map(s => s.id);
-
     // Period window on log creation time
     let createdAt;
     if (period !== 'all') {
@@ -263,49 +241,82 @@ async function getBehaviorLeaderboard(req, res, next) {
       createdAt = { gte: since };
     }
 
-    const logs = studentIds.length > 0
-      ? await prisma.behaviorLog.findMany({
-          where: {
-            studentId: { in: studentIds },
-            deletedAt: null,
-            ...(createdAt && { createdAt })
-          },
-          select: { studentId: true, type: true, points: true }
-        })
-      : [];
+    // Review finding 4: aggregate with a database groupBy (studentId, type) instead of
+    // loading every log into Node. School / soft-delete / class scoping is pushed into
+    // the where clause via the student relation; the optional classId filter narrows to
+    // students actively enrolled in that class.
+    const groups = await prisma.behaviorLog.groupBy({
+      by: ['studentId', 'type'],
+      where: {
+        deletedAt: null,
+        student: {
+          schoolId,
+          deletedAt: null,
+          ...(classId && { enrollments: { some: { classId, isActive: true } } })
+        },
+        ...(createdAt && { createdAt })
+      },
+      _sum: { points: true },
+      _count: { _all: true }
+    });
 
     // Aggregate per student — POSITIVE points add, NEGATIVE points subtract
     const agg = new Map();
-    for (const log of logs) {
-      const a = agg.get(log.studentId) || {
+    for (const g of groups) {
+      const a = agg.get(g.studentId) || {
         totalPoints: 0, positivePoints: 0, negativePoints: 0, logCount: 0
       };
-      if (log.type === 'NEGATIVE') {
-        const pts = Math.abs(log.points);
-        a.negativePoints += pts;
-        a.totalPoints -= pts;
+      const pts = g._sum.points || 0;
+      if (g.type === 'NEGATIVE') {
+        const abs = Math.abs(pts);
+        a.negativePoints += abs;
+        a.totalPoints -= abs;
       } else {
-        a.positivePoints += log.points;
-        a.totalPoints += log.points;
+        a.positivePoints += pts;
+        a.totalPoints += pts;
       }
-      a.logCount += 1;
-      agg.set(log.studentId, a);
+      a.logCount += g._count._all;
+      agg.set(g.studentId, a);
     }
 
-    const leaderboard = [...agg.entries()]
-      .map(([studentId, a]) => {
-        const s = scoped.find(x => x.id === studentId);
+    // Rank in memory (one entry per student with logs), then hydrate only the top N
+    const ranked = [...agg.entries()]
+      .map(([studentId, a]) => ({ studentId, ...a }))
+      .sort((x, y) => y.totalPoints - x.totalPoints)
+      .slice(0, limit);
+
+    const topStudents = ranked.length > 0
+      ? await prisma.student.findMany({
+          where: { id: { in: ranked.map(r => r.studentId) }, schoolId, deletedAt: null },
+          select: {
+            id: true,
+            studentId: true,
+            user: { select: { firstName: true, lastName: true, avatarUrl: true } },
+            enrollments: {
+              where: { isActive: true },
+              orderBy: { enrolledAt: 'desc' },
+              select: { class: { select: { name: true } } }
+            }
+          }
+        })
+      : [];
+    const studentMap = new Map(topStudents.map(s => [s.id, s]));
+
+    const leaderboard = ranked
+      .map(entry => {
+        const s = studentMap.get(entry.studentId);
         return {
-          studentId,
+          studentId: entry.studentId,
           studentNumber: s?.studentId || null,
           name: `${s?.user?.firstName || ''} ${s?.user?.lastName || ''}`.trim(),
           avatarUrl: s?.user?.avatarUrl || null,
           className: s?.enrollments[0]?.class?.name || null,
-          ...a
+          totalPoints: entry.totalPoints,
+          positivePoints: entry.positivePoints,
+          negativePoints: entry.negativePoints,
+          logCount: entry.logCount
         };
       })
-      .sort((x, y) => y.totalPoints - x.totalPoints)
-      .slice(0, limit)
       .map((entry, i) => ({ rank: i + 1, ...entry }));
 
     return successResponse(res, {

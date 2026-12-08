@@ -109,36 +109,48 @@ describe('P1-003: Behavior leaderboard', () => {
       studentId,
       user: { firstName: 'First', lastName: id, avatarUrl: null },
       enrollments: classIds.map(cid => ({
-        classId: cid,
         class: { name: `Class ${cid}` }
       }))
     };
   }
 
-  function setupLogs(logs) {
-    prisma.behaviorLog.findMany = jest.fn(({ where }) =>
-      Promise.resolve(logs.filter(l => where.studentId.in.includes(l.studentId)))
+  // Mock the database groupBy: entries = [{ studentId, type, sum, count }]
+  function setupGroups(entries) {
+    prisma.behaviorLog.groupBy = jest.fn().mockResolvedValue(
+      entries.map(e => ({
+        studentId: e.studentId,
+        type: e.type,
+        _sum: { points: e.sum },
+        _count: { _all: e.count }
+      }))
     );
   }
 
-  test('school isolation — only students of req.schoolId are considered', async () => {
-    // School A students (what the DB would return for the scoped query)
+  // Mock the top-N student hydration
+  function setupStudents(students) {
+    prisma.student.findMany = jest.fn(({ where }) =>
+      Promise.resolve(students.filter(s => where.id.in.includes(s.id)))
+    );
+  }
+
+  test('school isolation — groupBy is scoped via student.schoolId', async () => {
     prisma.class.findFirst = jest.fn().mockResolvedValue(null);
-    prisma.student.findMany = jest.fn().mockResolvedValue([
+    setupStudents([
       makeStudent('sa-1', 'STU-001', ['class-1']),
       makeStudent('sa-2', 'STU-002', ['class-1']),
     ]);
-    setupLogs([
-      { studentId: 'sa-1', type: 'POSITIVE', points: 10 },
-      { studentId: 'sa-2', type: 'POSITIVE', points: 5 },
+    setupGroups([
+      { studentId: 'sa-1', type: 'POSITIVE', sum: 10, count: 1 },
+      { studentId: 'sa-2', type: 'POSITIVE', sum: 5, count: 1 },
     ]);
 
     const res = makeRes();
     await getBehaviorLeaderboard(makeReq(), res, jest.fn());
 
-    // The scoped query must filter by the caller's school and exclude soft-deleted
-    const where = prisma.student.findMany.mock.calls[0][0].where;
-    expect(where.schoolId).toBe(SCHOOL_A);
+    // The groupBy query must scope by the caller's school and exclude soft-deleted students
+    const where = prisma.behaviorLog.groupBy.mock.calls[0][0].where;
+    expect(where.student.schoolId).toBe(SCHOOL_A);
+    expect(where.student.deletedAt).toBeNull();
     expect(where.deletedAt).toBeNull();
     // Only school-A students appear
     const ids = res.json.mock.calls[0][0].data.leaderboard.map(e => e.studentId);
@@ -146,47 +158,47 @@ describe('P1-003: Behavior leaderboard', () => {
     expect(ids).not.toContain('sb-1');
   });
 
-  test('soft-deleted students are excluded from the scoped query', async () => {
+  test('empty result — no groupBy rows, empty leaderboard, 200', async () => {
     prisma.class.findFirst = jest.fn().mockResolvedValue(null);
-    prisma.student.findMany = jest.fn().mockResolvedValue([]);
-    setupLogs([]);
+    setupStudents([]);
+    setupGroups([]);
 
     const res = makeRes();
     await getBehaviorLeaderboard(makeReq(), res, jest.fn());
 
-    expect(prisma.student.findMany.mock.calls[0][0].where.deletedAt).toBeNull();
     expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json.mock.calls[0][0].data.leaderboard).toEqual([]);
+    // Hydration is skipped when there is nothing ranked
+    expect(prisma.student.findMany).not.toHaveBeenCalled();
   });
 
   test('period filter — week/month/term add a createdAt window, all does not', async () => {
     prisma.class.findFirst = jest.fn().mockResolvedValue(null);
-    prisma.student.findMany = jest.fn().mockResolvedValue([
-      makeStudent('sa-1', 'STU-001', ['class-1']),
-    ]);
-    setupLogs([{ studentId: 'sa-1', type: 'POSITIVE', points: 5 }]);
+    setupStudents([makeStudent('sa-1', 'STU-001', ['class-1'])]);
+    setupGroups([{ studentId: 'sa-1', type: 'POSITIVE', sum: 5, count: 1 }]);
 
     // all → no createdAt filter
     let res = makeRes();
     await getBehaviorLeaderboard(makeReq({ query: { period: 'all' } }), res, jest.fn());
-    expect(prisma.behaviorLog.findMany.mock.calls[0][0].where.createdAt).toBeUndefined();
+    expect(prisma.behaviorLog.groupBy.mock.calls[0][0].where.createdAt).toBeUndefined();
 
     // week → createdAt.gte ~ 7 days ago
     await getBehaviorLeaderboard(makeReq({ query: { period: 'week' } }), makeRes(), jest.fn());
-    let gte = prisma.behaviorLog.findMany.mock.calls[1][0].where.createdAt.gte;
+    let gte = prisma.behaviorLog.groupBy.mock.calls[1][0].where.createdAt.gte;
     let days = (Date.now() - gte.getTime()) / 86400000;
     expect(days).toBeGreaterThanOrEqual(6.9);
     expect(days).toBeLessThanOrEqual(7.1);
 
     // month → ~30 days
     await getBehaviorLeaderboard(makeReq({ query: { period: 'month' } }), makeRes(), jest.fn());
-    gte = prisma.behaviorLog.findMany.mock.calls[2][0].where.createdAt.gte;
+    gte = prisma.behaviorLog.groupBy.mock.calls[2][0].where.createdAt.gte;
     days = (Date.now() - gte.getTime()) / 86400000;
     expect(days).toBeGreaterThan(27);
     expect(days).toBeLessThan(32);
 
     // term → ~90 days
     await getBehaviorLeaderboard(makeReq({ query: { period: 'term' } }), makeRes(), jest.fn());
-    gte = prisma.behaviorLog.findMany.mock.calls[3][0].where.createdAt.gte;
+    gte = prisma.behaviorLog.groupBy.mock.calls[3][0].where.createdAt.gte;
     days = (Date.now() - gte.getTime()) / 86400000;
     expect(days).toBeGreaterThan(87);
     expect(days).toBeLessThan(93);
@@ -197,7 +209,7 @@ describe('P1-003: Behavior leaderboard', () => {
     expect(res.status).toHaveBeenCalledWith(400);
   });
 
-  test('classId filter — only students enrolled in that class, and class must belong to school', async () => {
+  test('classId filter — enrollment scope is pushed into the groupBy where', async () => {
     // Class of ANOTHER school → 404
     prisma.class.findFirst = jest.fn().mockResolvedValue(null);
     let res = makeRes();
@@ -207,19 +219,17 @@ describe('P1-003: Behavior leaderboard', () => {
       id: 'class-x', schoolId: SCHOOL_A, deletedAt: null
     });
 
-    // Class belongs to school → only enrolled students queried
+    // Class belongs to school → only students actively enrolled in that class are grouped
     prisma.class.findFirst = jest.fn().mockResolvedValue({ id: 'class-1' });
-    prisma.student.findMany = jest.fn().mockResolvedValue([
-      makeStudent('sa-1', 'STU-001', ['class-1']),
-      makeStudent('sa-2', 'STU-002', ['class-2']),
-    ]);
-    setupLogs([
-      { studentId: 'sa-1', type: 'POSITIVE', points: 10 },
-      { studentId: 'sa-2', type: 'POSITIVE', points: 50 },
+    setupStudents([makeStudent('sa-1', 'STU-001', ['class-1'])]);
+    setupGroups([
+      { studentId: 'sa-1', type: 'POSITIVE', sum: 10, count: 1 },
     ]);
     res = makeRes();
     await getBehaviorLeaderboard(makeReq({ query: { classId: 'class-1' } }), res, jest.fn());
-    expect(prisma.behaviorLog.findMany.mock.calls[0][0].where.studentId.in).toEqual(['sa-1']);
+    expect(prisma.behaviorLog.groupBy.mock.calls[0][0].where.student.enrollments).toEqual({
+      some: { classId: 'class-1', isActive: true }
+    });
     const ids = res.json.mock.calls[0][0].data.leaderboard.map(e => e.studentId);
     expect(ids).toEqual(['sa-1']);
   });
@@ -227,13 +237,13 @@ describe('P1-003: Behavior leaderboard', () => {
   test('limit defaults to 50 and is capped at 100', async () => {
     prisma.class.findFirst = jest.fn().mockResolvedValue(null);
     const students = [];
-    const logs = [];
+    const groups = [];
     for (let i = 0; i < 150; i++) {
       students.push(makeStudent(`sa-${i}`, `STU-${i}`, ['class-1']));
-      logs.push({ studentId: `sa-${i}`, type: 'POSITIVE', points: i });
+      groups.push({ studentId: `sa-${i}`, type: 'POSITIVE', sum: i, count: 1 });
     }
-    prisma.student.findMany = jest.fn().mockResolvedValue(students);
-    setupLogs(logs);
+    setupStudents(students);
+    setupGroups(groups);
 
     // default 50
     let res = makeRes();
@@ -248,15 +258,14 @@ describe('P1-003: Behavior leaderboard', () => {
 
   test('points math, rank ordering and response shape', async () => {
     prisma.class.findFirst = jest.fn().mockResolvedValue(null);
-    prisma.student.findMany = jest.fn().mockResolvedValue([
+    setupStudents([
       makeStudent('sa-1', 'STU-001', ['class-1']),
       makeStudent('sa-2', 'STU-002', ['class-2']),
     ]);
-    setupLogs([
-      { studentId: 'sa-1', type: 'POSITIVE', points: 30 },
-      { studentId: 'sa-1', type: 'POSITIVE', points: 20 },
-      { studentId: 'sa-1', type: 'NEGATIVE', points: -15 },
-      { studentId: 'sa-2', type: 'NEGATIVE', points: -10 },
+    setupGroups([
+      { studentId: 'sa-1', type: 'POSITIVE', sum: 50, count: 2 },
+      { studentId: 'sa-1', type: 'NEGATIVE', sum: -15, count: 1 },
+      { studentId: 'sa-2', type: 'NEGATIVE', sum: -10, count: 1 },
     ]);
 
     const res = makeRes();
@@ -283,6 +292,11 @@ describe('P1-003: Behavior leaderboard', () => {
     expect(second.studentId).toBe('sa-2');
     expect(second.totalPoints).toBe(-10);
     expect(second.rank).toBe(2);
+
+    // Hydration fetched only the ranked students, scoped to the school
+    const hydrate = prisma.student.findMany.mock.calls[0][0];
+    expect(hydrate.where.schoolId).toBe(SCHOOL_A);
+    expect(hydrate.where.deletedAt).toBeNull();
   });
 });
 
@@ -410,6 +424,67 @@ describe('P1-005: Announcement classIds filtering', () => {
     expect(prisma.announcement.findMany.mock.calls[0][0].where.schoolId).toBe(SCHOOL_A);
     expect(prisma.announcement.findMany.mock.calls[0][0].where.deletedAt).toBeNull();
   });
+
+  test('create accepts classIds — validated against the school\'s classes', async () => {
+    setupAuthedUser('u-tea2', 'TEACHER', SCHOOL_A);
+    setupMembership('u-tea2', SCHOOL_A, 'TEACHER');
+    prisma.class.findMany = jest.fn().mockResolvedValue([{ id: 'class-1' }]);
+    prisma.announcement.create = jest.fn().mockResolvedValue({
+      id: 'ann-new', schoolId: SCHOOL_A, title: 'T', classIds: ['class-1']
+    });
+
+    let res = await request(app).post('/api/v1/announcements')
+      .set('Authorization', 'Bearer t-tea2')
+      .send({ title: 'T', content: 'C', classIds: ['class-1'] });
+    expect(res.status).toBe(201);
+    expect(prisma.class.findMany.mock.calls[0][0].where).toMatchObject({
+      id: { in: ['class-1'] }, schoolId: SCHOOL_A, deletedAt: null
+    });
+    expect(prisma.announcement.create.mock.calls[0][0].data.classIds).toEqual(['class-1']);
+
+    // classIds from another school → 404, nothing created
+    prisma.class.findMany = jest.fn().mockResolvedValue([]);
+    res = await request(app).post('/api/v1/announcements')
+      .set('Authorization', 'Bearer t-tea2')
+      .send({ title: 'T', content: 'C', classIds: ['class-other'] });
+    expect(res.status).toBe(404);
+    expect(prisma.announcement.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('create without classIds stores null (school-wide)', async () => {
+    setupAuthedUser('u-tea3', 'TEACHER', SCHOOL_A);
+    setupMembership('u-tea3', SCHOOL_A, 'TEACHER');
+    prisma.announcement.create = jest.fn().mockResolvedValue({
+      id: 'ann-sw', schoolId: SCHOOL_A, title: 'T', classIds: null
+    });
+
+    const res = await request(app).post('/api/v1/announcements')
+      .set('Authorization', 'Bearer t-tea3')
+      .send({ title: 'T', content: 'C' });
+    expect(res.status).toBe(201);
+    expect(prisma.announcement.create.mock.calls[0][0].data.classIds).toBeNull();
+  });
+
+  test('update accepts classIds — school ownership re-checked', async () => {
+    setupAuthedUser('u-tea4', 'TEACHER', SCHOOL_A);
+    setupMembership('u-tea4', SCHOOL_A, 'TEACHER');
+    prisma.announcement.findUnique = jest.fn().mockResolvedValue({
+      id: 'ann-1', schoolId: SCHOOL_A, authorId: 'u-tea4', deletedAt: null
+    });
+    prisma.class.findMany = jest.fn().mockResolvedValue([{ id: 'class-2' }]);
+    prisma.announcement.update = jest.fn().mockResolvedValue({
+      id: 'ann-1', classIds: ['class-2']
+    });
+
+    const res = await request(app).put('/api/v1/announcements/ann-1')
+      .set('Authorization', 'Bearer t-tea4')
+      .send({ classIds: ['class-2'] });
+    expect(res.status).toBe(200);
+    expect(prisma.class.findMany.mock.calls[0][0].where).toMatchObject({
+      id: { in: ['class-2'] }, schoolId: SCHOOL_A
+    });
+    expect(prisma.announcement.update.mock.calls[0][0].data.classIds).toEqual(['class-2']);
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -479,9 +554,15 @@ describe('P1-006: Attendance in-app notification', () => {
     expect(data[0].body).toContain('Ali Hassan');
     expect(data[0].body).toContain('absent');
     expect(data[0].isRead).toBe(false);
-    expect(typeof data[0].data).toBe('string');
-    expect(JSON.parse(data[0].data)).toMatchObject({
+    // Review finding 3: data must be a plain object (same shape notification.service.notify writes)
+    expect(data[0].data).toMatchObject({
       type: 'attendance_alert', studentId: 'student-1', attendanceId: 'att-1', status: 'ABSENT'
+    });
+    expect(typeof data[0].data).toBe('object');
+    // Happy path: all emails sent → notifiedParent is set
+    expect(prisma.attendance.update).toHaveBeenCalledWith({
+      where: { id: 'att-1' },
+      data: { notifiedParent: true }
     });
   });
 
@@ -543,6 +624,32 @@ describe('P1-006: Attendance in-app notification', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('in-app notification failed')
     );
+  });
+
+  test('email failure does NOT drop the in-app notification (review finding 2)', async () => {
+    const record = makeAttendanceRecord();
+    setupAttendanceHappyPath(record);
+    // SMTP is down — every email alert rejects
+    sendAttendanceAlert.mockRejectedValue(new Error('SMTP unavailable'));
+
+    const res = makeRes();
+    await markAttendance(makeReq({
+      body: {
+        classId: 'class-1', studentId: 'student-1',
+        date: '2024-01-15', status: 'ABSENT'
+      },
+      schoolMembership: { role: 'SCHOOL_ADMIN', status: 'ACTIVE' },
+    }), res, jest.fn());
+    await flushNotifications();
+
+    // The in-app notification is created BEFORE the email loop, so it survives
+    expect(prisma.notification.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.notification.createMany.mock.calls[0][0].data).toHaveLength(2);
+    // The request still succeeds
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json.mock.calls[0][0].success).toBe(true);
+    // notifiedParent stays false so the email can be retried
+    expect(prisma.attendance.update).not.toHaveBeenCalled();
   });
 
   test('no linked guardians — createMany is skipped silently', async () => {

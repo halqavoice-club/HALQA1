@@ -36,6 +36,7 @@ export default function AnnouncementsPage() {
     title: '',
     content: '',
     targetRoles: [] as string[],
+    classIds: [] as string[],
     isPinned: false,
     expiresAt: ''
   })
@@ -45,6 +46,11 @@ export default function AnnouncementsPage() {
     queryKey: ['announcements'],
     queryFn: () => api.get('/announcements').then(r => r.data.data)
   })
+  // P1-005: class targeting — staff pick which classes the announcement goes to
+  const { data: classes } = useQuery({
+    queryKey: ['classes'],
+    queryFn: () => api.get('/classes').then(r => r.data.data)
+  })
 
   const createMutation = useMutation({
     mutationFn: (d: any) => api.post('/announcements', d),
@@ -52,7 +58,7 @@ export default function AnnouncementsPage() {
       toast({ title: 'Announcement published' })
       queryClient.invalidateQueries({ queryKey: ['announcements'] })
       setShowCreate(false)
-      setForm({ title: '', content: '', targetRoles: [], isPinned: false, expiresAt: '' })
+      setForm({ title: '', content: '', targetRoles: [], classIds: [], isPinned: false, expiresAt: '' })
     },
     onError: () => toast({ title: 'Failed to publish', variant: 'destructive' })
   })
@@ -77,6 +83,15 @@ export default function AnnouncementsPage() {
       targetRoles: f.targetRoles.includes(role)
         ? f.targetRoles.filter(r => r !== role)
         : [...f.targetRoles, role]
+    }))
+  }
+  // P1-005: toggle a target class in the create form
+  const toggleClass = (classId: string) => {
+    setForm(f => ({
+      ...f,
+      classIds: f.classIds.includes(classId)
+        ? f.classIds.filter(c => c !== classId)
+        : [...f.classIds, classId]
     }))
   }
 
@@ -193,6 +208,30 @@ export default function AnnouncementsPage() {
             </div>
             <p className="text-xs text-gray-400 mt-1">Leave empty to target everyone</p>
           </div>
+          <div>
+            <Label>Target Classes</Label>
+            <div className="flex gap-2 mt-1 flex-wrap">
+              {(classes || []).map((c: any) => (
+                <button
+                  key={c.id}
+                  onClick={() => toggleClass(c.id)}
+                  className={`px-3 py-1.5 rounded-full text-sm font-medium transition-all ${
+                    form.classIds.includes(c.id)
+                      ? 'bg-halqa-700 text-white'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  {c.name}
+                </button>
+              ))}
+              {(classes || []).length === 0 && (
+                <p className="text-xs text-gray-400">No classes available</p>
+              )}
+            </div>
+            <p className="text-xs text-gray-400 mt-1">
+              Leave empty for school-wide. Targeted announcements are only visible to students and parents in the selected classes.
+            </p>
+          </div>
           <div className="flex items-center gap-4">
             <div className="flex-1">
               <Label>Expires At (optional)</Label>
@@ -253,6 +292,11 @@ function AnnouncementCard({ announcement: a, canDelete, onDelete }: {
                     <Badge key={r} variant="secondary" className="text-xs">{r}</Badge>
                   ))}
                 </div>
+              )}
+              {Array.isArray(a.classIds) && a.classIds.length > 0 && (
+                <Badge variant="outline" className="text-xs">
+                  {a.classIds.length} class{a.classIds.length > 1 ? 'es' : ''}
+                </Badge>
               )}
               {a.expiresAt && (
                 <span className="text-xs text-orange-500">

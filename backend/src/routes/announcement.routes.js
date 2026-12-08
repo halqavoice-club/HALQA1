@@ -86,13 +86,33 @@ router.get('/', ...eduMember, async (req, res, next) => {
 // Create announcement — staff only
 router.post('/',
   ...eduStaff,
-  [body('title').trim().notEmpty(), body('content').trim().notEmpty()],
+  [
+    body('title').trim().notEmpty(),
+    body('content').trim().notEmpty(),
+    body('classIds').optional().isArray(),
+    body('targetRoles').optional().isArray()
+  ],
   validate,
   async (req, res, next) => {
     try {
       const { title, content, targetRoles, isPinned, expiresAt } = req.body;
       const schoolId = req.schoolId || req.user.schoolId;
       if (!schoolId) return errorResponse(res, 'School context required', 400);
+
+      // P1-005 follow-up: classIds must reference classes owned by the same school.
+      // null / empty array means school-wide (visible to every member).
+      let classIds = Array.isArray(req.body.classIds)
+        ? [...new Set(req.body.classIds.filter(Boolean))]
+        : [];
+      if (classIds.length > 0) {
+        const owned = await prisma.class.findMany({
+          where: { id: { in: classIds }, schoolId, deletedAt: null },
+          select: { id: true }
+        });
+        if (owned.length !== classIds.length) {
+          return errorResponse(res, 'One or more classes not found in your school', 404);
+        }
+      }
 
       const announcement = await prisma.announcement.create({
         data: {
@@ -101,6 +121,7 @@ router.post('/',
           title,
           content,
           targetRoles: targetRoles || [],
+          classIds: classIds.length > 0 ? classIds : null,
           isPinned: isPinned || false,
           expiresAt: expiresAt ? new Date(expiresAt) : null
         }
@@ -127,7 +148,8 @@ router.put('/:id',
     body('content').optional().trim().notEmpty(),
     body('isPinned').optional().isBoolean(),
     body('expiresAt').optional().isISO8601(),
-    body('targetRoles').optional().isArray()
+    body('targetRoles').optional().isArray(),
+    body('classIds').optional().isArray()
   ],
   validate,
   async (req, res, next) => {
@@ -154,6 +176,21 @@ router.put('/:id',
       if (isPinned    !== undefined) data.isPinned    = Boolean(isPinned);
       if (expiresAt   !== undefined) data.expiresAt   = expiresAt ? new Date(expiresAt) : null;
       if (targetRoles !== undefined) data.targetRoles = targetRoles || [];
+
+      // P1-005 follow-up: classIds is writable — validated against the same school.
+      if (req.body.classIds !== undefined) {
+        const classIds = [...new Set((req.body.classIds || []).filter(Boolean))];
+        if (classIds.length > 0) {
+          const owned = await prisma.class.findMany({
+            where: { id: { in: classIds }, schoolId: existing.schoolId, deletedAt: null },
+            select: { id: true }
+          });
+          if (owned.length !== classIds.length) {
+            return errorResponse(res, 'One or more classes not found in this school', 404);
+          }
+        }
+        data.classIds = classIds.length > 0 ? classIds : null;
+      }
 
       const announcement = await prisma.announcement.update({ where: { id: req.params.id }, data });
       return successResponse(res, announcement, 'Announcement updated');
