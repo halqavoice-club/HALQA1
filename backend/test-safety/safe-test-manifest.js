@@ -358,6 +358,14 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // (unlinkStudent guardian isolation), SEC-006 (grades report schoolId scoping),
   // and P2-006 (batch guardian notifications via createMany).
   'src/tests/erp-phase1-security.test.js',
+  // ERP-LIBRARY: Library module unit tests — SAFE (P2-008)
+  // Justification: Pure unit tests. All Prisma calls are mocked; no DB, no network.
+  // Covers book CRUD, issue/return, overdue tracking, and school isolation.
+  'src/tests/erp-library.test.js',
+  // ERP-CLASS-MANAGEMENT: Class management + capacity enforcement unit tests — SAFE
+  // (P2-008 + P3-004). Pure unit tests. All Prisma calls are mocked; no DB, no network.
+  // Covers class CRUD, roster, enrollment, unenroll, school isolation, and capacity (P3-004).
+  'src/tests/erp-class-management.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

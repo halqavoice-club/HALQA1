@@ -675,6 +675,187 @@ async function exportPDF(req, res, next) {
   } catch (error) { next(error); }
 }
 
+// ─── 5. GRADE TRANSCRIPT PDF EXPORT ───────────────────────────────────────────
+
+async function exportGradesPDF(req, res, next) {
+  try {
+    const { studentId } = req.params;
+
+    // School-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
+
+    const student = await prisma.student.findUnique({
+      where: { id: studentId },
+      include: {
+        user:    { select: { firstName: true, lastName: true } },
+        school:  { select: { name: true, settings: { select: { passingGrade: true } } } },
+        enrollments: {
+          where:   { isActive: true },
+          include: { class: { select: { name: true } } }
+        }
+      }
+    });
+    if (!student) return errorResponse(res, 'Student not found', 404);
+
+    const grades = await prisma.grade.findMany({
+      where:   { studentId, deletedAt: null },
+      include: {
+        class: { select: { name: true } },
+        term:  { select: { name: true } }
+      },
+      orderBy: [{ term: { startDate: 'desc' } }, { createdAt: 'desc' }]
+    });
+
+    const name        = `${student.user.firstName} ${student.user.lastName}`;
+    const passingPct  = student.school?.settings?.passingGrade ?? 60;
+    const classes     = student.enrollments.map(e => e.class.name).join(', ') || 'N/A';
+
+    // ── Summary stats ──
+    const totalGrades   = grades.length;
+    const scores        = grades.map(g => g.score ?? 0);
+    const maxScores     = grades.map(g => g.maxScore ?? 100);
+    const percentages   = grades.map((g, i) => maxScores[i] > 0 ? (scores[i] / maxScores[i]) * 100 : 0);
+    const avgPct        = totalGrades > 0 ? percentages.reduce((a, b) => a + b, 0) / totalGrades : 0;
+    const highestPct    = totalGrades > 0 ? Math.max(...percentages) : 0;
+    const passingGrades = percentages.filter(p => p >= passingPct).length;
+
+    // ── PDF ──
+    const doc      = new PDFDocument({ margin: 50, size: 'A4' });
+    const filename = `grades-${student.studentId}-${Date.now()}.pdf`;
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    doc.pipe(res);
+
+    // ── HEADER ──
+    doc.rect(0, 0, doc.page.width, 80).fill('#1e40af');
+    doc.fillColor('white').fontSize(20).font('Helvetica-Bold')
+      .text('Halqa Management System', 50, 20);
+    doc.fontSize(11).font('Helvetica')
+      .text('Student Grade Transcript', 50, 46);
+    doc.text(
+      `Generated: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}`,
+      doc.page.width - 250, 46, { width: 200, align: 'right' }
+    );
+
+    // ── STUDENT INFO BOX ──
+    doc.fillColor('#f8fafc').rect(50, 100, doc.page.width - 100, 80).fill('#f8fafc');
+    doc.rect(50, 100, 4, 80).fill('#1e40af');
+    doc.fillColor('#1e293b').fontSize(16).font('Helvetica-Bold')
+      .text(name, 65, 112);
+    doc.fontSize(10).font('Helvetica').fillColor('#64748b')
+      .text(`Student ID: ${student.studentId}`, 65, 134)
+      .text(`School: ${student.school?.name || 'N/A'}`, 65, 150)
+      .text(`Classes: ${classes}`, 65, 166);
+
+    // ── SUMMARY STATS ──
+    doc.fillColor('#1e293b').fontSize(13).font('Helvetica-Bold')
+      .text('Grade Summary', 50, 200);
+
+    const statBoxes = [
+      { label: 'Total Grades',    value: totalGrades,                   color: '#1e40af' },
+      { label: 'Average Score',   value: `${Math.round(avgPct)}%`,      color: '#16a34a' },
+      { label: 'Highest Score',   value: `${Math.round(highestPct)}%`,  color: '#2563eb' },
+      { label: 'Passing Grades',  value: passingGrades,                  color: '#d97706' },
+    ];
+
+    const boxW = (doc.page.width - 100 - 30) / 4;
+    statBoxes.forEach((box, i) => {
+      const x = 50 + i * (boxW + 10);
+      doc.rect(x, 220, boxW, 55).fill(box.color);
+      doc.fillColor('white').fontSize(18).font('Helvetica-Bold')
+        .text(String(box.value), x, 229, { width: boxW, align: 'center' });
+      doc.fontSize(8).font('Helvetica')
+        .text(box.label, x, 253, { width: boxW, align: 'center' });
+    });
+
+    // ── GRADE TABLE ──
+    doc.fillColor('#1e293b').fontSize(13).font('Helvetica-Bold')
+      .text('Grade Records', 50, 300);
+
+    const tableTop = 320;
+    const cols = [
+      { label: 'Date',        x: 50,  w: 70 },
+      { label: 'Title',       x: 125, w: 90 },
+      { label: 'Class',       x: 220, w: 75 },
+      { label: 'Term',        x: 300, w: 65 },
+      { label: 'Score',       x: 370, w: 40 },
+      { label: 'Max',         x: 415, w: 35 },
+      { label: '%',           x: 455, w: 35 },
+      { label: 'Grade',       x: 495, w: 35 },
+      { label: 'Status',      x: 535, w: 55 },
+    ];
+
+    // Header row
+    doc.rect(50, tableTop, doc.page.width - 100, 20).fill('#1e40af');
+    cols.forEach(col => {
+      doc.fillColor('white').fontSize(8).font('Helvetica-Bold')
+        .text(col.label, col.x + 2, tableTop + 5, { width: col.w });
+    });
+
+    let y = tableTop + 20;
+    const rowH = 18;
+    let rowIdx = 0;
+
+    for (const g of grades) {
+      if (y > doc.page.height - 80) {
+        doc.addPage();
+        y = 50;
+        // Repeat header
+        doc.rect(50, y, doc.page.width - 100, 20).fill('#1e40af');
+        cols.forEach(col => {
+          doc.fillColor('white').fontSize(8).font('Helvetica-Bold')
+            .text(col.label, col.x + 2, y + 5, { width: col.w });
+        });
+        y += 20;
+        rowIdx = 0;
+      }
+
+      if (rowIdx % 2 === 0) {
+        doc.rect(50, y, doc.page.width - 100, rowH).fill('#f8fafc');
+      }
+
+      const score   = g.score   ?? 0;
+      const maxSc   = g.maxScore ?? 100;
+      const pct     = maxSc > 0 ? (score / maxSc) * 100 : 0;
+      const letter  = getLetterGrade(pct);
+      const passing = pct >= passingPct;
+      const statusColor = passing ? '#16a34a' : '#dc2626';
+      const statusLabel = passing ? 'PASS' : 'FAIL';
+
+      doc.fillColor('#1e293b').fontSize(8).font('Helvetica');
+      doc.text(formatDate(g.createdAt),     cols[0].x + 2, y + 4, { width: cols[0].w });
+      doc.text(g.title || '—',              cols[1].x + 2, y + 4, { width: cols[1].w, ellipsis: true });
+      doc.text(g.class?.name || '—',        cols[2].x + 2, y + 4, { width: cols[2].w });
+      doc.text(g.term?.name  || '—',        cols[3].x + 2, y + 4, { width: cols[3].w });
+      doc.text(String(score),               cols[4].x + 2, y + 4, { width: cols[4].w });
+      doc.text(String(maxSc),               cols[5].x + 2, y + 4, { width: cols[5].w });
+      doc.text(`${Math.round(pct)}%`,       cols[6].x + 2, y + 4, { width: cols[6].w });
+      doc.text(letter,                       cols[7].x + 2, y + 4, { width: cols[7].w });
+      doc.fillColor(statusColor)
+        .text(statusLabel,                   cols[8].x + 2, y + 4, { width: cols[8].w });
+
+      y += rowH;
+      rowIdx++;
+    }
+
+    if (grades.length === 0) {
+      doc.fillColor('#94a3b8').fontSize(10).font('Helvetica')
+        .text('No grade records found.', 50, y + 10, { align: 'center', width: doc.page.width - 100 });
+    }
+
+    // ── FOOTER ──
+    const footerY = doc.page.height - 40;
+    doc.rect(0, footerY - 5, doc.page.width, 45).fill('#f1f5f9');
+    doc.fillColor('#64748b').fontSize(8).font('Helvetica')
+      .text('Halqa Management System — Confidential Student Report', 50, footerY, { align: 'center', width: doc.page.width - 100 });
+    doc.text(`Page 1 | ${new Date().toLocaleDateString()}`, 50, footerY + 12, { align: 'center', width: doc.page.width - 100 });
+
+    doc.end();
+  } catch (error) { next(error); }
+}
+
 module.exports = {
   getStudentSummary,
   getStudentHistory,
@@ -682,6 +863,7 @@ module.exports = {
   exportCSV,
   exportExcel,
   exportPDF,
+  exportGradesPDF,
   getStudentTrend
 };
 

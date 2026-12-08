@@ -361,10 +361,22 @@ async function enrollStudent(req, res, next) {
     const schoolId = req.schoolId || req.user.schoolId;
     const [student, cls] = await Promise.all([
       prisma.student.findFirst({ where: { id: req.params.id, deletedAt: null, ...(schoolId && { schoolId }) }, select: { id: true } }),
-      prisma.class.findFirst({ where: { id: req.body.classId, deletedAt: null, ...(schoolId && { schoolId }) }, select: { id: true } })
+      prisma.class.findFirst({ where: { id: req.body.classId, deletedAt: null, ...(schoolId && { schoolId }) }, select: { id: true, capacity: true } })
     ]);
     if (!student) return errorResponse(res, 'Student not found or not in your school', 404);
     if (!cls) return errorResponse(res, 'Class not found or not in your school', 404);
+
+    // P3-004: Capacity enforcement — skip when capacity is null or 0 (unlimited).
+    // B2 FIX: exclude the requesting student so re-enrolling (idempotent upsert)
+    // is never rejected by counting the student's own active enrollment row.
+    if (cls.capacity) {
+      const otherEnrollmentCount = await prisma.enrollment.count({
+        where: { classId: req.body.classId, isActive: true, studentId: { not: req.params.id } }
+      });
+      if (otherEnrollmentCount >= cls.capacity) {
+        return errorResponse(res, 'Class is at full capacity', 409);
+      }
+    }
 
     const enrollment = await prisma.enrollment.upsert({
       where: { studentId_classId: { studentId: req.params.id, classId: req.body.classId } },

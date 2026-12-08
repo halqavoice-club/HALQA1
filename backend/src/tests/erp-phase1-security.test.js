@@ -381,6 +381,69 @@ describe('SEC-006: grades report school scoping', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// B1: grade transcript PDF export — passing threshold from SchoolSettings
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('B1: student grade transcript PDF export', () => {
+  let app;
+  beforeAll(() => { app = buildStudentReportApp(); });
+
+  test('SCHOOL_ADMIN → 200 with PDF stream (settings.passingGrade, not School.passingScore)', async () => {
+    setupUser('u-sa', 'MEMBER', SCHOOL_A);
+    setupMembership('u-sa', SCHOOL_A, 'SCHOOL_ADMIN');
+    prisma.student.findFirst.mockResolvedValue({ id: 'stu-id', userId: 'some-student-user' });
+    prisma.student.findUnique.mockResolvedValue({
+      id: 'stu-id', studentId: 'S001',
+      user: { firstName: 'Ali', lastName: 'Hassan' },
+      school: { name: 'Test School', settings: { passingGrade: 60 } },
+      enrollments: [{ class: { name: 'Math 101' } }]
+    });
+    prisma.grade.findMany.mockResolvedValue([
+      { score: 80, maxScore: 100, createdAt: new Date('2025-01-10'), title: 'Quiz 1',
+        class: { name: 'Math 101' }, term: { name: 'Term 1' } },
+      { score: 40, maxScore: 100, createdAt: new Date('2025-02-10'), title: 'Quiz 2',
+        class: { name: 'Math 101' }, term: { name: 'Term 1' } }
+    ]);
+
+    const res = await request(app)
+      .get('/api/v1/reports/student/stu-id/grades/export/pdf')
+      .set('Authorization', tok('u-sa'))
+      .set('x-school-id', SCHOOL_A);
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/application\/pdf/);
+    expect(res.headers['content-disposition']).toMatch(/^attachment; filename="grades-S001-\d+\.pdf"$/);
+    // PDF magic bytes — a real document was streamed
+    expect(res.body && res.body.length ? res.body.toString('latin1').slice(0, 5) : '').toBe('%PDF-');
+
+    // B1 regression guard: threshold is read via the settings relation, never a
+    // nonexistent School.passingScore select (which fails Prisma validation → 500).
+    const includeArg = prisma.student.findUnique.mock.calls[0]?.[0]?.include;
+    expect(JSON.stringify(includeArg)).not.toContain('passingScore');
+    expect(includeArg.school.select).toEqual({ name: true, settings: { select: { passingGrade: true } } });
+    expect(prisma.grade.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { studentId: 'stu-id', deletedAt: null }
+    }));
+  });
+
+  test('cross-school studentId → 404 before any PDF is generated', async () => {
+    setupUser('u-sa2', 'MEMBER', SCHOOL_A);
+    setupMembership('u-sa2', SCHOOL_A, 'SCHOOL_ADMIN');
+    prisma.student.findFirst.mockResolvedValue(null);
+
+    const res = await request(app)
+      .get('/api/v1/reports/student/cross-school-stu/grades/export/pdf')
+      .set('Authorization', tok('u-sa2'))
+      .set('x-school-id', SCHOOL_A);
+
+    expect(res.status).toBe(404);
+    expect(res.body.message).toMatch(/student not found/i);
+  });
+});
+
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // P2-006: behavior notifications use createMany
 // ═══════════════════════════════════════════════════════════════════════════════
 
