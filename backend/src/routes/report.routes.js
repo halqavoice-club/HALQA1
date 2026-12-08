@@ -46,10 +46,23 @@ router.get('/attendance', ...eduStaff, async (req, res, next) => {
 router.get('/grades', ...eduStaff, async (req, res, next) => {
   try {
     const { classId, termId, format = 'json' } = req.query;
+
+    // SEC-006: scope to classes belonging to this school only
+    const schoolId = req.schoolId || req.user.schoolId;
+    const schoolClassIds = (await prisma.class.findMany({
+      where: { schoolId, deletedAt: null },
+      select: { id: true }
+    })).map(c => c.id);
+
+    // If a classId was provided but it doesn't belong to this school, return empty
+    if (classId && !schoolClassIds.includes(classId)) {
+      return successResponse(res, [], 'Grades report generated');
+    }
+
     const where = {
       deletedAt: null,
-      ...(classId && { classId }),
-      ...(termId  && { termId })
+      classId: classId ? classId : { in: schoolClassIds },
+      ...(termId && { termId })
     };
     const grades = await prisma.grade.findMany({
       where,

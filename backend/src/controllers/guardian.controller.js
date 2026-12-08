@@ -229,6 +229,13 @@ async function linkStudent(req, res, next) {
 
 async function unlinkStudent(req, res, next) {
   try {
+    // SEC-003: verify guardian belongs to caller's school before unlinking
+    const guardian = await prisma.guardian.findFirst({
+      where: { id: req.params.id, schoolId: req.schoolId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!guardian) return errorResponse(res, 'Guardian not found', 404);
+
     await prisma.guardianStudent.delete({
       where: { guardianId_studentId: { guardianId: req.params.id, studentId: req.params.studentId } }
     });

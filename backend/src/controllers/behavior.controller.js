@@ -11,6 +11,14 @@ async function createBehaviorLog(req, res, next) {
       return errorResponse(res, 'Points must be between -99 and +99', 400);
     }
 
+    // SEC-002: verify student belongs to caller's school
+    const schoolId = req.schoolId;
+    const student = await prisma.student.findFirst({
+      where: { id: studentId, schoolId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!student) return errorResponse(res, 'Student not found', 404);
+
     // Get teacher record
     const teacher = await prisma.teacher.findFirst({
       where: { userId: req.user.id }
@@ -63,21 +71,24 @@ async function createBehaviorLog(req, res, next) {
     if (type === 'NEGATIVE') {
       const io = getIo();
       const studentName = `${log.student.user.firstName} ${log.student.user.lastName}`;
+      const guardianLinks = log.student.guardianLinks;
 
-      for (const link of log.student.guardianLinks) {
-        // Create notification
-        await prisma.notification.create({
-          data: {
-            userId: link.guardian.user.id,
+      // P2-006: batch create notifications instead of per-guardian loop
+      if (guardianLinks.length > 0) {
+        await prisma.notification.createMany({
+          data: guardianLinks.map(gl => ({
+            userId: gl.guardian.user.id,
             schoolId: (req.schoolId || req.user.schoolId),
             type: 'BEHAVIOR',
             title: 'Behavior Alert',
             body: `${studentName} received a behavior note: ${category} (${points} points)`,
             data: { behaviorLogId: log.id, studentId }
-          }
+          }))
         });
+      }
 
-        if (io) {
+      if (io) {
+        for (const link of guardianLinks) {
           io.to(`user:${link.guardian.user.id}`).emit('behavior:alert', {
             studentName,
             category,

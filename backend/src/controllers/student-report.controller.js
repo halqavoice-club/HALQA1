@@ -72,12 +72,50 @@ async function getStudentWithAttendance(studentId, startDate, endDate) {
   return { student, records };
 }
 
+// ─── Shared school-scoped student check + RBAC ────────────────────────────────
+
+async function resolveStudentScoped(req, res, studentId) {
+  const schoolId = req.schoolId;
+  const student = await prisma.student.findFirst({
+    where: { id: studentId, schoolId, deletedAt: null },
+    select: { id: true, userId: true }
+  });
+  if (!student) {
+    res.status(404).json({ success: false, message: 'Student not found' });
+    return null;
+  }
+
+  // Role-based access: STUDENT may only access own records; GUARDIAN only linked students.
+  const effectiveRole = req.schoolMembership?.role || req.user.role;
+  if (effectiveRole === 'STUDENT') {
+    if (student.userId !== req.user.id) {
+      res.status(403).json({ success: false, message: 'Access denied — you can only view your own records' });
+      return null;
+    }
+  }
+  if (effectiveRole === 'GUARDIAN') {
+    const link = await prisma.guardianStudent.findFirst({
+      where: { guardian: { userId: req.user.id }, studentId }
+    });
+    if (!link) {
+      res.status(403).json({ success: false, message: 'Access denied — not your linked student' });
+      return null;
+    }
+  }
+
+  return student;
+}
+
 // ─── 1. SUMMARY ───────────────────────────────────────────────────────────────
 
 async function getStudentSummary(req, res, next) {
   try {
     const { studentId } = req.params;
     const { startDate, endDate, classId } = req.query;
+
+    // SEC-001: school-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
 
     const student = await prisma.student.findUnique({
       where: { id: studentId },
@@ -162,6 +200,10 @@ async function getStudentHistory(req, res, next) {
     const { studentId } = req.params;
     const { startDate, endDate, classId, status, page = 1, limit = 30 } = req.query;
 
+    // SEC-001: school-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
+
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
     const where = { studentId };
@@ -220,6 +262,10 @@ async function getStudentCalendar(req, res, next) {
   try {
     const { studentId } = req.params;
     const { month } = req.query; // YYYY-MM
+
+    // SEC-001: school-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
 
     const targetMonth = month ? new Date(month + '-01') : new Date();
     const year = targetMonth.getFullYear();
@@ -322,6 +368,10 @@ async function exportCSV(req, res, next) {
     const { studentId } = req.params;
     const { startDate, endDate } = req.query;
 
+    // SEC-001: school-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
+
     const result = await getStudentWithAttendance(studentId, startDate, endDate);
     if (!result) return errorResponse(res, 'Student not found', 404);
 
@@ -380,6 +430,10 @@ async function exportExcel(req, res, next) {
   try {
     const { studentId } = req.params;
     const { startDate, endDate } = req.query;
+
+    // SEC-001: school-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
 
     const result = await getStudentWithAttendance(studentId, startDate, endDate);
     if (!result) return errorResponse(res, 'Student not found', 404);
@@ -458,6 +512,10 @@ async function exportPDF(req, res, next) {
   try {
     const { studentId } = req.params;
     const { startDate, endDate } = req.query;
+
+    // SEC-001: school-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
 
     const result = await getStudentWithAttendance(studentId, startDate, endDate);
     if (!result) return errorResponse(res, 'Student not found', 404);
@@ -626,6 +684,10 @@ async function getStudentTrend(req, res, next) {
   try {
     const { studentId } = req.params;
     const { weeks = 8 } = req.query;
+
+    // SEC-001: school-scoped check + RBAC
+    const scoped = await resolveStudentScoped(req, res, studentId);
+    if (!scoped) return;
 
     const weeksAgo = new Date();
     weeksAgo.setDate(weeksAgo.getDate() - parseInt(weeks) * 7);

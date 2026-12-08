@@ -347,6 +347,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // tests. Pure unit tests — all Prisma and Redis calls are mocked; no DB, no
   // network.
   'src/tests/admin-assign-admin.test.js',
+  // ERP-PHASE1-SEC: Security remediation unit tests — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, Socket.IO, and email
+  // calls are mocked; no DB, no network. Covers SEC-001 (student-report school
+  // isolation + RBAC), SEC-002 (createBehaviorLog cross-school), SEC-003
+  // (unlinkStudent guardian isolation), SEC-006 (grades report schoolId scoping),
+  // and P2-006 (batch guardian notifications via createMany).
+  'src/tests/erp-phase1-security.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
