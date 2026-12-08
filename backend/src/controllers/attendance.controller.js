@@ -57,10 +57,12 @@ async function notifyParentsIsolated(attendance, status, date, classId) {
     .filter(Boolean);
 
   try {
-    // P1-006 (review fix): the in-app notification is created FIRST and in its own
-    // isolated try/catch — an email failure further down can no longer drop the
-    // in-app bell alert. `data` is stored as a plain object, matching the shape
-    // notification.service.notify writes to the same Json column.
+    // ── In-app notification (channel 1) ──────────────────────────────────────
+    // Set notifiedParent=true as soon as in-app delivery succeeds, regardless
+    // of email outcome. This prevents duplicate in-app alerts if one email
+    // fails and the record is re-marked (reviewer finding: notifiedParent
+    // as a dual-channel gate).
+    let inAppDelivered = false;
     try {
       if (guardianUserIds.length > 0) {
         await prisma.notification.createMany({
@@ -74,31 +76,32 @@ async function notifyParentsIsolated(attendance, status, date, classId) {
             isRead: false
           }))
         });
+        inAppDelivered = true;
       }
     } catch (notifErr) {
       logger.warn(`[attendance] in-app notification failed for record ${attendance.id}: ${notifErr.message}`);
     }
 
-    // Emails — each send is isolated so one rejected alert does not abort the rest
-    let allEmailsSent = true;
+    // Mark notifiedParent after in-app succeeds so re-mark does not duplicate alerts.
+    // Email failures below do not reset this flag.
+    if (inAppDelivered) {
+      await prisma.attendance.update({
+        where: { id: attendance.id },
+        data: { notifiedParent: true }
+      }).catch(e => logger.warn(`[attendance] notifiedParent update failed: ${e.message}`));
+    }
+
+    // ── Email notification (channel 2) ───────────────────────────────────────
+    // Each send is isolated — one failure does not abort the rest.
     for (const link of (studentData.guardianLinks || [])) {
       const guardianEmail = link.guardian.user.email;
       if (guardianEmail) {
         try {
           await sendAttendanceAlert(guardianEmail, studentName, status, date);
         } catch (emailErr) {
-          allEmailsSent = false;
           logger.warn(`[attendance] email alert failed for record ${attendance.id}: ${emailErr.message}`);
         }
       }
-    }
-
-    // Mark notified only after all emails succeed
-    if (allEmailsSent) {
-      await prisma.attendance.update({
-        where: { id: attendance.id },
-        data: { notifiedParent: true }
-      });
     }
 
     // Real-time socket notification

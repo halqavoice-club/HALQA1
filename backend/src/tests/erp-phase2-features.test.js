@@ -648,8 +648,13 @@ describe('P1-006: Attendance in-app notification', () => {
     // The request still succeeds
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json.mock.calls[0][0].success).toBe(true);
-    // notifiedParent stays false so the email can be retried
-    expect(prisma.attendance.update).not.toHaveBeenCalled();
+    // notifiedParent is set to true after in-app delivery succeeds,
+    // regardless of email outcome (reviewer finding: dual-channel gate fix).
+    // This prevents duplicate in-app alerts if the record is re-marked.
+    expect(prisma.attendance.update).toHaveBeenCalledWith({
+      where: { id: 'att-1' },
+      data: { notifiedParent: true }
+    });
   });
 
   test('no linked guardians — createMany is skipped silently', async () => {
