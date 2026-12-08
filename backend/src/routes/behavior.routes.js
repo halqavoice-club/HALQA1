@@ -22,6 +22,8 @@ router.post('/',
 
 router.get('/student/:studentId', ...eduMember, ctrl.getStudentBehavior);
 router.get('/summary',            ...eduMember, ctrl.getBehaviorSummary);
+// P1-003: school-wide behavior leaderboard — any school member can view
+router.get('/leaderboard',        ...eduMember, ctrl.getBehaviorLeaderboard);
 
 router.put('/:id',    ...eduStaff, ctrl.updateBehaviorLog);
 router.delete('/:id', ...eduStaff, ctrl.deleteBehaviorLog);

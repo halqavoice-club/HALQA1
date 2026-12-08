@@ -13,7 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NoSSRChart } from '@/components/charts/no-ssr-chart'
 import { useToast } from '@/components/ui/use-toast'
-import { Plus, Star, TrendingUp, TrendingDown, Users, ThumbsUp, ThumbsDown } from 'lucide-react'
+import { Plus, Star, TrendingUp, TrendingDown, Users, ThumbsUp, ThumbsDown, Trophy } from 'lucide-react'
 import { useAuthStore } from '@/store/auth.store'
 import { useEducationRole } from '@/hooks/useEducationRole'
 import { useDebounce } from '@/hooks/useDebounce'
@@ -33,11 +33,126 @@ const BEHAVIOR_CATEGORIES = [
   'Empathy', 'Self-Control', 'Initiative'
 ]
 
+// ─── Shared leaderboard tab (P1-003) — used by staff and student views ───────
+
+function LeaderboardTab() {
+  const [lbPeriod, setLbPeriod] = useState('month')
+  const [lbClass, setLbClass] = useState('')
+
+  const { data: classes } = useQuery({
+    queryKey: ['classes'],
+    queryFn: () => api.get('/classes').then(r => r.data.data)
+  })
+
+  const { data: leaderboardData, isLoading: loadingLeaderboard, isError: leaderboardError, refetch: refetchLeaderboard } = useQuery({
+    queryKey: ['behavior', 'leaderboard', lbPeriod, lbClass],
+    queryFn: () => api.get('/behavior/leaderboard', {
+      params: { period: lbPeriod, ...(lbClass ? { classId: lbClass } : {}) }
+    }).then(r => r.data.data),
+    enabled: true
+  })
+  const leaderboard: any[] = leaderboardData?.leaderboard || []
+
+  return (
+    <div className="space-y-4">
+      {/* Period + class filters */}
+      <div className="flex flex-col md:flex-row gap-3">
+        <div className="w-full md:w-48">
+          <Label className="text-xs">Period</Label>
+          <Select value={lbPeriod} onValueChange={setLbPeriod}>
+            <SelectTrigger className="mt-1">
+              <SelectValue placeholder="Select period" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="week">Week</SelectItem>
+              <SelectItem value="month">Month</SelectItem>
+              <SelectItem value="term">Term</SelectItem>
+              <SelectItem value="all">All Time</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="w-full md:w-64">
+          <Label className="text-xs">Class (optional)</Label>
+          <Select value={lbClass} onValueChange={v => setLbClass(v === 'all' ? '' : v)}>
+            <SelectTrigger className="mt-1">
+              <SelectValue placeholder="All classes" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All classes</SelectItem>
+              {(classes || []).map((c: any) => (
+                <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      {/* Ranked list */}
+      <Card className="border-0 shadow-sm">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-semibold">🏆 Behavior Leaderboard</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {loadingLeaderboard ? (
+            <div className="space-y-2 p-4">
+              {[...Array(6)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}
+            </div>
+          ) : leaderboardError ? (
+            <div className="p-4"><ErrorState onRetry={refetchLeaderboard} /></div>
+          ) : leaderboard.length === 0 ? (
+            <div className="text-center py-12 text-gray-400">
+              <Trophy className="w-10 h-10 mx-auto mb-2 text-gray-200" />
+              <p className="text-sm">No behavior points recorded for this period</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-gray-100">
+              {leaderboard.map((entry: any) => (
+                <div key={entry.studentId} className="flex items-center gap-3 px-4 py-3">
+                  <span className={`w-7 text-center text-sm font-bold flex-shrink-0 ${
+                    entry.rank === 1 ? 'text-yellow-500' :
+                    entry.rank === 2 ? 'text-gray-400' :
+                    entry.rank === 3 ? 'text-amber-600' : 'text-gray-300'
+                  }`}>
+                    {entry.rank}
+                  </span>
+                  {entry.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={entry.avatarUrl} alt={entry.name}
+                      className="w-9 h-9 rounded-full object-cover flex-shrink-0" />
+                  ) : (
+                    <div className="w-9 h-9 rounded-full bg-halqa-100 text-halqa-700 flex items-center justify-center text-xs font-bold flex-shrink-0">
+                      {(entry.name || '?').split(' ').map((w: string) => w[0]).slice(0, 2).join('').toUpperCase()}
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-gray-900 truncate">{entry.name}</p>
+                    <p className="text-xs text-gray-400 truncate">
+                      {entry.className || 'No class'} · {entry.studentNumber || ''}
+                    </p>
+                  </div>
+                  <div className="text-right flex-shrink-0">
+                    <p className={`text-sm font-bold ${entry.totalPoints >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                      {entry.totalPoints >= 0 ? '+' : ''}{entry.totalPoints} pts
+                    </p>
+                    <p className="text-[11px] text-gray-400">{entry.logCount} logs</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
 // ─── Student view component ───────────────────────────────────────────────────
 
 function StudentBehaviorView() {
   const { user } = useAuthStore()
   const { isAdmin, isTeacher, isStudent, isGuardian, effectiveRole } = useEducationRole()
+  // P1-003 review fix: students can also open the school-wide leaderboard
+  const [studentTab, setStudentTab] = useState('mine')
 
   const { data: myProfile } = useQuery({
     queryKey: ['my-profile-behavior'],
@@ -75,6 +190,14 @@ function StudentBehaviorView() {
         <h1 className="text-2xl font-bold text-gray-900">My Behavior</h1>
         <p className="text-gray-500 text-sm">Your behavior points and history</p>
       </div>
+
+      <Tabs value={studentTab} onValueChange={setStudentTab}>
+        <TabsList>
+          <TabsTrigger value="mine">My Points</TabsTrigger>
+          <TabsTrigger value="leaderboard">🏆 Leaderboard</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="mine" className="space-y-5 mt-4">
 
       {/* Summary cards */}
       {isLoading ? (
@@ -205,6 +328,13 @@ function StudentBehaviorView() {
           </CardContent>
         </Card>
       )}
+        </TabsContent>
+
+        {/* ── LEADERBOARD (P1-003) — also visible to students ── */}
+        <TabsContent value="leaderboard" className="mt-4">
+          <LeaderboardTab />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }
@@ -222,6 +352,8 @@ function TeacherBehaviorView() {
   const [studentSearch, setStudentSearch] = useState('')
   const [form, setForm] = useState({ type: 'POSITIVE', category: '', points: '5', description: '' })
   const debouncedStudentSearch = useDebounce(studentSearch, 300)
+  // P1-003: leaderboard tab state
+  const [activeTab, setActiveTab] = useState('student')
 
   const { data: students } = useQuery({
     queryKey: ['students', debouncedStudentSearch],
@@ -289,10 +421,11 @@ function TeacherBehaviorView() {
         <p className="text-gray-500 text-sm">Monitor and record student behavior</p>
       </div>
 
-      <Tabs defaultValue="student">
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="student">Student View</TabsTrigger>
           <TabsTrigger value="class">Class Summary</TabsTrigger>
+          <TabsTrigger value="leaderboard">🏆 Leaderboard</TabsTrigger>
         </TabsList>
 
         {/* ── STUDENT VIEW ── */}
@@ -551,6 +684,11 @@ function TeacherBehaviorView() {
               <p className="text-sm">Select a class to view behavior summary</p>
             </div>
           )}
+        </TabsContent>
+
+                {/* ── LEADERBOARD ── */}
+        <TabsContent value="leaderboard" className="mt-4">
+          <LeaderboardTab />
         </TabsContent>
       </Tabs>
     </div>

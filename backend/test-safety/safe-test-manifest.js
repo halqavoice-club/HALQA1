@@ -26,6 +26,10 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/encryption.test.js',
   'src/tests/assignment-exam-submission.test.js',
   'src/tests/erp-remediation.test.js',
+  // ERP-PHASE2: behavior leaderboard, announcement classIds filter, attendance
+  // in-app notifications — SAFE. Pure unit tests; Prisma, email, sockets, Redis,
+  // and logger are all mocked. No DB, no network.
+  'src/tests/erp-phase2-features.test.js',
   // FEES-P0/P1-REMED: Fees module authorization + Stripe webhook raw-body tests — SAFE
   // Justification: Pure unit tests. All Prisma, Redis, Socket.IO, and (in the
   // webhook file) Stripe SDK calls are mocked; the webhook test uses real
