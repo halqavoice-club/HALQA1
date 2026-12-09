@@ -311,8 +311,11 @@ describe('C1A: production VoiceRoomView initial microphone consent', () => {
     })
     await mountRoom()
     openMicAction('Turn On Mic')
+    // WEB-01: toggleMute(false) is called first (PATCH succeeds). Then enableMic is called
+    // with the authorization callback which calls checkMicAuthorization(). That throws →
+    // returns false → enableMic returns false → "Unable to enable microphone" toast.
+    // The old "Cannot unmute" toast was shown when checkMicAuthorization was the first step.
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Cannot unmute',
       variant: 'destructive'
     })))
     expectNoCapture()

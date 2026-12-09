@@ -1308,17 +1308,18 @@ export function useVoiceRoom(roomId: string | null) {
 
   // ── Actions ─────────────────────────────────────────────────────────────────
 
-  const toggleMute = useCallback(async () => {
+  const toggleMute = useCallback(async (forcedValue?: boolean) => {
     if (!roomId || !myParticipant) return
-    const newMuted = !myParticipant.isMuted
+    const newMuted = forcedValue !== undefined ? forcedValue : !myParticipant.isMuted
     // Optimistic update — flip isMuted immediately so UI responds without waiting for socket
     useVoiceStore.getState().updateParticipant(myParticipant.userId, { isMuted: newMuted })
     try {
       await api.patch(`/voice/${roomId}/mute`, { isMuted: newMuted })
-    } catch {
+    } catch (err) {
       // Rollback on error
       useVoiceStore.getState().updateParticipant(myParticipant.userId, { isMuted: myParticipant.isMuted })
       toast({ title: 'Failed to toggle mute', variant: 'destructive' })
+      throw err
     }
   }, [roomId, myParticipant?.userId, myParticipant?.isMuted]) // eslint-disable-line
 

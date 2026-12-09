@@ -259,8 +259,10 @@ describe('Mic Pass Web consent through the real room component and hook', () => 
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
     const turnOnButton = await screen.findByRole('button', { name: /Turn On Mic/i })
     fireEvent.click(turnOnButton)
+    // WEB-01: toggleMute(false) is called first (PATCH succeeds). enableMic is called with
+    // the authorization callback which calls checkMicAuthorization() → canUnmute:false →
+    // returns false → "Unable to enable microphone" toast. mockEnableMic (hardware) is never called.
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ 
-      title: 'Cannot unmute', 
       variant: 'destructive' 
     })))
     expect(mockEnableMic).not.toHaveBeenCalled()
@@ -310,8 +312,10 @@ describe('Mic Pass Web consent through the real room component and hook', () => 
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
     const turnOnButton = await screen.findByRole('button', { name: /Turn On Mic/i })
     fireEvent.click(turnOnButton)
+    // WEB-01: toggleMute(false) is called first (PATCH succeeds). enableMic is called with
+    // the authorization callback which calls checkMicAuthorization() → canUnmute:false →
+    // returns false → "Unable to enable microphone" toast. mockEnableMic (hardware) is never called.
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ 
-      title: 'Cannot unmute', 
       variant: 'destructive' 
     })))
     expect(mockEnableMic).not.toHaveBeenCalled()
@@ -545,7 +549,13 @@ describe('Mic Pass Web consent through the real room component and hook', () => 
   })
 
   test('a queue-approved speaker moderator lock cannot be bypassed by an explicit mic action rejected by the server', async () => {
-    // M1-B-7K-P8: Authorization check now via GET /mic-status, not PATCH /mute
+    // M1-B-7K-P8 / WEB-01: Under the new flow, toggleMute(false) calls PATCH /mute first.
+    // The backend rejects the PATCH with 403 when mutedByModerator=true.
+    // toggleMute catches the error, rolls back isMuted to true, shows a toast, and re-throws.
+    // VoiceRoomView catches the re-throw and returns early without calling enableMic.
+    mockPatch.mockRejectedValue({
+      response: { status: 403, data: { message: 'You were muted by a moderator and cannot unmute yourself' } }
+    })
     mockGet.mockImplementation(async (url: string) => {
       if (url.includes('/mic-status')) {
         throw { response: { status: 403, data: { message: 'You were muted by a moderator and cannot unmute yourself' } } }

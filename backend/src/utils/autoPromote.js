@@ -283,6 +283,17 @@ async function autoPromoteNext(roomId, io) {
       handRaised: false,
       message: `🎙️ You're on stage at Seat ${promotedSeat}. Tap the microphone to speak.`
     });
+    // WEB-01 FIX: Grant SFU canPublish:true for the auto-promoted speaker.
+    // The promoted user is seated muted (DEF-002 consent model) but must have
+    // canPublish:true on their LiveKit token so they can unmute via "Turn On Mic".
+    // Fire-and-forget — DB seat assignment already committed; SFU transport failure
+    // is non-fatal and logged as a warning.
+    try {
+      const { sfuRevokePublish } = require('./livekitService');
+      sfuRevokePublish(roomId, userId, true, '[voice:auto-promote]')
+        .then(r => { if (r && !r.enforced) logger.warn('[voice:auto-promote] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
+        .catch(err => { logger.warn(`[voice:auto-promote] sfuRevokePublish failed: ${err?.message || err}`); });
+    } catch (sfuErr) { logger.warn(`[voice:auto-promote] sfuRevokePublish require failed: ${sfuErr?.message}`); }
     io.to(`voice:${roomId}`).emit('voice:hand_raised', { roomId, userId, raised: false });
     // Broadcast updated queue
     let q = [];

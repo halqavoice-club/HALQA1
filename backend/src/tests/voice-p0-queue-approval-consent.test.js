@@ -237,7 +237,14 @@ function expectConsentState(h, userId = 'a', role = 'SPEAKER') {
     role, seatNumber: persisted.seatNumber, isMuted: true, handRaised: false,
     mutedByModerator: persisted.mutedByModerator,
   }));
-  expectNoMediaMutation();
+  // WEB-01 FIX: sfuRevokePublish(canPublish:true) is now called unconditionally on
+  // every successful queue promotion. The previous dead guard `if (!promotedIsMuted)`
+  // prevented this call under the DEF-002 consent model; that guard has been removed.
+  // The promoted user must have canPublish:true so they can unmute via "Turn On Mic".
+  // Tag varies by code path: '[voice:promote]' (approveUser) or '[voice:auto-promote]' (autoPromoteNext).
+  expect(sfuRevokePublish).toHaveBeenCalledWith('room-1', userId, true, expect.any(String));
+  // sfuEvict is unrelated to promotion and must still never fire here.
+  expect(sfuEvict).not.toHaveBeenCalled();
 }
 
 describe('Phase 3A-3B2: production queue approval consent with real FIFO helper', () => {
@@ -309,7 +316,9 @@ describe('Phase 3A-3B2: production queue approval consent with real FIFO helper'
     expect(res.statusCode).toBe(200);
     expect(h.participant('a').seatNumber).toBe(3);
     expect(h.participant('actor').seatNumber).toBeNull();
-    expectNoMediaMutation();
+    // WEB-01: seat was assigned so sfuRevokePublish(canPublish:true) must fire; sfuEvict must not.
+    expect(sfuRevokePublish).toHaveBeenCalledWith('room-1', 'a', true, expect.any(String));
+    expect(sfuEvict).not.toHaveBeenCalled();
   });
 
   test.each(['next', 'user'])('%s micLocked rejects without consuming or changing the queue', async (kind) => {

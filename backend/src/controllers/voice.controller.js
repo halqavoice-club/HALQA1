@@ -2751,6 +2751,15 @@ async function grabMic(req, res, next) {
 
     await safeDeleteCache(roomCacheKey(roomId));
 
+    // WEB-01 FIX: Grant SFU canPublish:true for the newly seated speaker/host/mod.
+    // grabMic assigns a stage seat, so the participant must be able to publish audio
+    // when they tap "Turn On Mic". Without this grant the SFU token stays at
+    // canPublish:false (the join-time default) and mic activation is rejected.
+    // Best-effort — DB seat assignment already committed; SFU transport failure is non-fatal.
+    sfuRevokePublish(roomId, userId, true, '[voice:grab-mic]')
+      .then(r => { if (r && !r.enforced) logger.warn('[voice:grab-mic] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
+      .catch(err => { logger.warn(`[voice:grab-mic] sfuRevokePublish failed: ${err?.message || err}`); });
+
     // ── 7. Broadcast ──────────────────────────────────────────────────────
     const io = getIo();
     if (io) {

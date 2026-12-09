@@ -206,6 +206,7 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/voice-creator-return.test.js',
   'src/tests/voice-def-d-moderator-state.test.js',
   'src/tests/voice-def04-self-unmute.test.js',
+  'src/tests/web01-sfu-grant-on-promotion.test.js',
   'src/tests/voice-def04-stale-authorization.test.js',
   'src/tests/voice-forensic-fixes.test.js',
   'src/tests/voice-leave-removal-fix.test.js',

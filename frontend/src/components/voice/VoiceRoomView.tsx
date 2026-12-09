@@ -1757,15 +1757,13 @@ export function VoiceRoomView({ onLeave }: Props) {
                 if (isMicEnabled) {
                   await disableMic().catch(() => {})
                 } else {
-                  // M1-B-7K-P8: Backend authorization check before hardware activation
-                  // Step 1: Check if user can unmute (role, moderator mute state)
-                  const canUnmute = await checkMicAuthorization()
-                  if (!canUnmute) {
-                    toast({
-                      title: 'Cannot unmute',
-                      description: 'You are muted by a moderator or do not have speaker permissions.',
-                      variant: 'destructive',
-                    })
+                  // WEB-01: Signal backend that we are unmuting (PATCH /voice/:id/mute { isMuted: false })
+                  // before activating hardware. This registers the unmute in DB and triggers the SFU
+                  // publish grant — hardware must not activate without the backend acknowledging first.
+                  try {
+                    await toggleMute(false)
+                  } catch {
+                    // toggleMute already shows a toast on failure; do not call enableMic
                     return
                   }
 

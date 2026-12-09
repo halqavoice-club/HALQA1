@@ -684,18 +684,17 @@ async function _promoteUser(req, res, userMeta, roomId, room) {
       message: `You've been approved as a speaker at Seat ${assignedSeat}!`
     });
 
-    // GAP-D1 FIX: Restore SFU canPublish for the newly promoted speaker, but ONLY if they
-    // are being seated without a mute (promotedIsMuted=false). With the DEF-002 consent-first
-    // model, every promotion sets isMuted=true, so this call is a no-op for normal promotions.
-    // It still fires correctly for future cases where a promotion might seat unmuted.
-    if (!promotedIsMuted) {
-      try {
-        const { sfuRevokePublish } = require('../utils/livekitService');
-        sfuRevokePublish(roomId, userId, true, '[voice:promote]')
-          .then(r => { if (r && !r.enforced) logger.warn('[voice:promote] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
-          .catch(() => {});
-      } catch {}
-    }
+    // WEB-01 FIX: Fire SFU canPublish grant unconditionally on queue-approval promotion.
+    // The previous guard `if (!promotedIsMuted)` was unreachable under the DEF-002
+    // consent-first model (every promotion sets isMuted=1), so the SFU token was never
+    // updated to canPublish:true. The promoted speaker needs the grant so they can
+    // publish audio as soon as they tap "Turn On Mic" — without it the SFU rejects them.
+    try {
+      const { sfuRevokePublish } = require('../utils/livekitService');
+      sfuRevokePublish(roomId, userId, true, '[voice:promote]')
+        .then(r => { if (r && !r.enforced) logger.warn('[voice:promote] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
+        .catch(() => {});
+    } catch {}
 
     // BUG-004 FIX: Add LEFT JOIN users so profile fields are included in the snapshot.
     // Audience was already included (no seatNumber filter) from a previous partial fix.
