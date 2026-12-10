@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(224); // +2: erp-library.test.js + erp-class-management.test.js (ERP-PHASE3) — prev 222
+    expect(SAFE_UNIT_TESTS).toHaveLength(226); // +2: web01-sfu-grant-on-promotion.test.js (WEB-01, was added to the manifest without this bump) + voice-sfu01-grant-authorization.test.js (SFU-01) — prev 224
     expect(DESTRUCTIVE_TESTS).toHaveLength(31); // +1: integration/fees.integration.test.js (FEES-P0/P1-REMED) — prev 30
-    expect(discovered).toHaveLength(255); // 224 safe + 31 destructive
+    expect(discovered).toHaveLength(257); // 226 safe + 31 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

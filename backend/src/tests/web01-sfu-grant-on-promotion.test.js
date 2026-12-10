@@ -1,366 +1,438 @@
 "use strict";
 /**
- * WEB-01: SFU canPublish:true grant fires on speaker promotion
+ * WEB-01 (post SFU-01): publishing grants under the SFU-01 authorization contract
  * ─────────────────────────────────────────────────────────────────────────────
  * Evidence class: MOCKED UNIT TESTS
  *
- * Verifies:
- *   Test A — sfuRevokePublish(canPublish:true) is called after a successful
- *            queue-approval promotion (approveUser / _promoteUser path in
- *            voice-queue.controller.js). The previous dead guard
- *            `if (!promotedIsMuted)` has been removed by WEB-01 so the call
- *            now fires unconditionally when a user is seated.
+ * REWRITTEN per the owner decision (Option a): WEB-01's unconditional
+ * promotion-time canPublish:true grant WAS the SFU-01 vulnerability. Under the
+ * SFU-01 design no promotion path grants publishing; the only grants are:
+ *   - the explicit authorized microphone activation (PATCH /voice/:id/mute
+ *     {isMuted:false} → "[voice:self-unmute]" → true) — this is the path the
+ *     web "Turn On Mic" button drives, so it is the WEB-01 regression guard;
+ *   - HOST/MOD grabMic with isMuted=0 and no locks (Change 2b,
+ *     getVoiceAudioPermission-gated → "[voice:grab-mic]" → true).
  *
- *   Test B — sfuRevokePublish(canPublish:true) is called after grabMic
- *            assigns a seat (open-mic path in voice.controller.js). This call
- *            was entirely missing before WEB-01; it has been added.
+ * Verifies:
+ *   A1. approveUser (queue approval) with a clean promotee (DEF-002 isMuted=1)
+ *       → sfuRevokePublish(false) at promotion, NEVER canPublish:true.
+ *   A2. approveUser with a moderator-muted promotee → sfuRevokePublish(false),
+ *       NEVER canPublish:true.
+ *   A3. PATCH self-unmute for a clean seated SPEAKER → sfuRevokePublish(true)
+ *       via "[voice:self-unmute]" and canPublishAudio=true (WEB-01 regression
+ *       guard for the user-visible Turn On Mic flow).
+ *   B1. grabMic (open-mic) by an unmuted HOST with no locks →
+ *       sfuRevokePublish(true) via "[voice:grab-mic]" (post-commit
+ *       findUnique/room read authorized).
+ *   B2. grabMic by a moderator-muted participant → sfuRevokePublish(false),
+ *       NEVER canPublish:true.
+ *
+ * Harness conventions follow voice-sfu01-grant-authorization.test.js.
  */
 
-// ─── Mocks ────────────────────────────────────────────────────────────────────
+// ─── Mocks (declared before any require) ────────────────────────────────────
 
-jest.mock("../utils/prisma", () => ({
+jest.mock('../utils/prisma', () => ({
   voiceRoom: { findUnique: jest.fn() },
   voiceParticipant: {
-    findMany: jest.fn(),
     findUnique: jest.fn(),
-    create: jest.fn(),
+    findFirst: jest.fn(),
+    findMany: jest.fn(),
     update: jest.fn(),
     updateMany: jest.fn(),
   },
-  voiceRoomMember: {
-    findUnique: jest.fn(), create: jest.fn(), update: jest.fn(),
-    count: jest.fn(), upsert: jest.fn(),
-  },
-  user: { findUnique: jest.fn() },
-  auditLog: { create: jest.fn() },
   $queryRaw: jest.fn(),
   $executeRaw: jest.fn(),
   $transaction: jest.fn(),
 }));
 
-jest.mock("../utils/redis", () => ({
-  setCache: jest.fn(),
-  getCache: jest.fn().mockResolvedValue(null),
-  deleteCache: jest.fn().mockResolvedValue(undefined),
-  deleteCachePattern: jest.fn().mockResolvedValue(undefined),
+jest.mock('../utils/redis', () => ({
+  getRedis: jest.fn(),
   isRedisReady: jest.fn().mockReturnValue(false),
+  deleteCache: jest.fn().mockResolvedValue(undefined),
+  setCache: jest.fn().mockResolvedValue(undefined),
+  getCache: jest.fn().mockResolvedValue(null),
 }));
 
-jest.mock("../sockets", () => {
-  const emitFn = jest.fn();
-  const toFn = jest.fn().mockReturnValue({ emit: emitFn });
-  return { getIo: jest.fn().mockReturnValue({ to: toFn, emit: emitFn }) };
-});
+jest.mock('../utils/voiceRoomCache', () => ({
+  invalidateRoomCache: jest.fn().mockResolvedValue(undefined),
+  getNextStageVersion: jest.fn().mockResolvedValue(1),
+  getCurrentStageVersion: jest.fn().mockResolvedValue(1),
+}));
 
-jest.mock("../utils/livekitService", () => ({
-  sfuRevokePublish: jest.fn().mockResolvedValue({ enforced: true, reason: "UPDATED" }),
+jest.mock('../sockets', () => ({ getIo: jest.fn() }));
+
+jest.mock('../utils/livekitService', () => ({
+  sfuRevokePublish: jest.fn().mockResolvedValue({ enforced: true, reason: 'UPDATED' }),
   sfuEvict: jest.fn().mockResolvedValue(undefined),
   getLivekitRoomService: jest.fn().mockReturnValue(null),
 }));
 
-jest.mock("../utils/voiceRoomCache", () => ({
-  invalidateRoomCache: jest.fn().mockResolvedValue(undefined),
-  getNextStageVersion: jest.fn().mockResolvedValue(1),
+jest.mock('../services/notification.service', () => ({ notify: jest.fn().mockResolvedValue(undefined) }));
+
+jest.mock('../utils/logger', () => ({
+  info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(),
 }));
 
-jest.mock("../utils/feedLive", () => ({
-  broadcastLiveStart: jest.fn(),
-  broadcastLiveEnd: jest.fn(),
-  broadcastLiveUpdate: jest.fn(),
+jest.mock('../utils/feedLive', () => ({
+  broadcastLiveStart: jest.fn(), broadcastLiveEnd: jest.fn(), broadcastLiveUpdate: jest.fn(),
 }));
 
-jest.mock("../services/queue.service", () => ({
-  queueBulkNotifications: jest.fn(),
-  scheduleRoomReminder: jest.fn(),
-  cancelRoomReminder: jest.fn(),
-  scheduleRoomSleep: jest.fn().mockResolvedValue(undefined),
-  cancelRoomSleep: jest.fn().mockResolvedValue(undefined),
+jest.mock('../services/queue.service', () => ({
+  queueBulkNotifications: jest.fn().mockResolvedValue(undefined),
+  scheduleRoomReminder: jest.fn().mockResolvedValue(undefined),
+  cancelRoomReminder: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock("../services/notification.service", () => ({
-  notify: jest.fn().mockResolvedValue(undefined),
+jest.mock('../services/voiceRoomLifecycle.service', () => ({
+  terminateVoiceRoom: jest.fn().mockResolvedValue(undefined),
+  runSfuCleanup: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock("../utils/voiceQueue", () => ({
-  clearQueue: jest.fn(),
+jest.mock('../utils/storage', () => ({
+  saveFile: jest.fn(), deleteFile: jest.fn(),
+}));
+
+jest.mock('../utils/voiceQueue', () => ({
+  clearQueue: jest.fn().mockResolvedValue(undefined),
   enqueue: jest.fn().mockResolvedValue(1),
   getQueue: jest.fn().mockResolvedValue([]),
-  isInQueue: jest.fn().mockResolvedValue(true),
+  isInQueue: jest.fn().mockResolvedValue(false),
   dequeue: jest.fn().mockResolvedValue(undefined),
   peekNext: jest.fn().mockResolvedValue(null),
   requeue: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock("../utils/autoPromote", () => ({
-  autoPromoteNext: jest.fn().mockResolvedValue(null),
+jest.mock('../utils/autoPromote', () => ({
+  autoPromoteNext: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock("../utils/logger", () => ({
-  info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(),
+jest.mock('../utils/voiceSeat', () => ({
+  findAvailableSeat: jest.fn().mockResolvedValue(2),
+  assignSeat: jest.fn().mockResolvedValue(undefined),
+  countOnStage: jest.fn().mockResolvedValue(1),
 }));
 
-jest.mock("../utils/search", () => ({
-  searchVoiceRooms: jest.fn().mockResolvedValue([]),
-}));
-
-jest.mock("../controllers/voice-stats.controller", () => ({
-  upsertDailyStats: jest.fn().mockResolvedValue(undefined),
-}));
-
-jest.mock("../utils/response", () => ({
-  successResponse: (res, data, msg, code) => {
-    res.statusCode = code || 200;
-    res.body = { success: true, data, message: msg };
+jest.mock('../utils/response', () => ({
+  successResponse: (res, data, message, status = 200) => {
+    Object.assign(res, { statusCode: status, body: { success: true, data, message } });
     return res;
   },
-  errorResponse: (res, msg, code) => {
-    res.statusCode = code || 400;
-    res.body = { success: false, message: msg };
+  errorResponse: (res, message, status = 400) => {
+    Object.assign(res, { statusCode: status, body: { success: false, message } });
     return res;
   },
   paginatedResponse: jest.fn(),
-  getPagination: jest.fn().mockReturnValue({ skip: 0, page: 1, limit: 20 }),
-  buildPaginationMeta: jest.fn(),
+  getPagination: jest.fn().mockReturnValue({ skip: 0, take: 20 }),
+  buildPaginationMeta: jest.fn().mockReturnValue({}),
 }));
 
-jest.mock("../utils/voiceSeat", () => ({
-  findAvailableSeat: jest.fn().mockReturnValue(2),
-  assignSeat: jest.fn().mockResolvedValue(undefined),
-  countOnStage: jest.fn().mockResolvedValue(0),
-}));
+// ─── Imports ─────────────────────────────────────────────────────────────────
 
-// ─── Imports ──────────────────────────────────────────────────────────────────
-const voiceQueueCtrl = require("../controllers/voice-queue.controller");
-const voiceCtrl = require("../controllers/voice.controller");
-const prisma = require("../utils/prisma");
-const { sfuRevokePublish } = require("../utils/livekitService");
-const { getIo } = require("../sockets");
+const prisma = require('../utils/prisma');
+const { getIo } = require('../sockets');
+const { sfuRevokePublish } = require('../utils/livekitService');
+const { approveUser } = require('../controllers/voice-queue.controller');
+const { toggleMute, grabMic } = require('../controllers/voice.controller');
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-function makeRes() {
-  const res = { statusCode: 200, body: null };
-  res.status = (c) => { res.statusCode = c; return res; };
-  res.json = (d) => { res.body = d; return res; };
-  return res;
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+const ROOM_ID = 'room-web01';
+
+function makeIo() {
+  const emit = jest.fn();
+  const to = jest.fn().mockReturnValue({ emit });
+  return { to, emit };
 }
-const next = jest.fn();
 
-// ─── Shared stateful setup ────────────────────────────────────────────────────
-// Sets up smart mocks that mirror the data model so the controller
-// flows all the way to the SFU call without mock sequence fragility.
-function setupPromotion({ roomId, approverId, userId }) {
-  const room = {
-    id: roomId, status: "LIVE", deletedAt: null, isOpenMic: true,
-    micLocked: false, maxSpeakers: 12, hostId: approverId, allMuted: false,
-    lockedSeats: null,
+function makePRoom(overrides = {}) {
+  return {
+    id: ROOM_ID, status: 'LIVE', micLocked: false, allMuted: false,
+    isOpenMic: true, maxSpeakers: 8, lockedSeats: [], deletedAt: null,
+    hostId: 'host-user',
+    ...overrides,
   };
-  const participants = {
-    [approverId]: {
-      id: `p-${approverId}`, roomId, userId: approverId, role: "MODERATOR",
-      isMuted: false, mutedByModerator: false, handRaised: false, handRaisedAt: null,
-      seatNumber: 1, isActive: true, wasKicked: false,
-      user: { id: approverId, firstName: "Mod", lastName: "User", avatarUrl: null },
-    },
-    [userId]: {
-      id: `p-${userId}`, roomId, userId, role: "AUDIENCE",
-      isMuted: true, mutedByModerator: false, handRaised: true,
-      handRaisedAt: new Date(Date.now() - 5000), seatNumber: null, isActive: true, wasKicked: false,
-      user: { id: userId, firstName: "Speaker", lastName: "One", avatarUrl: null },
-    },
+}
+
+function makeParticipant(overrides = {}) {
+  return {
+    id: 'p-1', roomId: ROOM_ID, userId: 'user-1',
+    role: 'SPEAKER', seatNumber: 2, isActive: true,
+    isMuted: false, mutedByModerator: false,
+    handRaised: false, handRaisedAt: null,
+    wasKicked: false, isBanned: false, mutedByRoom: false,
+    ...overrides,
   };
+}
 
-  // voiceRoom.findUnique — always return the room
-  prisma.voiceRoom.findUnique.mockResolvedValue({ ...room });
+// grabMic: initial raw participant read, in-tx re-reads, seat UPDATE, then the
+// Change 2b post-commit Promise.all (voiceParticipant.findUnique +
+// voiceRoom.findUnique) that gates the grant.
+function setupGrabMic({ p, room, postCommitP }) {
+  const r = makePRoom(room);
 
-  // voiceParticipant.findUnique — resolve by roomId_userId.userId
-  prisma.voiceParticipant.findUnique.mockImplementation(async ({ where }) => {
-    const uid = where?.roomId_userId?.userId || where?.id;
-    return participants[uid] ? { ...participants[uid] } : null;
-  });
+  prisma.voiceRoom.findUnique.mockResolvedValue(r);
 
-  // $queryRaw — handle all raw SQL patterns the controllers use
-  prisma.$queryRaw.mockImplementation(async (strings, ...values) => {
-    const text = Array.isArray(strings) ? strings.join("?") : String(strings);
-    // Seated participant count
-    if (/COUNT\(\*\)/i.test(text)) {
-      return [{ cnt: 1 }]; // approver is seated at seat 1
+  prisma.$queryRaw.mockImplementation(async (strings) => {
+    const sql = strings.join('?');
+    // 1. Initial participant read with VRM join
+    if (/voice_room_members/.test(sql)) {
+      return [{ ...p, isBanned: 0 }];
     }
-    // Occupied seat numbers
-    if (/SELECT seatNumber FROM/i.test(text) && !/userId/.test(text)) {
-      return [{ seatNumber: 1 }]; // seat 1 is occupied by approver
-    }
-    // Single participant by userId (seatRow check)
-    if (/SELECT seatNumber FROM/i.test(text) && /userId/.test(text)) {
-      const uid = values.find((v) => typeof v === "string" && participants[v]);
-      return uid ? [{ seatNumber: participants[uid].seatNumber }] : [];
-    }
-    // stage_state broadcast
-    if (/FROM voice_participants/i.test(text)) {
-      return Object.values(participants).map((p) => ({
-        ...p, ...p.user,
-        isMuted: p.isMuted ? 1 : 0, handRaised: p.handRaised ? 1 : 0,
-        mutedByModerator: p.mutedByModerator ? 1 : 0, isActive: p.isActive ? 1 : 0,
-        wasKicked: p.wasKicked ? 1 : 0,
-      }));
-    }
-    // participant lookup with isBanned join (grabMic)
-    if (/COALESCE.*isBanned/i.test(text)) {
-      const uid = values.find((v) => typeof v === "string" && participants[v]);
-      if (!uid) return [];
-      const p = participants[uid];
-      return [{ ...p, isActive: 1, wasKicked: 0, isBanned: 0 }];
-    }
-    // in-tx current state re-read
-    if (/SELECT role.*FROM voice_participants/i.test(text)) {
-      const uid = values.find((v) => typeof v === "string" && participants[v]);
-      if (!uid) return [];
-      const p = participants[uid];
+    // 2. In-tx participant re-read
+    if (/SELECT role.*seatNumber.*isActive/.test(sql) || (/FROM voice_participants/.test(sql) && /LIMIT 1/.test(sql) && !/LEFT JOIN/.test(sql))) {
       return [{ role: p.role, isMuted: p.isMuted ? 1 : 0, seatNumber: p.seatNumber, isActive: 1 }];
     }
-    // in-tx room re-read (grabMic inner tx)
-    if (/SELECT micLocked.*FROM voice_rooms/i.test(text)) {
-      return [{ micLocked: 0, isOpenMic: 1, maxSpeakers: 12, allMuted: 0, lockedSeats: null }];
+    // 3. In-tx room re-read
+    if (/FROM voice_rooms/.test(sql)) {
+      return [{ id: r.id, micLocked: 0, isOpenMic: 1, maxSpeakers: r.maxSpeakers || 8, allMuted: r.allMuted ? 1 : 0, lockedSeats: null }];
     }
-    // Default: return empty
+    if (/COUNT\(\*\)/.test(sql)) return [{ cnt: 0 }];
+    // 4b. Occupied seats
+    if (/SELECT seatNumber FROM voice_participants/.test(sql)) return [];
+    // 5. Stage state broadcast
+    if (/FROM voice_participants vp/.test(sql) && /LEFT JOIN users/.test(sql)) return [];
     return [];
   });
 
-  // $executeRaw — the UPDATE inside the tx succeeds (1 row affected)
   prisma.$executeRaw.mockResolvedValue(1);
+  prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
 
-  // $transaction — run callback with prisma itself
-  prisma.$transaction.mockImplementation(async (fn) => {
-    if (Array.isArray(fn)) return Promise.all(fn);
-    return fn(prisma);
-  });
-
-  // mutedByModerator re-read after executeRaw in tx
-  // We need findUnique to also return this for the post-update read inside the tx
-  prisma.voiceParticipant.findUnique.mockImplementation(async ({ where, select }) => {
-    const uid = where?.roomId_userId?.userId;
-    if (!uid) return null;
-    const p = participants[uid];
-    if (!p) return null;
-    // If only mutedByModerator is selected (the post-update read in _promoteUser)
-    if (select && Object.keys(select).length === 1 && select.mutedByModerator) {
-      return { mutedByModerator: false };
-    }
-    return { ...p };
-  });
+  // Post-commit reads (Change 2b): participant state after the seat UPDATE.
+  prisma.voiceParticipant.findUnique.mockResolvedValue(postCommitP || p);
 }
 
-// ─── Tests ────────────────────────────────────────────────────────────────────
-describe("WEB-01: SFU canPublish:true grant fires on speaker promotion", () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    const emitFn = jest.fn();
-    const toFn = jest.fn().mockReturnValue({ emit: emitFn });
-    getIo.mockReturnValue({ to: toFn, emit: emitFn });
-    sfuRevokePublish.mockResolvedValue({ enforced: true, reason: "UPDATED" });
+// approveUser/_promoteUser: in-memory participant state interpreted by all
+// findUnique/$queryRaw/$executeRaw mocks.
+function setupPromote({ promoteeOverrides = {} } = {}) {
+  const actor = {
+    id: 'p-actor', roomId: ROOM_ID, userId: 'actor',
+    role: 'HOST', seatNumber: 1, isActive: true,
+    isMuted: false, mutedByModerator: false,
+    handRaised: false, handRaisedAt: null, wasKicked: false,
+    user: { id: 'actor', firstName: 'A', lastName: 'B', avatarUrl: null },
+  };
+  const promotee = {
+    id: 'p-promo', roomId: ROOM_ID, userId: 'promotee',
+    role: 'AUDIENCE', seatNumber: null, isActive: true,
+    isMuted: false, mutedByModerator: false,
+    handRaised: true, handRaisedAt: new Date(1000), wasKicked: false,
+    user: { id: 'promotee', firstName: 'P', lastName: 'Q', avatarUrl: null },
+    ...promoteeOverrides,
+  };
+  if (!promotee.user) {
+    promotee.user = { id: 'promotee', firstName: 'P', lastName: 'Q', avatarUrl: null };
+  }
+  const participants = [actor, promotee];
+  const room = makePRoom({ maxSpeakers: 8, lockedSeats: [] });
+
+  const find = (uid) => participants.find(p => p.userId === uid);
+
+  prisma.voiceRoom.findUnique.mockResolvedValue({ ...room });
+
+  prisma.voiceParticipant.findUnique.mockImplementation(async ({ where }) => {
+    const uid = where?.roomId_userId?.userId;
+    if (!uid) return null;
+    const p = find(uid);
+    if (!p) return null;
+    return { ...p, user: p.user ? { ...p.user } : null };
+  });
+  prisma.voiceParticipant.findFirst.mockResolvedValue({ ...promotee, user: { ...promotee.user } });
+
+  prisma.$queryRaw.mockImplementation(async (strings) => {
+    const sql = strings.join('?');
+    if (/COUNT\(\*\)/.test(sql)) return [{ cnt: 1 }];
+    if (/SELECT seatNumber FROM voice_participants/.test(sql) && !/userId/.test(sql)) {
+      return participants.filter(p => p.seatNumber != null).map(p => ({ seatNumber: p.seatNumber }));
+    }
+    if (/SELECT seatNumber FROM voice_participants/.test(sql) && /userId/.test(sql)) {
+      return [{ seatNumber: promotee.seatNumber }];
+    }
+    if (/FROM voice_participants vp/.test(sql)) {
+      return participants.map(p => ({
+        ...p, firstName: p.user?.firstName ?? 'X', lastName: p.user?.lastName ?? 'Y', avatarUrl: null,
+      }));
+    }
+    return [];
   });
 
-  // ── Test A: SFU grant fires on queue-approval promotion ──────────────────
-  test("A. approveUser (queue approval): sfuRevokePublish called with canPublish:true", async () => {
-    const roomId = "room-qa-1";
-    const approverId = "mod-1";
-    const userId = "speaker-1";
-
-    setupPromotion({ roomId, approverId, userId });
-
-    const req = {
-      params: { id: roomId, userId },
-      body: {},
-      query: {},
-      user: { id: approverId, firstName: "Mod", lastName: "User", avatarUrl: null, role: "USER" },
-    };
-    const res = makeRes();
-
-    await voiceQueueCtrl.approveUser(req, res, next);
-
-    expect(res.statusCode).toBe(200);
-
-    // Allow fire-and-forget promise to settle
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // sfuRevokePublish must have been called with canPublish:true for the promoted user
-    const grantCalls = sfuRevokePublish.mock.calls.filter(
-      ([rId, uId, canPublish]) => rId === roomId && uId === userId && canPublish === true
-    );
-    expect(grantCalls).toHaveLength(1);
-    expect(grantCalls[0][3]).toBe("[voice:promote]");
+  // $executeRaw: apply the seat UPDATE to in-memory state (DEF-002: seated → isMuted=1)
+  prisma.$executeRaw.mockImplementation(async (strings, ...vals) => {
+    const sql = strings.join('?');
+    if (/UPDATE voice_participants/.test(sql) && /seatNumber/.test(sql)) {
+      const seatVal = vals.find(v => typeof v === 'number' && v > 0 && v < 20);
+      if (seatVal != null) {
+        promotee.seatNumber = seatVal;
+        promotee.isMuted = true;   // DEF-002
+        promotee.role = 'SPEAKER';
+        promotee.handRaised = false;
+      }
+      return 1;
+    }
+    return 1;
   });
 
-  // ── Test B: SFU grant fires on grabMic (open-mic path) ───────────────────
-  test("B. grabMic (open-mic): sfuRevokePublish called with canPublish:true", async () => {
-    const roomId = "room-gm-1";
-    const userId = "grabber-1";
-    const hostId = "host-1";
+  prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
 
-    // grabMic uses voiceRoom.findUnique then $queryRaw for participant
-    prisma.voiceRoom.findUnique.mockResolvedValue({
-      id: roomId, status: "LIVE", deletedAt: null, isOpenMic: true,
-      micLocked: false, maxSpeakers: 12, hostId, allMuted: false,
-    });
+  return { participants, room, find };
+}
 
-    const participant = {
-      id: "p-grabber", roomId, userId, role: "AUDIENCE",
-      isMuted: true, mutedByModerator: false, handRaised: false, handRaisedAt: null,
-      seatNumber: null, isActive: true, wasKicked: false,
-    };
+// ─── beforeEach ──────────────────────────────────────────────────────────────
 
-    prisma.$queryRaw.mockImplementation(async (strings, ...values) => {
-      const text = Array.isArray(strings) ? strings.join("?") : String(strings);
-      // Initial participant lookup (LEFT JOIN voice_room_members)
-      if (/COALESCE.*isBanned/i.test(text)) {
-        return [{ ...participant, isActive: 1, wasKicked: 0, isBanned: 0 }];
-      }
-      // in-tx current state re-read
-      if (/SELECT role.*isMuted.*seatNumber.*isActive/i.test(text)) {
-        return [{ role: "AUDIENCE", isMuted: 1, seatNumber: null, isActive: 1 }];
-      }
-      // in-tx room re-read
-      if (/SELECT micLocked.*FROM voice_rooms/i.test(text)) {
-        return [{ micLocked: 0, isOpenMic: 1, maxSpeakers: 12, allMuted: 0, lockedSeats: null }];
-      }
-      // in-tx occupied seats
-      if (/SELECT seatNumber FROM/i.test(text)) {
-        return []; // no seats taken
-      }
-      // stage_state broadcast
-      if (/FROM voice_participants/i.test(text)) {
-        return [];
-      }
-      return [];
-    });
+beforeEach(() => {
+  jest.clearAllMocks();
+  sfuRevokePublish.mockResolvedValue({ enforced: true, reason: 'UPDATED' });
+  getIo.mockReturnValue(makeIo());
+  prisma.voiceRoom.findUnique.mockResolvedValue(makePRoom());
+  prisma.$queryRaw.mockResolvedValue([]);
+  prisma.$executeRaw.mockResolvedValue(1);
+  prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
+  prisma.voiceParticipant.findUnique.mockResolvedValue(null);
+  prisma.voiceParticipant.updateMany.mockResolvedValue({ count: 1 });
+});
 
-    prisma.$executeRaw.mockResolvedValue(1);
-    prisma.$transaction.mockImplementation(async (fn) => {
-      if (Array.isArray(fn)) return Promise.all(fn);
-      return fn(prisma);
-    });
+// ─── Promotion paths NEVER grant (SFU-01) ────────────────────────────────────
+
+describe('WEB-01 (post SFU-01): queue-approval promotion never grants publishing', () => {
+  test('A1. approveUser with a clean promotee (DEF-002 isMuted=1) → sfuRevokePublish(false), never true', async () => {
+    setupPromote({ promoteeOverrides: { mutedByModerator: false } });
 
     const req = {
-      params: { id: roomId },
-      body: {},
-      query: {},
-      user: { id: userId, firstName: "Grabber", lastName: "One", avatarUrl: null, role: "USER" },
+      params: { id: ROOM_ID, userId: 'promotee' },
+      user: { id: 'actor', firstName: 'A', lastName: 'B' },
     };
-    const res = makeRes();
+    const res = {};
+    await approveUser(req, res, jest.fn());
 
-    await voiceCtrl.grabMic(req, res, next);
+    await new Promise(r => setImmediate(r));
+
+    const sfuCalls = sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'promotee' && c[3] === '[voice:promote]'
+    );
+    expect(sfuCalls.length).toBeGreaterThanOrEqual(1);
+    expect(sfuCalls[sfuCalls.length - 1][2]).toBe(false);
+    // WEB-01 anti-assertion: the promotion path must never grant canPublish:true
+    expect(sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'promotee' && c[3] === '[voice:promote]' && c[2] === true
+    )).toHaveLength(0);
+  });
+
+  test('A2. approveUser with a moderator-muted promotee → sfuRevokePublish(false), never true', async () => {
+    setupPromote({ promoteeOverrides: { mutedByModerator: true } });
+
+    const req = {
+      params: { id: ROOM_ID, userId: 'promotee' },
+      user: { id: 'actor', firstName: 'A', lastName: 'B' },
+    };
+    const res = {};
+    await approveUser(req, res, jest.fn());
+
+    await new Promise(r => setImmediate(r));
+
+    const sfuCalls = sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'promotee' && c[3] === '[voice:promote]'
+    );
+    expect(sfuCalls.length).toBeGreaterThanOrEqual(1);
+    expect(sfuCalls[sfuCalls.length - 1][2]).toBe(false);
+    expect(sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'promotee' && c[3] === '[voice:promote]' && c[2] === true
+    )).toHaveLength(0);
+  });
+});
+
+// ─── The real WEB-01 flow: explicit activation grants ────────────────────────
+
+describe('WEB-01 (post SFU-01): explicit microphone activation grants publishing', () => {
+  test('A3. PATCH self-unmute for a clean seated SPEAKER → sfuRevokePublish(true) "[voice:self-unmute]" (Turn On Mic regression guard)', async () => {
+    const p = makeParticipant({
+      userId: 'spk', role: 'SPEAKER', seatNumber: 2,
+      isMuted: true, mutedByModerator: false,
+    });
+    // findUnique: 1st = initial participant read, 2nd = post-update `updated` read
+    prisma.voiceParticipant.findUnique
+      .mockResolvedValueOnce({ ...p })
+      .mockResolvedValue({ ...p, isMuted: false });
+    prisma.voiceParticipant.updateMany.mockResolvedValue({ count: 1 });
+    prisma.voiceRoom.findUnique.mockResolvedValue(makePRoom());
+
+    const req = {
+      params: { id: ROOM_ID },
+      body: { isMuted: false }, // no targetUserId → self-unmute (Turn On Mic)
+      user: { id: 'spk' },
+    };
+    const res = {};
+    await toggleMute(req, res, jest.fn());
 
     expect(res.statusCode).toBe(200);
+    expect(res.body.data.canPublishAudio).toBe(true);
 
-    // Allow fire-and-forget promise to settle
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // sfuRevokePublish must have been called with canPublish:true for the seated user
-    const grantCalls = sfuRevokePublish.mock.calls.filter(
-      ([rId, uId, canPublish]) => rId === roomId && uId === userId && canPublish === true
+    const unmuteCalls = sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'spk' && c[3] === '[voice:self-unmute]'
     );
-    expect(grantCalls).toHaveLength(1);
-    expect(grantCalls[0][3]).toBe("[voice:grab-mic]");
+    expect(unmuteCalls.length).toBeGreaterThanOrEqual(1);
+    expect(unmuteCalls[0][2]).toBe(true);
+  });
+});
+
+// ─── grabMic grant is gated on the post-commit authoritative read ───────────
+
+describe('WEB-01 (post SFU-01): grabMic grant gated on post-commit permission read', () => {
+  test('B1. unmuted HOST with no locks → sfuRevokePublish(true) "[voice:grab-mic]"', async () => {
+    const p = makeParticipant({
+      userId: 'host-user', role: 'HOST', seatNumber: null,
+      isMuted: false, mutedByModerator: false,
+    });
+    const postCommitP = {
+      ...p, seatNumber: 1, isActive: true, isMuted: false, mutedByModerator: false,
+    };
+
+    setupGrabMic({ p, room: { isOpenMic: true, allMuted: false }, postCommitP });
+
+    const req = {
+      params: { id: ROOM_ID },
+      user: { id: 'host-user', firstName: 'H', lastName: 'O', avatarUrl: null },
+    };
+    const res = {};
+    await grabMic(req, res, jest.fn());
+
+    await new Promise(r => setImmediate(r));
+
+    const grabCalls = sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'host-user' && c[3] === '[voice:grab-mic]'
+    );
+    expect(grabCalls.length).toBeGreaterThanOrEqual(1);
+    expect(grabCalls[grabCalls.length - 1][2]).toBe(true);
+  });
+
+  test('B2. moderator-muted participant → sfuRevokePublish(false) "[voice:grab-mic]", never true', async () => {
+    const p = makeParticipant({
+      userId: 'mod-muted', role: 'AUDIENCE', seatNumber: null,
+      isMuted: true, mutedByModerator: true,
+    });
+    // Post-commit state: seated, moderator lock preserved, isMuted=1
+    const postCommitP = {
+      ...p, role: 'SPEAKER', seatNumber: 2, isActive: true,
+      isMuted: true, mutedByModerator: true,
+    };
+
+    setupGrabMic({ p, room: { isOpenMic: true, allMuted: false }, postCommitP });
+
+    const req = {
+      params: { id: ROOM_ID },
+      user: { id: 'mod-muted', firstName: 'A', lastName: 'B', avatarUrl: null },
+    };
+    const res = {};
+    await grabMic(req, res, jest.fn());
+
+    await new Promise(r => setImmediate(r));
+
+    const grabCalls = sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'mod-muted' && c[3] === '[voice:grab-mic]'
+    );
+    expect(grabCalls.length).toBeGreaterThanOrEqual(1);
+    expect(grabCalls[grabCalls.length - 1][2]).toBe(false);
+    expect(sfuRevokePublish.mock.calls.filter(
+      c => c[1] === 'mod-muted' && c[3] === '[voice:grab-mic]' && c[2] === true
+    )).toHaveLength(0);
   });
 });

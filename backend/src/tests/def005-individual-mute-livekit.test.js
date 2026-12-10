@@ -11,7 +11,8 @@
  *      the target participant's DB record.
  *   5. An SFU failure returns sfuEnforced=false with HTTP 200; DB and socket
  *      events still fire.
- *   6. Self-mute does NOT call sfuRevokePublish.
+ *   6. Self-mute calls sfuRevokePublish with canPublish=false (VC-F-001 /
+ *      SFU-01: isMuted=true must deny SFU publishing immediately).
  *
  * IMPORTANT: These mocked tests do NOT prove that an active LiveKit audio
  * track stopped transmitting. They only verify that the correct API call
@@ -412,7 +413,7 @@ describe('DEF-005 — toggleMute() SFU enforcement (MOCKED)', () => {
 
   // ── Test 6 ──────────────────────────────────────────────────────────────────
   test(
-    'self-mute does NOT call sfuRevokePublish',
+    'self-mute calls sfuRevokePublish with canPublish=false (VC-F-001 / SFU-01)',
     async () => {
       // Self-mute: no targetUserId — subjectId === callerId
       // F5E FIX: add 2nd findUnique mock for post-write `updated` re-read.
@@ -436,7 +437,14 @@ describe('DEF-005 — toggleMute() SFU enforcement (MOCKED)', () => {
 
       await voiceCtrl.toggleMute(req, res, next);
 
-      expect(sfuRevokePublish).not.toHaveBeenCalled();
+      // VC-F-001 / SFU-01: self-mute must revoke SFU publishing immediately
+      // (fire-and-forget, invoked synchronously before the response returns).
+      expect(sfuRevokePublish).toHaveBeenCalledWith(
+        'room-1', 'speaker-id', false, '[voice:self-mute]'
+      );
+      // The self-mute revocation must never be a canPublish=true grant
+      const trueCalls = sfuRevokePublish.mock.calls.filter(c => c[2] === true);
+      expect(trueCalls).toHaveLength(0);
       expect(res.statusCode).toBe(200);
       // sfuEnforced should not be present in self-mute response
       expect(res.body.data.sfuEnforced).toBeUndefined();
