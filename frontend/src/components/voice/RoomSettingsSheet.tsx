@@ -252,7 +252,7 @@ function MemberPanel({ onBack }: { onBack: () => void }) {
 
 // ─── Sub-panel: Mic Seat Settings ─────────────────────────────────────────────
 function MicSeatPanel({ onBack }: { onBack: () => void }) {
-  const { activeRoom } = useVoiceStore()
+  const { activeRoom, updateRoom } = useVoiceStore()
   const { toast } = useToast()
   const [maxSpeakers, setMaxSpeakers] = useState(activeRoom?.maxSpeakers ?? 10)
   const [saving, setSaving] = useState(false)
@@ -262,6 +262,7 @@ function MicSeatPanel({ onBack }: { onBack: () => void }) {
     setSaving(true)
     try {
       await api.patch(`/voice/${activeRoom.id}`, { maxSpeakers })
+      updateRoom({ maxSpeakers })
       toast({ title: '✅ Mic seat limit updated' })
     } catch (e: any) {
       toast({ title: e?.response?.data?.message || 'Failed', variant: 'destructive' })

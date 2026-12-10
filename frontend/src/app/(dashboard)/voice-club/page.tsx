@@ -177,6 +177,7 @@ export default function VoiceClubPage() {
       coverImageUrl?: string | null
       commentsEnabled?: boolean; slowMode?: boolean; messageType?: string
       reactionsEnabled?: boolean; micLocked?: boolean; isOpenMic?: boolean
+      maxSpeakers?: number
     }) => {
       const patch = (old: VoiceRoom[] | undefined) =>
         old ? old.map(r => r.id === data.roomId
@@ -194,6 +195,7 @@ export default function VoiceClubPage() {
               ...(data.messageType      !== undefined && { messageType:      data.messageType as VoiceRoom['messageType'] }),
               ...(data.micLocked        !== undefined && { micLocked:        data.micLocked }),
               ...(data.isOpenMic        !== undefined && { isOpenMic:        data.isOpenMic }),
+              ...(data.maxSpeakers      !== undefined && { maxSpeakers:      data.maxSpeakers }),
             }
           : r
         ) : old

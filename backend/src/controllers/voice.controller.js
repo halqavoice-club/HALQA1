@@ -3043,7 +3043,8 @@ async function updateRoom(req, res, next) {
     }
 
     // HOST can edit all allowed fields; MODERATOR can only edit chat/reaction settings
-    const hostOnlyFields    = ['title', 'description', 'privacy', 'topic', 'coverEmoji', 'coverImageUrl'];
+    // maxSpeakers is host-only: stage capacity is a room design decision, not a moderation setting
+    const hostOnlyFields    = ['title', 'description', 'privacy', 'topic', 'coverEmoji', 'coverImageUrl', 'maxSpeakers'];
     const modAllowedFields  = ['commentsEnabled', 'slowMode', 'messageType', 'reactionsEnabled'];
 
     const data = {};
@@ -3065,25 +3066,83 @@ async function updateRoom(req, res, next) {
     if (Object.keys(data).length === 0) {
       return errorResponse(res, 'No valid fields to update', 400);
     }
+    // Coerce maxSpeakers to integer — Zod already guarantees it, but explicit cast
+    // guards against edge cases if middleware order ever changes.
+    if (data.maxSpeakers !== undefined) {
+      data.maxSpeakers = parseInt(data.maxSpeakers, 10);
+    }
     data.updatedAt = new Date();
 
-    const updated = await prisma.voiceRoom.update({ where: { id: roomId }, data });
+    let updated;
+    try {
+      updated = await prisma.$transaction(async (tx) => {
+        // Lock the room row to prevent concurrent seat assignments from racing
+        // the maxSpeakers check (TOCTOU guard — same pattern as grabMic).
+        const [txRoom] = await tx.$queryRaw`
+          SELECT id, maxSpeakers, lockedSeats FROM voice_rooms
+          WHERE id = ${roomId} FOR UPDATE LIMIT 1
+        `;
+        if (!txRoom) {
+          const e = new Error('Room not found'); e.statusCode = 404; throw e;
+        }
+
+        if (data.maxSpeakers !== undefined) {
+          const newMax = data.maxSpeakers;
+
+          // Rule 2: reject if new capacity is below the occupied-seat count
+          const [{ cnt }] = await tx.$queryRaw`
+            SELECT COUNT(*) as cnt FROM voice_participants
+            WHERE roomId = ${roomId} AND isActive = 1 AND seatNumber IS NOT NULL
+          `;
+          const occupiedCount = Number(cnt ?? 0);
+          if (newMax < occupiedCount) {
+            const e = new Error(
+              `Cannot reduce capacity to ${newMax} — ${occupiedCount} seat${occupiedCount !== 1 ? 's are' : ' is'} currently occupied`
+            );
+            e.statusCode = 400; throw e;
+          }
+
+          // Rule 3: reject if any locked seat's 0-based index falls outside the new range
+          let lockedArr = txRoom.lockedSeats;
+          if (typeof lockedArr === 'string') {
+            try { lockedArr = JSON.parse(lockedArr); } catch { lockedArr = []; }
+          }
+          if (!Array.isArray(lockedArr)) lockedArr = [];
+          const outOfRange = lockedArr.filter(i => i >= newMax);
+          if (outOfRange.length > 0) {
+            const seatLabels = outOfRange.map(i => `Seat ${i + 1}`).join(', ');
+            const e = new Error(
+              `Cannot reduce capacity to ${newMax} — ${seatLabels} ${outOfRange.length === 1 ? 'is' : 'are'} locked. Unlock ${outOfRange.length === 1 ? 'it' : 'them'} first.`
+            );
+            e.statusCode = 400; throw e;
+          }
+        }
+
+        // All guards passed — perform the update atomically within the transaction
+        return await tx.voiceRoom.update({ where: { id: roomId }, data });
+      });
+    } catch (txErr) {
+      if (txErr.statusCode) return errorResponse(res, txErr.message, txErr.statusCode);
+      throw txErr;
+    }
+
     await invalidateRoomCache(roomId, null);
 
     const io = getIo();
     if (io) {
       io.to(`voice:${roomId}`).emit('voice:room_updated', {
         roomId,
-        title:           updated.title,
-        description:     updated.description,
-        topic:           updated.topic,
-        privacy:         updated.privacy,
-        coverEmoji:      updated.coverEmoji,
-        coverImageUrl:   updated.coverImageUrl,
-        commentsEnabled: updated.commentsEnabled,
-        slowMode:        updated.slowMode,
-        messageType:     updated.messageType,
+        title:            updated.title,
+        description:      updated.description,
+        topic:            updated.topic,
+        privacy:          updated.privacy,
+        coverEmoji:       updated.coverEmoji,
+        coverImageUrl:    updated.coverImageUrl,
+        commentsEnabled:  updated.commentsEnabled,
+        slowMode:         updated.slowMode,
+        messageType:      updated.messageType,
         reactionsEnabled: updated.reactionsEnabled,
+        maxSpeakers:      updated.maxSpeakers,
       });
     }
 
