@@ -280,7 +280,7 @@ function MicSeatPanel({ onBack }: { onBack: () => void }) {
       <div className="rs-section">
         <p className="rs-section-label">Max speakers on stage</p>
         <div className="rs-seat-options">
-          {[2, 4, 6, 8, 10].map(n => (
+          {[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => (
             <button
               key={n}
               onClick={() => setMaxSpeakers(n)}
