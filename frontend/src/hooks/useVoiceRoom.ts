@@ -998,7 +998,7 @@ export function useVoiceRoom(roomId: string | null) {
       topic: string | null; privacy: string; coverEmoji: string
       coverImageUrl?: string | null
       commentsEnabled?: boolean; slowMode?: boolean; messageType?: string
-      reactionsEnabled?: boolean
+      reactionsEnabled?: boolean; maxSpeakers?: number
     }) => {
       if (data.roomId !== roomId) return
       updateRoom({
@@ -1012,6 +1012,7 @@ export function useVoiceRoom(roomId: string | null) {
         ...(data.slowMode         !== undefined && { slowMode:         data.slowMode }),
         ...(data.messageType      !== undefined && { messageType:      data.messageType as 'all' | 'followers' | 'none' }),
         ...(data.reactionsEnabled !== undefined && { reactionsEnabled: data.reactionsEnabled }),
+        ...(data.maxSpeakers      !== undefined && { maxSpeakers:      data.maxSpeakers }),
       })
     }
 

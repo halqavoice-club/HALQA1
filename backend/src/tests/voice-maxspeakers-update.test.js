@@ -443,6 +443,35 @@ test('Test 9 — socket voice:room_updated payload includes maxSpeakers after su
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// TEST 10a — MODERATOR attempts to change maxSpeakers (host-only field): expect 403
+// ═══════════════════════════════════════════════════════════════════════════════
+
+test('Test 10a — MODERATOR attempting maxSpeakers update: 403 with host-only message', async () => {
+  prisma.voiceRoom.findUnique.mockResolvedValue(makeRoom());
+  prisma.voiceParticipant.findUnique.mockResolvedValue({
+    userId:     'mod-1',
+    roomId:     'room-1',
+    role:       'MODERATOR',
+    isActive:   true,
+    isMuted:    false,
+    seatNumber: 2,
+  });
+
+  const req = makeReq({
+    user: { id: 'mod-1', firstName: 'Mod', lastName: 'User', role: 'MEMBER' },
+    body: { maxSpeakers: 8 },
+  });
+  const res = makeRes();
+  await updateRoom(req, res, next);
+
+  expect(res.statusCode).toBe(403);
+  expect(res.body.message).toMatch(/Moderators can only edit chat and reaction settings/i);
+
+  // Transaction must not have been entered — the guard fires before any DB write
+  expect(prisma.$transaction).not.toHaveBeenCalled();
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // TEST 10 — Unrelated field update (title change) leaves maxSpeakers unchanged
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -451,17 +480,10 @@ test('Test 10 — Unrelated field update (title) leaves maxSpeakers unchanged', 
   prisma.voiceRoom.findUnique.mockResolvedValue(originalRoom);
   prisma.voiceParticipant.findUnique.mockResolvedValue(makeHostParticipant());
 
-  // For a title-only update the transaction still runs (title is a hostOnlyField).
-  // The tx room row lock call returns the original room with maxSpeakers=7.
+  // For a title-only update (no maxSpeakers), the controller now uses the plain
+  // prisma.voiceRoom.update path — no transaction, no row lock.
   const updatedRow = { ...originalRoom, title: 'New Title' };
-  const updateMock = jest.fn().mockResolvedValue(updatedRow);
-  const tx = {
-    $queryRaw: jest.fn()
-      // Room row lock (required even when maxSpeakers is not being changed)
-      .mockResolvedValueOnce([{ id: 'room-1', maxSpeakers: 7, lockedSeats: JSON.stringify([]) }]),
-    voiceRoom: { update: updateMock },
-  };
-  prisma.$transaction.mockImplementation(async (fn) => fn(tx));
+  prisma.voiceRoom.update.mockResolvedValue(updatedRow);
 
   const req = makeReq({ body: { title: 'New Title' } });
   const res = makeRes();
@@ -469,8 +491,11 @@ test('Test 10 — Unrelated field update (title) leaves maxSpeakers unchanged', 
 
   expect(res.statusCode).toBe(200);
 
-  // The Prisma update call must NOT include maxSpeakers
-  const dataArg = updateMock.mock.calls[0][0].data;
+  // No transaction was entered for a non-maxSpeakers update
+  expect(prisma.$transaction).not.toHaveBeenCalled();
+
+  // The plain update call must NOT include maxSpeakers
+  const dataArg = prisma.voiceRoom.update.mock.calls[0][0].data;
   expect(dataArg).not.toHaveProperty('maxSpeakers');
 
   // maxSpeakers in the returned row is still 7 (unchanged)

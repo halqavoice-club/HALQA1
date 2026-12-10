@@ -3074,19 +3074,19 @@ async function updateRoom(req, res, next) {
     data.updatedAt = new Date();
 
     let updated;
-    try {
-      updated = await prisma.$transaction(async (tx) => {
-        // Lock the room row to prevent concurrent seat assignments from racing
-        // the maxSpeakers check (TOCTOU guard — same pattern as grabMic).
-        const [txRoom] = await tx.$queryRaw`
-          SELECT id, maxSpeakers, lockedSeats FROM voice_rooms
-          WHERE id = ${roomId} FOR UPDATE LIMIT 1
-        `;
-        if (!txRoom) {
-          const e = new Error('Room not found'); e.statusCode = 404; throw e;
-        }
+    if (data.maxSpeakers !== undefined) {
+      // maxSpeakers change: acquire a row lock to guard against concurrent seat
+      // assignments racing the capacity check (TOCTOU — same pattern as grabMic).
+      try {
+        updated = await prisma.$transaction(async (tx) => {
+          const [txRoom] = await tx.$queryRaw`
+            SELECT id, maxSpeakers, lockedSeats FROM voice_rooms
+            WHERE id = ${roomId} FOR UPDATE LIMIT 1
+          `;
+          if (!txRoom) {
+            const e = new Error('Room not found'); e.statusCode = 404; throw e;
+          }
 
-        if (data.maxSpeakers !== undefined) {
           const newMax = data.maxSpeakers;
 
           // Rule 2: reject if new capacity is below the occupied-seat count
@@ -3116,14 +3116,17 @@ async function updateRoom(req, res, next) {
             );
             e.statusCode = 400; throw e;
           }
-        }
 
-        // All guards passed — perform the update atomically within the transaction
-        return await tx.voiceRoom.update({ where: { id: roomId }, data });
-      });
-    } catch (txErr) {
-      if (txErr.statusCode) return errorResponse(res, txErr.message, txErr.statusCode);
-      throw txErr;
+          // All guards passed — perform the update atomically within the transaction
+          return await tx.voiceRoom.update({ where: { id: roomId }, data });
+        });
+      } catch (txErr) {
+        if (txErr.statusCode) return errorResponse(res, txErr.message, txErr.statusCode);
+        throw txErr;
+      }
+    } else {
+      // No maxSpeakers change — no row lock needed; use a plain ORM update
+      updated = await prisma.voiceRoom.update({ where: { id: roomId }, data });
     }
 
     await invalidateRoomCache(roomId, null);
