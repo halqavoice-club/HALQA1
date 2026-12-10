@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useAuthStore } from '@/store/auth.store'
+import { getSocket, initSocket } from '@/lib/socket'
 
 export function ClientOnly({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(false)
@@ -16,10 +17,15 @@ export function ClientOnly({ children }: { children: React.ReactNode }) {
       // a page reload. We AWAIT this so the token is set before we render
       // any UI that fires API requests.
       // (FE-001: access tokens must never be stored in localStorage)
-      const { isAuthenticated, refreshToken } = useAuthStore.getState()
+      const { isAuthenticated, refreshToken, getAccessToken } = useAuthStore.getState()
       if (isAuthenticated) {
         try {
           await refreshToken()
+          // D8-A-01: socket may not have initialized on hard reload (accessToken was null
+          // when Providers' useEffect fired); initialize it now if it doesn't exist yet.
+          if (!getSocket()) {
+            initSocket(getAccessToken()!)
+          }
         } catch {
           // If refresh fails the user will be redirected to login inside refreshToken()
         }
