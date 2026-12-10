@@ -323,7 +323,9 @@ router.delete('/:id/queue/reject/:userId',
   checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
   rejectUser
 );
-router.get('/:id/queue',                     getQueueHandler);
+// SEC-01 FIX: requireVoiceParticipant() gates queue PII behind active participation.
+// Mirrors the same guard used on GET /:id/hand-queue and GET /:id/participants.
+router.get('/:id/queue', requireVoiceParticipant(), getQueueHandler);
 
 // ─── ROLE MANAGEMENT ──────────────────────────────────────────────────────────
 // HOST assigns/removes MODERATOR

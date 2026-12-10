@@ -451,9 +451,11 @@ async function removeMember(req, res, next) {
         where: { roomId_userId: { roomId, userId: targetId } }
       });
       if (liveParticipant?.isActive) {
+        // DB-12 FIX: mirror kick/ban/leave pattern — null the seat so the
+        // @@unique([roomId,seatNumber]) constraint is released immediately.
         await tx.voiceParticipant.update({
           where: { roomId_userId: { roomId, userId: targetId } },
-          data: { isActive: false, leftAt: new Date() }
+          data: { isActive: false, leftAt: new Date(), seatNumber: null, handRaised: false, handRaisedAt: null }
         });
       }
     });
@@ -526,9 +528,11 @@ async function blockMember(req, res, next) {
         where: { roomId_userId: { roomId, userId: targetId } }
       });
       if (liveParticipant?.isActive) {
+        // DB-09 FIX: mirror kick/ban/leave pattern — null the seat so the
+        // @@unique([roomId,seatNumber]) constraint is released immediately.
         await tx.voiceParticipant.update({
           where: { roomId_userId: { roomId, userId: targetId } },
-          data: { isActive: false, leftAt: new Date() }
+          data: { isActive: false, leftAt: new Date(), seatNumber: null, handRaised: false, handRaisedAt: null }
         });
       }
     });

@@ -228,6 +228,18 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/voice-realtime-join-fix.test.js',
   'src/tests/voice-realtime-sync.test.js',
   'src/tests/voice-remaining-fixes.test.js',
+  // P1-BATCH: DB-09/DB-12 seat cleanup regression — SAFE
+  // Pure source-grep unit tests. No DB, no network. Verifies blockMember and
+  // removeMember set seatNumber=null inside their $transaction body.
+  'src/tests/voice-room-member-seat-cleanup.test.js',
+  // P1-BATCH: DB-11 SCHEDULED→LIVE cron race regression — SAFE
+  // Pure source-grep unit tests. No DB, no network. Verifies the cron uses
+  // updateMany with status='SCHEDULED' guard and skips notifications on count=0.
+  'src/tests/voice-cron-scheduled-transition.test.js',
+  // P1-BATCH: VC-F-002 maxSpeakers cap + SEC-01 queue gate regression — SAFE
+  // Source-grep + live Zod schema parse tests. No DB, no network. Verifies
+  // createRoomSchema/updateRoomSchema reject >12, and GET /:id/queue has guard.
+  'src/tests/voice-p1-batch-fixes.test.js',
   'src/tests/voice-seat-authority.test.js',
   'src/tests/voice-seat-realtime-fixes.test.js',
   'src/tests/voice-seat-rules.test.js',

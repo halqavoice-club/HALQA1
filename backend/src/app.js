@@ -1633,11 +1633,14 @@ async function startServerOnce() {
 
             for (const room of due) {
               try {
-                // Transition to LIVE
-                await _prisma.voiceRoom.update({
-                  where: { id: room.id },
+                // DB-11 FIX: conditional update guards against a concurrent endRoom/deleteRoom
+                // committing between the findMany and this write. If the room was already
+                // ended or deleted the update matches 0 rows — skip notifications silently.
+                const _result = await _prisma.voiceRoom.updateMany({
+                  where: { id: room.id, status: 'SCHEDULED', deletedAt: null },
                   data: { status: 'LIVE', startedAt: now, lastActivityAt: now, updatedAt: now }
                 });
+                if (_result.count === 0) continue;
 
                 // Invalidate cache
                 const { deleteCache } = require('./utils/redis');
