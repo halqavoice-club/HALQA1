@@ -240,6 +240,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // Source-grep + live Zod schema parse tests. No DB, no network. Verifies
   // createRoomSchema/updateRoomSchema reject >12, and GET /:id/queue has guard.
   'src/tests/voice-p1-batch-fixes.test.js',
+  // maxSpeakers updateRoom controller unit tests — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, Socket.IO, LiveKit,
+  // and logger calls are mocked. Tests the full PATCH /voice/:id updateRoom
+  // path for maxSpeakers: host increase/reduce, Zod range validation, AUDIENCE
+  // 403, occupied-seat and locked-seat rejections, socket emit payload, and
+  // unrelated-field safety. No DB, no network.
+  'src/tests/voice-maxspeakers-update.test.js',
   'src/tests/voice-seat-authority.test.js',
   'src/tests/voice-seat-realtime-fixes.test.js',
   'src/tests/voice-seat-rules.test.js',
