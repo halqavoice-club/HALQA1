@@ -147,27 +147,31 @@ async function raiseHand(req, res, next) {
       return successResponse(res, { raised: true, position }, 'Already in queue');
     }
 
-    // ── Enqueue ───────────────────────────────────────────────────────────
-    let position = 1;
-    if (isRedisReady()) {
-      try {
-        position = await queue.enqueue(roomId, {
-          id:        userId,
-          firstName: req.user.firstName,
-          lastName:  req.user.lastName,
-          avatarUrl: req.user.avatarUrl
-        });
-      } catch (err) {
-        logger.warn(`[voice-queue:raiseHand] Redis enqueue failed, using DB only: ${err.message}`);
-      }
-    }
-
     // ── Update DB ─────────────────────────────────────────────────────────
+    // ATOMICITY FIX (Option A): DB write first — DB is authoritative.
+    // If DB write fails, the exception propagates to catch(error){next(error)}
+    // and no Redis write has occurred — state is clean.
     await prisma.voiceParticipant.update({
       where: { id: participant.id },
       data: { handRaised: true, handRaisedAt: new Date(), updatedAt: new Date() }
     });
     await safeDeleteCache(roomCacheKey(roomId));
+
+    // ── Enqueue ───────────────────────────────────────────────────────────
+    // Redis enqueue after DB commit — best-effort cache population.
+    // A Redis failure here is non-fatal: broadcastQueue/getQueue re-hydrates
+    // from DB (getQueueFromDB) on cache miss, so the queue self-heals.
+    let position = 1;
+    try {
+      position = await queue.enqueue(roomId, {
+        id:        userId,
+        firstName: req.user.firstName,
+        lastName:  req.user.lastName,
+        avatarUrl: req.user.avatarUrl
+      });
+    } catch (err) {
+      logger.warn(`[raiseHand] Redis write failed after DB commit — queue self-heals via DB fallback: ${err.message}`);
+    }
 
     // ── Broadcast ─────────────────────────────────────────────────────────
     await broadcastQueue(roomId);
