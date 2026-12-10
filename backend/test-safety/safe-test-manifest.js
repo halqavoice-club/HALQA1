@@ -401,6 +401,15 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // (P2-008 + P3-004). Pure unit tests. All Prisma calls are mocked; no DB, no network.
   // Covers class CRUD, roster, enrollment, unenroll, school isolation, and capacity (P3-004).
   'src/tests/erp-class-management.test.js',
+  // REDIS-RAISEHAND-ATOMICITY: raiseHand / cancelHand DB-first ordering tests — SAFE
+  // Justification: Pure unit tests. All Prisma, voiceQueue, Redis, Socket.IO, and logger
+  // calls are mocked. Tests 5 acceptance criteria: (1) happy path DB-before-Redis order
+  // and correct response shape; (2) DB failure — no ghost Redis entry, error propagated;
+  // (3) Redis failure after DB commit — non-fatal, logger.warn fired, 200 returned;
+  // (4) cancelHand DB-first ordering (documents required fix); (5) idempotent duplicate
+  // raiseHand returns early without double-write or duplicate queue entry.
+  // No real DB, no network, no external services.
+  'src/tests/voice-redis-raisehand-atomicity.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
