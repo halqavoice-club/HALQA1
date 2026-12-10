@@ -262,8 +262,8 @@ describe("Voice Mute Concurrency — MOCKED UNIT TESTS", () => {
         seatNumber: 2,
       });
 
-    // DB updateMany returns count=0 because WHERE condition isMuted: false doesn't match
-    prisma.voiceParticipant.updateMany.mockResolvedValueOnce({ count: 0 });
+    // DB updateMany matches the active row (mod-mute WHERE is roomId/userId/isActive)
+    prisma.voiceParticipant.updateMany.mockResolvedValueOnce({ count: 1 });
 
     const req2 = makeReq({
       params: { id: "room-1" },
@@ -274,10 +274,13 @@ describe("Voice Mute Concurrency — MOCKED UNIT TESTS", () => {
 
     await voiceCtrl.toggleMute(req2, res2, next);
 
-    // Backend should return 200 (idempotent) even though count=0
+    // SFU-01 Change 6: duplicate mod-mute on a still-active target is safe —
+    // the row matches (count=1), the request returns 200 with the mute state,
+    // and the awaited mod-mute SFU revoke fires with canPublish=false
+    // (participant isMuted=true → SELF_MUTED).
     expect(res2.statusCode).toBe(200);
-    // SFU call should still happen (best-effort enforcement)
-    expect(sfuRevokePublish).toHaveBeenCalled();
+    // SFU call should still happen (mod-mute path, canPublish=false)
+    expect(sfuRevokePublish).toHaveBeenCalledWith("room-1", "speaker-id", false, "[voice:mod-mute]");
   });
 
   // ── Test 2: Concurrent mod mute and self-unmute → lock wins ────────────────

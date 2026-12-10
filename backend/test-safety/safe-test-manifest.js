@@ -215,6 +215,9 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/voice-mic-lock-security.test.js',
   'src/tests/voice-mute-authorization.test.js',
   'src/tests/voice-mute-concurrency.test.js',
+  // SFU-01: Grant authorization regression — verifies every SFU canPublish grant is
+  // gated on getVoiceAudioPermission; closes SFU-01-A/B/C/SQL and VC-F-001.
+  'src/tests/voice-sfu01-grant-authorization.test.js',
   'src/tests/voice-no-refresh-sync.test.js',
   'src/tests/voice-one-room-rule.test.js',
   'src/tests/voice-p0-mic-pass-sfu.test.js',

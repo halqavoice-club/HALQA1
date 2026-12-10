@@ -166,6 +166,11 @@ export function useLiveKitAudio(): LiveKitAudioState {
     if (roomId) lastRoomIdRef.current = roomId;
     // PH19-002 FIX: store tokenFetcher for fresh-token auto-reconnect
     if (tokenFetcher) tokenFetcherRef.current = tokenFetcher;
+    if (!tokenFetcher) {
+      // F-6c: reconnects would reuse the stale lastTokenRef — which can carry an
+      // outdated canPublish claim. Every caller MUST provide a fresh-token fetcher.
+      console.warn('[useLiveKitAudio] tokenFetcher not provided — reconnects will reuse the initial token and may carry stale canPublish permissions');
+    }
 
     isConnectingRef.current = true;
     clearReconnectTimer();

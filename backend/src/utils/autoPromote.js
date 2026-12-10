@@ -283,14 +283,16 @@ async function autoPromoteNext(roomId, io) {
       handRaised: false,
       message: `🎙️ You're on stage at Seat ${promotedSeat}. Tap the microphone to speak.`
     });
-    // WEB-01 FIX: Grant SFU canPublish:true for the auto-promoted speaker.
-    // The promoted user is seated muted (DEF-002 consent model) but must have
-    // canPublish:true on their LiveKit token so they can unmute via "Turn On Mic".
-    // Fire-and-forget — DB seat assignment already committed; SFU transport failure
-    // is non-fatal and logged as a warning.
+    // SFU-01-C FIX: DEF-002 seats every auto-promotee isMuted=1, so no grant is ever
+    // authorized here. Both SQL branches (MOD branch and AUDIENCE→SPEAKER branch)
+    // hard-set isMuted=1. The confirmed invariant isMuted=true => SFU publishing denied
+    // means the formula !promotedModeratorMute would resolve to true for a clean
+    // (non-moderator-muted) promotee while the DB says isMuted=1 — that re-introduces
+    // the SFU-01 pattern. Always reconcile the SFU to false. The PATCH self-unmute
+    // (Turn On Mic), gated by getVoiceAudioPermission, is the only authorized grant path.
     try {
       const { sfuRevokePublish } = require('./livekitService');
-      sfuRevokePublish(roomId, userId, true, '[voice:auto-promote]')
+      sfuRevokePublish(roomId, userId, false, '[voice:auto-promote]')
         .then(r => { if (r && !r.enforced) logger.warn('[voice:auto-promote] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
         .catch(err => { logger.warn(`[voice:auto-promote] sfuRevokePublish failed: ${err?.message || err}`); });
     } catch (sfuErr) { logger.warn(`[voice:auto-promote] sfuRevokePublish require failed: ${sfuErr?.message}`); }

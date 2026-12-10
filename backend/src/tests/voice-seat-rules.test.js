@@ -344,8 +344,13 @@ describe('grabMic — source code rules', () => {
   });
 
   test('grabMic handles HOST/MOD by muting not by assigning seat number', () => {
-    // HOST/MOD go on stage by setting isMuted=false
-    expect(fn).toMatch(/isMuted.*false|false.*isMuted/);
+    // SFU-01 Change 1: the HOST/MOD branch no longer hard-writes isMuted=0 /
+    // mutedByModerator=0. It seats with isMuted = IF(mutedByModerator, 1, 0)
+    // so a moderator-locked MODERATOR stays muted, and never writes the
+    // mutedByModerator column (only the authorized moderator unmute may clear it).
+    expect(fn).toMatch(/isMuted = IF\(mutedByModerator, 1, 0\)/);
+    expect(fn).not.toMatch(/isMuted = 0, mutedByModerator = 0/);
+    expect(fn).not.toMatch(/mutedByModerator = 0/);
   });
 });
 

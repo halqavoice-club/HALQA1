@@ -684,14 +684,15 @@ async function _promoteUser(req, res, userMeta, roomId, room) {
       message: `You've been approved as a speaker at Seat ${assignedSeat}!`
     });
 
-    // WEB-01 FIX: Fire SFU canPublish grant unconditionally on queue-approval promotion.
-    // The previous guard `if (!promotedIsMuted)` was unreachable under the DEF-002
-    // consent-first model (every promotion sets isMuted=1), so the SFU token was never
-    // updated to canPublish:true. The promoted speaker needs the grant so they can
-    // publish audio as soon as they tap "Turn On Mic" — without it the SFU rejects them.
+    // SFU-01-A FIX: gate the promotion-time SFU grant on the authoritative DB state.
+    // promotedIsMuted and promotedModeratorMute come from the post-commit in-tx read.
+    // Under DEF-002 promotedIsMuted is always true, so this resolves to false for
+    // every AUDIENCE→SPEAKER promotion — the PATCH self-unmute (Turn On Mic) is the
+    // actual grant path. A moderator-muted promotee must NEVER receive canPublish=true.
+    const promoteSfuCanPublish = !promotedModeratorMute && !promotedIsMuted;
     try {
       const { sfuRevokePublish } = require('../utils/livekitService');
-      sfuRevokePublish(roomId, userId, true, '[voice:promote]')
+      sfuRevokePublish(roomId, userId, promoteSfuCanPublish, '[voice:promote]')
         .then(r => { if (r && !r.enforced) logger.warn('[voice:promote] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
         .catch(() => {});
     } catch {}

@@ -395,8 +395,8 @@ describe("Voice Mute Authorization — MOCKED UNIT TESTS", () => {
     expect(prisma.voiceParticipant.updateMany).not.toHaveBeenCalled();
   });
 
-  // ── Test 7: Self-mute updates DB and emits socket, does NOT call SFU ───────
-  test("7. Self-mute updates DB and emits socket event, does NOT call sfuRevokePublish (by design)", async () => {
+  // ── Test 7: Self-mute updates DB, emits socket, and revokes SFU (VC-F-001) ──
+  test("7. Self-mute updates DB, emits socket event, and calls sfuRevokePublish with false (VC-F-001 fix)", async () => {
     prisma.voiceParticipant.findUnique
       .mockResolvedValueOnce({
         userId: "speaker-id",
@@ -428,6 +428,9 @@ describe("Voice Mute Authorization — MOCKED UNIT TESTS", () => {
 
     await voiceCtrl.toggleMute(req, res, next);
 
+    // Flush the fire-and-forget SFU call
+    await new Promise((resolve) => setImmediate(resolve));
+
     expect(res.statusCode).toBe(200);
     expect(prisma.voiceParticipant.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -442,7 +445,14 @@ describe("Voice Mute Authorization — MOCKED UNIT TESTS", () => {
       "voice:mute_changed",
       expect.objectContaining({ userId: "speaker-id", isMuted: true }),
     );
-    expect(sfuRevokePublish).not.toHaveBeenCalled();
+    // VC-F-001 FIX: self-mute must revoke SFU canPublish immediately
+    // (fire-and-forget, canPublish=false) instead of waiting for token TTL.
+    expect(sfuRevokePublish).toHaveBeenCalledWith(
+      "room-1",
+      "speaker-id",
+      false,
+      "[voice:self-mute]",
+    );
   });
 
   // ── Test 8: muteAll does NOT clear mutedByModerator lock on individually-locked participants ───

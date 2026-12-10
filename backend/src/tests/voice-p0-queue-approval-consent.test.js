@@ -239,10 +239,11 @@ function expectConsentState(h, userId = 'a', role = 'SPEAKER') {
   }));
   // WEB-01 FIX: sfuRevokePublish(canPublish:true) is now called unconditionally on
   // every successful queue promotion. The previous dead guard `if (!promotedIsMuted)`
-  // prevented this call under the DEF-002 consent model; that guard has been removed.
-  // The promoted user must have canPublish:true so they can unmute via "Turn On Mic".
+  // SFU-01-A FIX: sfuRevokePublish is called with false for every queue promotion.
+  // Under DEF-002, promotedIsMuted=true always, so !promotedModeratorMute && !promotedIsMuted = false.
+  // The PATCH self-unmute (Turn On Mic) is the only authorized grant path.
   // Tag varies by code path: '[voice:promote]' (approveUser) or '[voice:auto-promote]' (autoPromoteNext).
-  expect(sfuRevokePublish).toHaveBeenCalledWith('room-1', userId, true, expect.any(String));
+  expect(sfuRevokePublish).toHaveBeenCalledWith('room-1', userId, false, expect.any(String));
   // sfuEvict is unrelated to promotion and must still never fire here.
   expect(sfuEvict).not.toHaveBeenCalled();
 }
@@ -316,8 +317,10 @@ describe('Phase 3A-3B2: production queue approval consent with real FIFO helper'
     expect(res.statusCode).toBe(200);
     expect(h.participant('a').seatNumber).toBe(3);
     expect(h.participant('actor').seatNumber).toBeNull();
-    // WEB-01: seat was assigned so sfuRevokePublish(canPublish:true) must fire; sfuEvict must not.
-    expect(sfuRevokePublish).toHaveBeenCalledWith('room-1', 'a', true, expect.any(String));
+    // SFU-01-A: seat was assigned but DEF-002 seats the promotee muted, so the
+    // promotion-time SFU grant must be false (canPublish denied at promotion;
+    // PATCH self-unmute is the authorized grant path). sfuEvict must not fire.
+    expect(sfuRevokePublish).toHaveBeenCalledWith('room-1', 'a', false, expect.any(String));
     expect(sfuEvict).not.toHaveBeenCalled();
   });
 

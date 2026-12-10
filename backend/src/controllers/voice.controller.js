@@ -1373,6 +1373,9 @@ async function toggleMute(req, res, next) {
           where: { roomId, userId: subjectId, isActive: true },
           data: { isMuted: true, mutedByModerator: true },
         });
+        if (updateResult.count !== 1) {
+          return errorResponse(res, 'Participant state changed concurrently; retry with fresh state', 409);
+        }
       } else {
         // Releasing a moderator lock must not turn on the target's microphone.
         // Keep isMuted=true until that user explicitly unmutes themselves.
@@ -1480,6 +1483,19 @@ async function toggleMute(req, res, next) {
         sfuEnforcementReason: sfuResult.reason,
       });
     }
+
+    // VC-F-001 FIX: revoke SFU canPublish when the participant self-mutes.
+    // The DB write is committed (updateMany above, count-checked); the SFU must
+    // reflect isMuted=true immediately instead of waiting for token TTL (10m / web 8m).
+    // Fire-and-forget: consistent with dropMic and demotion; TTL remains the backstop.
+    sfuRevokePublish(roomId, subjectId, false, '[voice:self-mute]')
+      .then(r => {
+        if (r && !r.enforced) logger.warn('[voice:self-mute] SFU enforcement gap',
+          { roomId, userId: subjectId, reason: r.reason });
+      })
+      .catch(err => {
+        logger.warn(`[voice:self-mute] sfuRevokePublish failed: ${err?.message || err}`);
+      });
 
     return successResponse(res, {
       isMuted: updated.isMuted,
@@ -2657,20 +2673,28 @@ async function grabMic(req, res, next) {
         // DEF-002: HOST/MOD are exempt from allMuted (isPrivileged=true means isMuted stays 0).
         // AUDIENCE→SPEAKER promotion respects the room-wide mute policy.
         grabAllMuted = Boolean(rm?.allMuted); // GAP-E2: assign to outer-scope var (accessible after tx)
-        // Assign seat atomically
+        // SFU-01-SQL FIX: seat allocation must NEVER write mutedByModerator.
+        // A disciplinary lock may only be cleared by the authorized moderator unmute
+        // (toggleMute mod path, WHERE mutedByModerator: true). isMuted is forced to 1
+        // whenever a moderator lock is present so the seated state is consistent with it.
         if (MODERATOR_ROLES.includes(curr.role)) {
-          // HOST/MOD: stay same role, go on stage (unmuted — exempt from allMuted)
+          // HOST/MOD: stay same role, go on stage.
+          // A HOST can never carry a lock (mod mute 403s on HOST, voice.controller.js:1259),
+          // but a MODERATOR can — seat them muted in that case.
           await tx.$executeRaw`
             UPDATE voice_participants
-            SET seatNumber = ${seat}, isMuted = 0, mutedByModerator = 0,
+            SET seatNumber = ${seat},
+                isMuted = IF(mutedByModerator, 1, 0),
                 handRaised = 0, handRaisedAt = NULL, updatedAt = NOW()
             WHERE roomId = ${roomId} AND userId = ${userId}
           `;
         } else {
-          // AUDIENCE → SPEAKER: respect allMuted policy
+          // AUDIENCE → SPEAKER: respect allMuted policy AND any pre-existing moderator lock
           await tx.$executeRaw`
             UPDATE voice_participants
-            SET seatNumber = ${seat}, role = 'SPEAKER', isMuted = ${grabAllMuted ? 1 : 0}, mutedByModerator = 0,
+            SET seatNumber = ${seat},
+                role = 'SPEAKER',
+                isMuted = IF(mutedByModerator, 1, ${grabAllMuted ? 1 : 0}),
                 handRaised = 0, handRaisedAt = NULL, updatedAt = NOW()
             WHERE roomId = ${roomId} AND userId = ${userId}
           `;
@@ -2751,14 +2775,54 @@ async function grabMic(req, res, next) {
 
     await safeDeleteCache(roomCacheKey(roomId));
 
-    // WEB-01 FIX: Grant SFU canPublish:true for the newly seated speaker/host/mod.
-    // grabMic assigns a stage seat, so the participant must be able to publish audio
-    // when they tap "Turn On Mic". Without this grant the SFU token stays at
-    // canPublish:false (the join-time default) and mic activation is rejected.
-    // Best-effort — DB seat assignment already committed; SFU transport failure is non-fatal.
-    sfuRevokePublish(roomId, userId, true, '[voice:grab-mic]')
-      .then(r => { if (r && !r.enforced) logger.warn('[voice:grab-mic] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
-      .catch(err => { logger.warn(`[voice:grab-mic] sfuRevokePublish failed: ${err?.message || err}`); });
+    // SFU-01-B FIX: grant publishing only when the post-commit DB state authorizes it.
+    // Reads are OUTSIDE the (already committed) transaction — fresh state, no locks held.
+    let grabSfuCanPublish = false;   // conservative default: no grant
+    let grabSeatedIsMuted = true;    // actual seated mute state for broadcasts/response
+    try {
+      const [freshParticipant, freshRoom] = await Promise.all([
+        prisma.voiceParticipant.findUnique({
+          where: { roomId_userId: { roomId, userId } },
+          select: { role: true, isActive: true, isMuted: true,
+                    mutedByModerator: true, seatNumber: true },
+        }),
+        prisma.voiceRoom.findUnique({
+          where: { id: roomId },
+          select: { micLocked: true, allMuted: true },
+        }),
+      ]);
+      if (freshParticipant && freshRoom) {
+        grabSeatedIsMuted = Boolean(freshParticipant.isMuted);
+        const grabPerm = getVoiceAudioPermission({
+          participant: {
+            role: freshParticipant.role,
+            isActive: freshParticipant.isActive,
+            isMuted: freshParticipant.isMuted,
+            mutedByModerator: freshParticipant.mutedByModerator,
+            seatNumber: freshParticipant.seatNumber,
+          },
+          room: freshRoom,
+        });
+        grabSfuCanPublish = grabPerm.canPublishAudio;
+      }
+    } catch (permErr) {
+      // Read failure → conservative no-grant. Participant recovers capability
+      // via Turn On Mic (PATCH self-unmute), which re-runs the full gate.
+      logger.warn(`[voice:grab-mic] post-commit permission read failed: ${permErr?.message}`);
+    }
+
+    if (grabSfuCanPublish) {
+      // Only the legitimate case fires: seated, unmuted, no moderator lock,
+      // not micLocked (or privileged), not allMuted (or privileged).
+      sfuRevokePublish(roomId, userId, true, '[voice:grab-mic]')
+        .then(r => { if (r && !r.enforced) logger.warn('[voice:grab-mic] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
+        .catch(err => { logger.warn(`[voice:grab-mic] sfuRevokePublish failed: ${err?.message || err}`); });
+    } else {
+      // Defensive: if any stale SFU state exists (e.g. re-grab after lock), force it false.
+      sfuRevokePublish(roomId, userId, false, '[voice:grab-mic]')
+        .then(r => { if (r && !r.enforced) logger.warn('[voice:grab-mic] SFU enforcement gap', { roomId, userId, reason: r.reason }); })
+        .catch(err => { logger.warn(`[voice:grab-mic] sfuRevokePublish failed: ${err?.message || err}`); });
+    }
 
     // ── 7. Broadcast ──────────────────────────────────────────────────────
     const io = getIo();
@@ -2775,9 +2839,9 @@ async function grabMic(req, res, next) {
         roomId, userId, role: updatedRole, seatNumber: assignedSeat
       });
       io.to(`voice:${roomId}`).emit('voice:mute_changed', {
-        // GAP-E2 FIX: emit actual isMuted value — when allMuted=true, new SPEAKER is muted.
-        // grabAllMuted is set inside the transaction; the ternary safely defaults to false.
-        roomId, userId, isMuted: Boolean(grabAllMuted) && !isPrivileged
+        // SFU-01-SQL FIX: emit the ACTUAL post-commit isMuted (accounts for both
+        // allMuted policy and a preserved moderator lock), not the grabAllMuted shorthand.
+        roomId, userId, isMuted: grabSeatedIsMuted
       });
 
       // Authoritative stage state broadcast — clients reconcile from this
@@ -2814,7 +2878,7 @@ async function grabMic(req, res, next) {
       }
     }
 
-    return successResponse(res, { role: updatedRole, isMuted: false, seatNumber: assignedSeat }, 'You are now on stage');
+    return successResponse(res, { role: updatedRole, isMuted: grabSeatedIsMuted, seatNumber: assignedSeat }, 'You are now on stage');
   } catch (error) { next(error); }
 }
 
