@@ -203,6 +203,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/view-count-dedup.test.js',
   'src/tests/voice-active-session-conflict.test.js',
   'src/tests/voice-behavioral.test.js',
+  // SEC-25: Gift leaderboard/history/top-supporters participation gate — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, Socket.IO, LiveKit,
+  // and auth middleware calls are mocked. Tests 10 acceptance criteria:
+  // PRIVATE room 403 for non-participants and kicked users, 200 for active
+  // participants; PUBLIC room 200 for any authenticated user; 401 for
+  // unauthenticated requests. No DB, no network.
+  'src/tests/voice-sec25-gift-gate.test.js',
   'src/tests/voice-creator-return.test.js',
   'src/tests/voice-def-d-moderator-state.test.js',
   'src/tests/voice-def04-self-unmute.test.js',

@@ -484,13 +484,19 @@ router.post('/:id/gifts/all',
 );
 
 // Room gift leaderboard (top gifters in this session)
-router.get('/:id/gifts/leaderboard', getRoomLeaderboard);
+// SEC-25 FIX: requireVoiceParticipant({ allowPublicRooms: true }) gates financial
+// spend data behind active participation. PUBLIC rooms remain open to any
+// authenticated user; PRIVATE/INVITE_ONLY rooms require active participation.
+// Matches the same guard pattern applied to /:id/queue and /:id/participants.
+router.get('/:id/gifts/leaderboard', requireVoiceParticipant({ allowPublicRooms: true }), getRoomLeaderboard);
 
 // Room gift history
-router.get('/:id/gifts/history', getRoomGiftHistory);
+// SEC-25 FIX: same gate — gift history exposes per-user spend PII
+router.get('/:id/gifts/history', requireVoiceParticipant({ allowPublicRooms: true }), getRoomGiftHistory);
 
 // Top 3 supporters (for host dashboard)
-router.get('/:id/gifts/top-supporters', getTopSupporters);
+// SEC-25 FIX: same gate — top-supporters exposes per-user spend PII
+router.get('/:id/gifts/top-supporters', requireVoiceParticipant({ allowPublicRooms: true }), getTopSupporters);
 
 // ─── Phase 8 + 13: Lightweight room-status endpoint ─────────────────────────
 // Returns only { status, participantCount, hostId } — ~50 bytes instead of

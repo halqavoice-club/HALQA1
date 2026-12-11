@@ -98,16 +98,38 @@ function checkVoiceRole(allowedRoles) {
 }
 
 /**
- * requireVoiceParticipant()
+ * requireVoiceParticipant(options)
  *
  * Lighter version — just confirms the user is an active participant.
  * Does not check role. Attaches req.voiceParticipant.
+ *
+ * Options:
+ *   allowPublicRooms {boolean} — when true, PUBLIC rooms are accessible to any
+ *     authenticated user without active participation (Option B product decision).
+ *     Defaults to false to preserve the existing behaviour on all current callers.
+ *
+ * SEC-25: allowPublicRooms: true is used on the gift leaderboard/history/
+ * top-supporters endpoints so that PUBLIC room gift data remains open to any
+ * authenticated user, while PRIVATE/INVITE_ONLY rooms require participation.
  */
-function requireVoiceParticipant() {
+function requireVoiceParticipant(options = {}) {
+  const { allowPublicRooms = false } = options;
+
   return async (req, res, next) => {
     try {
       const roomId = req.params.id;
       const userId = req.user.id;
+
+      // SEC-25 Option B: for PUBLIC rooms, skip the participation check entirely.
+      if (allowPublicRooms) {
+        const room = await prisma.voiceRoom.findUnique({
+          where: { id: roomId },
+          select: { privacy: true },
+        });
+        if (room && room.privacy === 'PUBLIC') {
+          return next();
+        }
+      }
 
       const participant = await prisma.voiceParticipant.findUnique({
         where: { roomId_userId: { roomId, userId } }

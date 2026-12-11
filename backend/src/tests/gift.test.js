@@ -252,7 +252,15 @@ describe('GET /api/v1/gifts/leaderboard/daily', () => {
 // ─── ROOM LEADERBOARD ─────────────────────────────────────────────────────────
 describe('GET /api/v1/voice/:id/gifts/leaderboard', () => {
   let app;
-  beforeEach(() => { jest.clearAllMocks(); app = buildApp(); });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    app = buildApp();
+    // SEC-25: requireVoiceParticipant({ allowPublicRooms: true }) now guards this
+    // route. Set up a PUBLIC room so the middleware allows pass-through without
+    // requiring an active VoiceParticipant record — these tests target the
+    // controller (leaderboard data shape), not the participation gate.
+    prisma.voiceRoom.findUnique.mockResolvedValue({ id: 'room-1', privacy: 'PUBLIC' });
+  });
 
   test('returns top givers for room', async () => {
     prisma.roomGiftLeaderboard.findMany.mockResolvedValue([
