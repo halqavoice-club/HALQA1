@@ -86,6 +86,11 @@ const SAFE_UNIT_TESTS = Object.freeze([
   'src/tests/vuln-006-group-media-ttl.test.js',
   'src/tests/payout.test.js',
   'src/tests/ph19-001-voice-reaction-auth.test.js',
+  // SEC-30: Reaction DoS amplification hardening — emoji size limit, fail-closed
+  // reactionsEnabled DB fallback, Redis-backed per-user rate limit — SAFE
+  // Justification: Pure unit tests. All Redis, Prisma, and logger calls are mocked.
+  // No DB, no network, no external services.
+  'src/tests/voice-sec30-reaction-hardening.test.js',
   'src/tests/ph19-002-mobile-token-refresh.test.js',
   'src/tests/ph24a-livekit-security.test.js',
   'src/tests/ph24c-voice-concurrency-hardening.test.js',
