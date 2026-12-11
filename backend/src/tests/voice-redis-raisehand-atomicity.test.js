@@ -285,8 +285,11 @@ describe('Test 4 — cancelHand happy path', () => {
 
     await cancelHand(req, res, next);
 
-    expect(callOrder.indexOf('queue_dequeue')).toBeLessThan(
-      callOrder.indexOf('db_update')
+    // ATOMICITY FIX: DB write must come BEFORE Redis dequeue.
+    // This assertion was inverted before the fix (documented the bug).
+    // After the fix, db_update index < queue_dequeue index.
+    expect(callOrder.indexOf('db_update')).toBeLessThan(
+      callOrder.indexOf('queue_dequeue')
     );
   });
 

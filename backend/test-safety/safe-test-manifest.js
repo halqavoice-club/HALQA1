@@ -418,6 +418,17 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // when offer gone; (5) worker no-op when offer still exists; (6) job removal
   // error gracefully ignored.
   'src/tests/voice-micpass-expiry.test.js',
+  // CANCELHAND-ATOMICITY: cancelHand DB-first ordering tests — SAFE
+  // Justification: Pure unit tests. All Prisma, voiceQueue, Redis, Socket.IO, and logger
+  // calls are mocked. Tests 7 acceptance criteria: (1) happy path DB-before-Redis order,
+  // correct response shape, dequeue called with correct args; (2) DB failure — no Redis
+  // side-effect, error propagated via next(); (3) Redis dequeue throws — non-fatal,
+  // logger.warn fired, HTTP 200 returned; (4) already-cancelled idempotent — no crash,
+  // HTTP 200; (5) concurrent cancellation — no crash, both return 200; (6) Redis
+  // unavailable (isRedisReady=false) — DB updated, HTTP 200; (7) broadcastQueue fires
+  // even when Redis dequeue fails.
+  // No real DB, no network, no external services.
+  'src/tests/voice-cancelhand-atomicity.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
