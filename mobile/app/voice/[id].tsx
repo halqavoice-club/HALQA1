@@ -1096,6 +1096,12 @@ export default function VoiceRoomScreen() {
   // F-006b: guards voice:leave_room cleanup so it only fires on intentional leave or room change
   const intentionalLeaveRef = useRef(false)
   const prevRoomIdRef = useRef<string | null>(null)
+  // WEB-05 / MOB-parity: tracks whether this screen is currently focused.
+  // useFocusEffect sets it true on focus and false on blur. Used in the socket
+  // useEffect cleanup to distinguish true navigation-away (screen had focus →
+  // call leave API) from tab-switch unmount of a background tab (screen did not
+  // have focus → do NOT call leave; useFocusEffect auto-rejoin handles return).
+  const isFocusedRef = useRef(false)
   // R-003 FIX: AppState ref used to gate the 30s authoritative poll — prevents
   // background data/battery drain on rural metered connections. Declared here
   // (before the poll effect at ~line 1284) so it is in scope for the poll guard.
@@ -2018,11 +2024,18 @@ export default function VoiceRoomScreen() {
       if (intentionalLeaveRef.current || isRoomChange) {
         socket.emit('voice:leave_room', id);
         // handleLeave already called api.post for intentional leaves — no duplicate needed here.
-      } else if (hasJoinedRef.current) {
+      } else if (hasJoinedRef.current && isFocusedRef.current) {
         // WEB-05 / MOB-parity FIX: navigation-away without pressing Leave
-        // (tab switch, Android back swipe, expo-router pop, etc.)
-        // intentionalLeaveRef is false → user did not press Leave; hasJoinedRef
-        // is true → user did join. Call the leave API so the server clears isActive.
+        // (Android back swipe, expo-router pop, etc.)
+        // Guards:
+        //   intentionalLeaveRef is false → user did not press Leave
+        //   hasJoinedRef is true        → user did join via API
+        //   isFocusedRef is true        → screen WAS focused when cleanup ran,
+        //                                 so this is a true navigation-away,
+        //                                 NOT a tab-switch unmount of a
+        //                                 background tab (tab switch sets
+        //                                 isFocusedRef=false via useFocusEffect
+        //                                 blur callback before unmounting).
         api.post(`/voice/${id}/leave`).catch(() => {});
       }
       intentionalLeaveRef.current = false;
@@ -2295,6 +2308,11 @@ export default function VoiceRoomScreen() {
   // useCallback(fn, []) is the required pattern from @react-navigation/native docs.
   useFocusEffect(
     useCallback(() => {
+      // WEB-05 / MOB-parity: mark screen as focused so the socket cleanup can
+      // distinguish navigation-away (focused → unmount) from tab-switch unmount
+      // of a background tab (blur fires before unmount → isFocusedRef = false).
+      isFocusedRef.current = true;
+
       // Only auto-rejoin if:
       // 1. Not already joined (remounted after tab switch)
       // 2. Was previously in this room (store still has activeRoom for this id)
@@ -2303,6 +2321,13 @@ export default function VoiceRoomScreen() {
         // Silent auto-rejoin — user just switched tabs, no confirmation needed
         handleJoin();
       }
+
+      return () => {
+        // Blur fires before the screen unmounts on tab switch. Setting this to
+        // false here means the socket cleanup (if it runs) will NOT call the
+        // leave API — the user is only switching tabs, not leaving the room.
+        isFocusedRef.current = false;
+      };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [id, isJoined, isConnecting])
   );
