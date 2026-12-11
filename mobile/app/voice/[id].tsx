@@ -2017,6 +2017,13 @@ export default function VoiceRoomScreen() {
       // Strict Mode double-invoke and reconnect dep-changes must NOT fire this emit.
       if (intentionalLeaveRef.current || isRoomChange) {
         socket.emit('voice:leave_room', id);
+        // handleLeave already called api.post for intentional leaves — no duplicate needed here.
+      } else if (hasJoinedRef.current) {
+        // WEB-05 / MOB-parity FIX: navigation-away without pressing Leave
+        // (tab switch, Android back swipe, expo-router pop, etc.)
+        // intentionalLeaveRef is false → user did not press Leave; hasJoinedRef
+        // is true → user did join. Call the leave API so the server clears isActive.
+        api.post(`/voice/${id}/leave`).catch(() => {});
       }
       intentionalLeaveRef.current = false;
       // PH24C-005: remove the reconnect handler so it doesn't fire after unmount

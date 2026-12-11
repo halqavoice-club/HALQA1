@@ -32,8 +32,25 @@ export default function VoiceRoomPage() {
     _liveKitDisconnect,
   } = useVoiceStore()
 
-  // Clean up all room-scoped store state when navigating away from this page
-  useEffect(() => () => resetRoom(), [resetRoom])
+  // WEB-05 FIX: tracks whether the user has successfully joined this room.
+  // Set to true in handleJoin after setActiveRoom; set to false when the user
+  // explicitly leaves (onLeave callback below). Guards the cleanup leave call
+  // so it only fires on SPA navigation-away, not on redundant unmounts.
+  const hasJoinedRef = useRef(false)
+
+  // Clean up all room-scoped store state when navigating away from this page.
+  // WEB-05 FIX: also call POST /voice/:id/leave on SPA navigation (Back button,
+  // sidebar link, router.push, etc.). beforeunload covers hard close/refresh;
+  // this cleanup covers Next.js routing. Fire-and-forget: errors are swallowed
+  // because the component is already unmounting.
+  useEffect(() => {
+    return () => {
+      resetRoom()
+      if (hasJoinedRef.current) {
+        api.post(`/voice/${id}/leave`).catch(() => {})
+      }
+    }
+  }, [resetRoom, id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [room, setRoom]       = useState<VoiceRoom | null>(null)
   const [loading, setLoading] = useState(true)
@@ -158,6 +175,7 @@ export default function VoiceRoomPage() {
     try {
       const res = await api.post(`/voice/${id}/join`)
       setActiveRoom(res.data.data)
+      hasJoinedRef.current = true // WEB-05 FIX: mark join succeeded
     } catch (e: any) {
       const code = e?.response?.data?.errors?.code
       if (code === 'VOICE_ROOM_ALREADY_ACTIVE') {
@@ -244,6 +262,7 @@ export default function VoiceRoomPage() {
       // Layout removes mobile-content-bottom padding when voice room is active.
       <div className="-m-4 md:-m-6 min-h-screen bg-[#f0f4ff]">
         <VoiceRoomWithBoundary onLeave={() => {
+          hasJoinedRef.current = false // WEB-05 FIX: prevent cleanup double-leave
           setActiveRoom(null)
           router.push('/voice-club')
         }} />
