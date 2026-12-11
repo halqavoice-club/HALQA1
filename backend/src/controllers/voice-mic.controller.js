@@ -567,6 +567,16 @@ async function cancelMicOffer(req, res, next) {
 
     await safeDeleteCache(offerKey(offerId));
 
+    // ── Cancel pending expiry job (non-fatal) ──────────────────────────────
+    try {
+      const { getMicPassExpiryQueue } = require('../utils/micPassExpiryQueue');
+      const expiryQueue = getMicPassExpiryQueue();
+      if (expiryQueue) await expiryQueue.remove(`micpass-${offerId}`);
+    } catch (err) {
+      // Job already fired or never queued — ignore
+      logger.warn(`[voice-mic] Failed to cancel expiry job for offer ${offerId}: ${err.message}`);
+    }
+
     // Notify target that offer was cancelled
     const io = getIo();
     if (io) {

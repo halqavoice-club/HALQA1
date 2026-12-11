@@ -83,7 +83,7 @@ const logger  = require('../utils/logger');
 const { processMicPassExpiry } = require('../workers/micPassExpiry.worker');
 
 // Controllers loaded last — their require('../utils/micPassExpiryQueue') hits the mock
-const { sendMicOffer, acceptMicOffer, declineMicOffer } = require('../controllers/voice-mic.controller');
+const { sendMicOffer, acceptMicOffer, declineMicOffer, cancelMicOffer } = require('../controllers/voice-mic.controller');
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -251,6 +251,42 @@ describe('declineMicOffer — BullMQ job cancelled', () => {
 
     expect(res.statusCode).toBe(200);
     expect(mockExpiryQueueRemove).toHaveBeenCalledWith(`micpass-${OFFER_ID}`);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Test 3b: cancelMicOffer cancels the BullMQ job
+// ═══════════════════════════════════════════════════════════════════════════════
+describe('cancelMicOffer — BullMQ job cancelled', () => {
+  test('removes the pending expiry job on passer cancellation', async () => {
+    setupOffer();
+    getIo.mockReturnValue({ to: jest.fn().mockReturnThis(), emit: jest.fn() });
+
+    const req  = { params: { id: ROOM_ID, offerId: OFFER_ID }, user: { id: PASSER_ID } };
+    const res  = makeRes();
+    const next = makeNext();
+
+    await cancelMicOffer(req, res, next);
+
+    expect(res.statusCode).toBe(200);
+    expect(mockExpiryQueueRemove).toHaveBeenCalledWith(`micpass-${OFFER_ID}`);
+  });
+
+  test('gracefully ignores job removal error when job was not found during cancellation', async () => {
+    setupOffer();
+    mockExpiryQueueRemove.mockRejectedValueOnce(new Error('Job not found'));
+    getIo.mockReturnValue({ to: jest.fn().mockReturnThis(), emit: jest.fn() });
+
+    const req  = { params: { id: ROOM_ID, offerId: OFFER_ID }, user: { id: PASSER_ID } };
+    const res  = makeRes();
+    const next = makeNext();
+
+    await cancelMicOffer(req, res, next);
+
+    expect(res.statusCode).toBe(200);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to cancel expiry job')
+    );
   });
 });
 
