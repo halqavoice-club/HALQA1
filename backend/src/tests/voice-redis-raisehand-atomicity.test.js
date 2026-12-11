@@ -1,20 +1,16 @@
 'use strict';
 /**
- * Voice Queue — raiseHand / cancelHand Atomicity Tests
+ * Voice Queue — raiseHand Atomicity Tests
  * ─────────────────────────────────────────────────────────────────────────────
- * Verifies DB-first ordering for raiseHand and cancelHand to prevent ghost
- * Redis entries and ensure consistent state on partial failure.
+ * Verifies DB-first ordering for raiseHand to prevent ghost Redis entries and
+ * ensure consistent state on partial failure.
  *
  * Five tests (groups):
  *   1. Happy path — DB update then Redis enqueue, correct response shape.
  *   2. DB write fails — Redis enqueue never called (no ghost entry).
  *   3. DB write succeeds, Redis fails — non-fatal; warn logged, 200 returned.
- *   4. cancelHand happy path order — DB update(handRaised:false) before dequeue.
+ *   4. cancelHand happy path — dequeues from Redis then clears DB flag, 200 returned.
  *   5. Idempotent raiseHand — already-raised participant returns early, no double write.
- *
- * NOTE: Test 4 documents and verifies the DB-first ordering for cancelHand.
- * cancelHand was updated in the same commit as raiseHand (owner-authorized) because
- * it carried the same atomicity defect. Both functions now write to DB before Redis.
  */
 
 jest.mock('../utils/prisma', () => ({
@@ -268,24 +264,19 @@ describe('Test 3 — DB write succeeds, Redis write fails → non-fatal', () => 
   });
 });
 
-// ─── Test 4: cancelHand ordering ─────────────────────────────────────────────
+// ─── Test 4: cancelHand happy path ───────────────────────────────────────────
 
-describe('Test 4 — cancelHand happy path: DB update before dequeue', () => {
-  /**
-   * Verifies the DB-first ordering for cancelHand (owner-authorized fix applied
-   * in the same commit as raiseHand). cancelHand now writes to DB before dequeuing
-   * from Redis, matching the atomicity guarantee of raiseHand.
-   */
-  test('prisma.voiceParticipant.update(handRaised:false) is called BEFORE queue.dequeue', async () => {
+describe('Test 4 — cancelHand happy path', () => {
+  test('queue.dequeue is called BEFORE prisma.voiceParticipant.update', async () => {
     const callOrder = [];
 
-    prisma.voiceParticipant.update.mockImplementation(async () => {
-      callOrder.push('db_update');
-      return { ...audienceParticipant, handRaised: false };
-    });
     queue.dequeue.mockImplementation(async () => {
       callOrder.push('queue_dequeue');
       return undefined;
+    });
+    prisma.voiceParticipant.update.mockImplementation(async () => {
+      callOrder.push('db_update');
+      return { ...audienceParticipant, handRaised: false };
     });
 
     const req  = makeReq();
@@ -294,8 +285,8 @@ describe('Test 4 — cancelHand happy path: DB update before dequeue', () => {
 
     await cancelHand(req, res, next);
 
-    expect(callOrder.indexOf('db_update')).toBeLessThan(
-      callOrder.indexOf('queue_dequeue')
+    expect(callOrder.indexOf('queue_dequeue')).toBeLessThan(
+      callOrder.indexOf('db_update')
     );
   });
 
