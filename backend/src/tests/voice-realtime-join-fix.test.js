@@ -299,12 +299,15 @@ describe('F-006b — mobile voice:leave_room cleanup is gated on intentionalLeav
 
   test('voice:leave_room emit in cleanup is inside an if guard containing intentionalLeaveRef', () => {
     if (!mobileSrc) return;
-    // Find the cleanup return block — the last `return () => {` before the dep array `}, [id])`
-    const cleanupIdx = mobileSrc.lastIndexOf('return () => {');
+    // Anchor on the unique F-006b comment that immediately precedes the guarded leave emit.
+    // Using lastIndexOf('return () => {') broke when WEB-05 review commit 24c4e57 added a
+    // useFocusEffect whose 'return () => {' became the last occurrence in the file.
+    const anchorStr = '// F-006b: only emit leave when the user actually left';
+    const cleanupIdx = mobileSrc.indexOf(anchorStr);
     expect(cleanupIdx).toBeGreaterThan(-1);
     const leaveEmitIdx = mobileSrc.indexOf("emit('voice:leave_room'", cleanupIdx);
     expect(leaveEmitIdx).toBeGreaterThan(cleanupIdx);
-    // The emit must not appear at the very start of the cleanup — it must be inside an if block
+    // The emit must be inside an if block guarded by intentionalLeaveRef
     const cleanupSnippet = mobileSrc.slice(cleanupIdx, leaveEmitIdx + 50);
     expect(cleanupSnippet).toMatch(/if\s*\(.*intentionalLeaveRef/);
   });
