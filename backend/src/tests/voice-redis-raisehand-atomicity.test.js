@@ -12,9 +12,9 @@
  *   4. cancelHand happy path order — DB update(handRaised:false) before dequeue.
  *   5. Idempotent raiseHand — already-raised participant returns early, no double write.
  *
- * NOTE: Test 4 documents the REQUIRED ordering (DB-first). The current
- * cancelHand implementation calls queue.dequeue before prisma.voiceParticipant.update,
- * so this test will fail until cancelHand is updated to match raiseHand's DB-first pattern.
+ * NOTE: Test 4 documents and verifies the DB-first ordering for cancelHand.
+ * cancelHand was updated in the same commit as raiseHand (owner-authorized) because
+ * it carried the same atomicity defect. Both functions now write to DB before Redis.
  */
 
 jest.mock('../utils/prisma', () => ({
@@ -272,10 +272,9 @@ describe('Test 3 — DB write succeeds, Redis write fails → non-fatal', () => 
 
 describe('Test 4 — cancelHand happy path: DB update before dequeue', () => {
   /**
-   * This test documents the REQUIRED DB-first ordering for cancelHand.
-   * Currently cancelHand calls queue.dequeue before prisma.voiceParticipant.update,
-   * which is the reverse of the correct order. This test will fail until
-   * cancelHand is updated to match the DB-first pattern applied to raiseHand.
+   * Verifies the DB-first ordering for cancelHand (owner-authorized fix applied
+   * in the same commit as raiseHand). cancelHand now writes to DB before dequeuing
+   * from Redis, matching the atomicity guarantee of raiseHand.
    */
   test('prisma.voiceParticipant.update(handRaised:false) is called BEFORE queue.dequeue', async () => {
     const callOrder = [];
