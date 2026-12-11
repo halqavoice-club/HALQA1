@@ -217,19 +217,23 @@ async function cancelHand(req, res, next) {
     });
     if (!participant) return errorResponse(res, 'Not in this room', 400);
 
-    // Remove from queue (Redis-safe)
-    if (isRedisReady()) {
-      try { await queue.dequeue(roomId, userId); } catch (err) {
-        logger.warn(`[voice-queue:cancelHand] Redis dequeue failed: ${err.message}`);
-      }
-    }
-
-    // Update DB
+    // ATOMICITY FIX: DB write first — DB is authoritative.
+    // If DB write fails, the exception propagates to catch(error){next(error)}
+    // and no Redis removal has occurred — state is clean.
     await prisma.voiceParticipant.update({
       where: { id: participant.id },
       data: { handRaised: false, handRaisedAt: null, updatedAt: new Date() }
     });
-    await safeDeleteCache(roomCacheKey(roomId));
+    await safeDeleteCache(roomCacheKey(roomId)); // invalidates voice:room:{roomId} — distinct from queue ZSET
+
+    // Redis dequeue after DB commit — best-effort cache eviction.
+    // A Redis failure here is non-fatal: broadcastQueue/getQueue re-hydrates
+    // from DB (getQueueFromDB) on cache miss, so the queue self-heals.
+    try {
+      await queue.dequeue(roomId, userId);
+    } catch (err) {
+      logger.warn(`[cancelHand] Redis dequeue failed after DB commit — queue self-heals via DB fallback: ${err.message}`);
+    }
 
     // Broadcast updated queue
     await broadcastQueue(roomId);
