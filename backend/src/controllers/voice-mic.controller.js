@@ -148,6 +148,26 @@ async function sendMicOffer(req, res, next) {
       passerRole: passer.role
     }, OFFER_TTL);
 
+    // ── Schedule BullMQ expiry job (non-fatal) ─────────────────────────────
+    // Fires after OFFER_TTL seconds. If the offer was accepted/rejected before
+    // then, cancelMicOfferJob() removes this job. If not (Redis restarted and
+    // the key silently vanished), the worker emits voice:mic_offer_expired to
+    // both parties so their UIs dismiss the pending offer.
+    try {
+      const { getMicPassExpiryQueue } = require('../utils/micPassExpiryQueue');
+      const expiryQueue = getMicPassExpiryQueue();
+      if (expiryQueue) {
+        await expiryQueue.add(
+          'expire',
+          { roomId, offerId, fromUserId: passerId, toUserId: targetUserId },
+          { delay: OFFER_TTL * 1000, jobId: `micpass-${offerId}` }
+        );
+      }
+    } catch (err) {
+      logger.warn(`[voice-mic] Failed to schedule expiry job for offer ${offerId}: ${err.message}`);
+      // Non-fatal — offer will still expire via Redis TTL; user just won't be notified
+    }
+
     // ── Notify target ──────────────────────────────────────────────────────
     const io = getIo();
     if (io) {
@@ -245,6 +265,16 @@ async function acceptMicOffer(req, res, next) {
 
     // ── Consume offer ──────────────────────────────────────────────────────
     await safeDeleteCache(offerKey(offerId));
+
+    // ── Cancel pending expiry job (non-fatal) ──────────────────────────────
+    try {
+      const { getMicPassExpiryQueue } = require('../utils/micPassExpiryQueue');
+      const expiryQueue = getMicPassExpiryQueue();
+      if (expiryQueue) await expiryQueue.remove(`micpass-${offerId}`);
+    } catch (err) {
+      // Job already fired or never queued — ignore
+      logger.warn(`[voice-mic] Failed to cancel expiry job for offer ${offerId}: ${err.message}`);
+    }
 
     // ── Find seat for target and perform atomic swap ───────────────────────
     // Uses callback-style $transaction so the mock can inject a tx client and
@@ -484,6 +514,16 @@ async function declineMicOffer(req, res, next) {
     }
 
     await safeDeleteCache(offerKey(offerId));
+
+    // ── Cancel pending expiry job (non-fatal) ──────────────────────────────
+    try {
+      const { getMicPassExpiryQueue } = require('../utils/micPassExpiryQueue');
+      const expiryQueue = getMicPassExpiryQueue();
+      if (expiryQueue) await expiryQueue.remove(`micpass-${offerId}`);
+    } catch (err) {
+      // Job already fired or never queued — ignore
+      logger.warn(`[voice-mic] Failed to cancel expiry job for offer ${offerId}: ${err.message}`);
+    }
 
     // Notify passer
     const decliner = await prisma.voiceParticipant.findUnique({

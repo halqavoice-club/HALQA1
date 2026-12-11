@@ -98,6 +98,7 @@ function startWorkers() {
     createVoiceStaleSessionWorker,
     createVoiceRoomSleepWorker,
     createAuditRetentionWorker,
+    createMicPassExpiryWorker,
   } = require('../workers');
 
   workers.email          = createEmailWorker(connection);
@@ -122,6 +123,11 @@ function startWorkers() {
   // Audit retention worker (P2-007) — deletes AuditLog rows older than
   // AUDIT_RETENTION_DAYS (default 365) daily at 02:00 UTC.
   workers.auditRetention = createAuditRetentionWorker(connection);
+
+  // Mic-pass expiry worker — emits voice:mic_offer_expired to both parties
+  // when a mic-pass offer was not accepted/rejected and the Redis TTL fired
+  // (or Redis restarted silently). One delayed job per offer, fires after 30s.
+  workers.micPassExpiry = createMicPassExpiryWorker(connection);
 
   logger.info('[queue] Core workers started from src/workers/');
 

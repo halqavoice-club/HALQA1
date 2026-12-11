@@ -15,6 +15,7 @@ const { createEconomyReconciliationWorker } = require('./economy-reconciliation.
 const { createVoiceStaleSessionWorker } = require('./voice-stale-session.worker');
 const { createVoiceRoomSleepWorker    } = require('./voice-room-sleep.worker');
 const { createAuditRetentionWorker, scheduleAuditRetention } = require('./auditRetention.worker');
+const { createMicPassExpiryWorker } = require('./micPassExpiry.worker');
 
 module.exports = {
   createEmailWorker,
@@ -30,4 +31,5 @@ module.exports = {
   createVoiceRoomSleepWorker,
   createAuditRetentionWorker,
   scheduleAuditRetention,
+  createMicPassExpiryWorker,
 };

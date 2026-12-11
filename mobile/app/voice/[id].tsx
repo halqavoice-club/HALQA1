@@ -1780,6 +1780,14 @@ export default function VoiceRoomScreen() {
       setMicPassOfferId(null);
       showMessage({ message: 'Mic offer was cancelled', type: 'info' });
     });
+    // mic_offer_expired: Redis TTL fired (or Redis restarted) — dismiss incoming modal
+    socket.on('voice:mic_offer_expired', (d: { roomId: string; offerId: string }) => {
+      if (d.roomId !== id) return;
+      setShowMicPassIncoming(false);
+      setMicPassOfferedBy(null);
+      setMicPassOfferId(null);
+      showMessage({ message: 'Mic offer expired', type: 'info' });
+    });
     // mic_received: server confirms we are now on stage
     socket.on('voice:mic_received', (d: { roomId: string; message?: string }) => {
       if (d.roomId !== id) return;
@@ -2076,6 +2084,7 @@ export default function VoiceRoomScreen() {
       socket.off('pk:room:ended');
       socket.off('voice:mic_declined');
       socket.off('voice:mic_offer_cancelled');
+      socket.off('voice:mic_offer_expired');
       socket.off('voice:mic_received');
       // FIX-MOB-1/2/3: cleanup for the three newly-added handlers
       socket.off('voice:banned');

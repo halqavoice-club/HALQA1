@@ -627,6 +627,12 @@ export function useVoiceRoom(roomId: string | null) {
       toast({ title: 'Mic offer was cancelled' })
     }
 
+    const onMicOfferExpired = (data: { roomId: string; offerId: string }) => {
+      if (data.roomId !== roomId) return
+      clearPendingMicOffer()
+      toast({ title: 'Mic offer expired' })
+    }
+
     // ── Open Mic events ────────────────────────────────────────────────────
     const onOpenMicChanged = (data: { roomId: string; isOpenMic: boolean; changedBy: string }) => {
       if (data.roomId !== roomId) return
@@ -1114,6 +1120,7 @@ export function useVoiceRoom(roomId: string | null) {
     socket.on('voice:mic_received',       onMicReceived)
     socket.on('voice:mic_declined',       onMicDeclined)
     socket.on('voice:mic_offer_cancelled',onMicOfferCancelled)
+    socket.on('voice:mic_offer_expired',  onMicOfferExpired)
     socket.on('voice:open_mic_changed',   onOpenMicChanged)
     socket.on('voice:mic_lock_changed',   onMicLockChanged)
     socket.on('voice:room_policy_changed',onRoomPolicyChanged)  // DEF-001
@@ -1254,6 +1261,7 @@ export function useVoiceRoom(roomId: string | null) {
       socket.off('voice:mic_received',       onMicReceived)
       socket.off('voice:mic_declined',       onMicDeclined)
       socket.off('voice:mic_offer_cancelled',onMicOfferCancelled)
+      socket.off('voice:mic_offer_expired',  onMicOfferExpired)
       socket.off('voice:open_mic_changed',   onOpenMicChanged)
       socket.off('voice:mic_lock_changed',   onMicLockChanged)
       socket.off('voice:room_policy_changed',onRoomPolicyChanged)  // DEF-001

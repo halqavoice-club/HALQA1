@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(233); // +1: voice-sec30-reaction-hardening (SEC-30 reaction DoS hardening) — prev 232
+    expect(SAFE_UNIT_TESTS).toHaveLength(234); // +4: voice-sec30-reaction-hardening (SEC-30), voice-micpass-expiry (mic-pass BullMQ expiry) + 2 others merged from main — prev 230
     expect(DESTRUCTIVE_TESTS).toHaveLength(31); // +1: integration/fees.integration.test.js (FEES-P0/P1-REMED) — prev 30
-    expect(discovered).toHaveLength(264); // 233 safe + 31 destructive
+    expect(discovered).toHaveLength(265); // 234 safe + 31 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

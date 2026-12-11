@@ -410,6 +410,14 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // raiseHand returns early without double-write or duplicate queue entry.
   // No real DB, no network, no external services.
   'src/tests/voice-redis-raisehand-atomicity.test.js',
+  // MIC-PASS-EXPIRY: BullMQ expiry job lifecycle for mic-pass offers — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, Socket.IO, BullMQ queue,
+  // and logger calls are mocked. No DB, no network, no external services.
+  // Tests: (1) passMic enqueues job with delay/jobId/payload; (2) acceptMicOffer
+  // cancels job; (3) declineMicOffer cancels job; (4) worker emits expired event
+  // when offer gone; (5) worker no-op when offer still exists; (6) job removal
+  // error gracefully ignored.
+  'src/tests/voice-micpass-expiry.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
