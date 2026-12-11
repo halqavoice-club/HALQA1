@@ -1855,6 +1855,13 @@ export default function VoiceRoomScreen() {
       }, 2500);
     };
     socket.on('voice:reaction', onReaction);
+    // Speaking indicator — mirrors web useVoiceRoom.ts onSpeaking handler
+    const onSpeaking = (d: { userId: string; speaking: boolean }) => {
+      setParticipants(prev =>
+        prev.map(p => p.id === d.userId ? { ...p, isSpeaking: d.speaking } : p)
+      );
+    };
+    socket.on('voice:speaking', onSpeaking);
     // Queue position — update shared store so the tab bar can show it
     socket.on('voice:queue_position',    (d: any) => { if (d.roomId !== id) return; setQueuePosition(d.position ?? 0); });
     // Queue resolved (promoted or rejected) — clear position
@@ -2067,6 +2074,8 @@ export default function VoiceRoomScreen() {
       socket.off('voice:message_deleted');
       // Emoji reactions
       socket.off('voice:reaction', onReaction);
+      // Speaking indicator
+      socket.off('voice:speaking', onSpeaking);
     };
   // FEAT-002: removed isJoined, gifts, queryClient from deps — listeners
   // register on mount; hasJoinedRef guards the join_room emit instead.
