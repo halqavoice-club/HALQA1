@@ -510,6 +510,16 @@ export function useVoiceRoom(roomId: string | null) {
       setActiveRoom(null)
     }
 
+    const onRoomArchived = (data: { roomId: string; reason?: string; platformModeration?: boolean }) => {
+      if (data.roomId !== roomId) return
+      toast({
+        title: '🗄️ Room archived',
+        description: 'This room has been archived by an administrator',
+        variant: 'destructive',
+      })
+      setActiveRoom(null)
+    }
+
     const onRoomDeleted = (data: { roomId: string }) => {
       if (data.roomId !== roomId) return
       // voice:room_deleted is only emitted when the host explicitly deletes (soft-deletes)
@@ -1092,6 +1102,7 @@ export function useVoiceRoom(roomId: string | null) {
     socket.on('voice:speaking',           onSpeaking)
     socket.on('voice:reaction',           onReaction)
     socket.on('voice:room_ended',         onRoomEnded)
+    socket.on('voice:room_archived',      onRoomArchived)
     socket.on('voice:room_deleted',       onRoomDeleted)
     socket.on('voice:kicked',             onKicked)
     socket.on('voice:banned',             onBanned)  // FIX: was missing — banned user UI now clears
@@ -1231,6 +1242,7 @@ export function useVoiceRoom(roomId: string | null) {
       socket.off('voice:speaking',           onSpeaking)
       socket.off('voice:reaction',           onReaction)
       socket.off('voice:room_ended',         onRoomEnded)
+      socket.off('voice:room_archived',      onRoomArchived)
       socket.off('voice:room_deleted',       onRoomDeleted)
       socket.off('voice:kicked',             onKicked)
       socket.off('voice:banned',             onBanned)  // FIX: cleanup added with handler above

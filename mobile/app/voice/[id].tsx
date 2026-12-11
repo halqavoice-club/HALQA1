@@ -1565,6 +1565,16 @@ export default function VoiceRoomScreen() {
       router.back();
     };
 
+    const onRoomArchived = (d: { roomId: string; reason?: string; platformModeration?: boolean }) => {
+      if (d.roomId !== id) return
+      showMessage({ message: 'This room has been archived by an administrator', type: 'warning', duration: 4000 })
+      lk.disconnect()
+      clearActiveRoom()
+      clearQueuePosition()
+      setIsJoined(false)
+      router.back()
+    }
+
     // Open mic mode changed
     const onOpenMicChanged = (d: { isOpenMic: boolean }) => {
       queryClient.setQueryData<any>(['voice-room', id], (old: any) =>
@@ -1777,6 +1787,7 @@ export default function VoiceRoomScreen() {
     socket.on('voice:moderator_removed', onModeratorRemoved);  // RT-FIX-6
     socket.on('voice:hand_raised',    onHandRaised);
     socket.on('voice:room_ended',     onRoomEnded);
+    socket.on('voice:room_archived',  onRoomArchived);
     socket.on('voice:open_mic_changed', onOpenMicChanged);
     socket.on('voice:mic_lock_changed', onMicLockChanged);
     socket.on('voice:room_policy_changed', onRoomPolicyChanged);  // DEF-001
@@ -2012,6 +2023,7 @@ export default function VoiceRoomScreen() {
       socket.off('voice:kicked',           onKicked);
       socket.off('voice:hand_raised',      onHandRaised);
       socket.off('voice:room_ended',       onRoomEnded);
+      socket.off('voice:room_archived',    onRoomArchived);
       socket.off('voice:open_mic_changed', onOpenMicChanged);
       socket.off('voice:mic_lock_changed', onMicLockChanged);
       socket.off('voice:room_policy_changed', onRoomPolicyChanged);  // DEF-001
