@@ -108,6 +108,8 @@ const { loadMembership } = require('./middleware/schoolAuth.middleware');
 // school:join, feed:join:school, and class:join each execute DB queries; without
 // a per-user throttle an authenticated attacker can hammer the DB in a tight loop.
 const { checkSocketRateLimit } = require('./utils/socketRateLimiter');
+// SEC-30: Redis cache and distributed-rate-limit helpers used by voice:reaction hardening
+const { getCache, isRedisReady, getRedis } = require('./utils/redis');
 
 // Import enterprise utilities
 // BE-004: Re-enabled OpenTelemetry tracing — @opentelemetry/sdk-node and
@@ -280,6 +282,10 @@ io.use(async (socket, next) => {
 function createSocketRateLimiter() {
   // Map<eventName, { max: number, windowMs: number }>
   const LIMITS = {
+    // NOTE (SEC-30 Fix B): This rate limit is per-process, in-memory. On multi-process
+    // deployments (PM2 cluster, Docker replicas) each process has its own counter.
+    // The Redis-backed per-user rate limit below upgrades this for distributed deployments.
+    // If Redis is unavailable, falls back to this in-memory limit automatically.
     'voice:reaction':               { max: 10, windowMs: 2_000 },
     'voice:join_room':              { max: 15, windowMs: 10_000 }, // P0-2: prevent reconnect-loop attacks; 15 allows React StrictMode double-mount + reconnect + nav
     'liveclass:reaction':           { max: 10, windowMs: 2_000 },
@@ -317,6 +323,29 @@ function createSocketRateLimiter() {
     prev.count++;
     return true;
   };
+}
+
+// SEC-30 Fix B: Redis-backed per-user rate limit for voice:reaction
+// Falls back gracefully to the per-socket in-memory limit if Redis is unavailable.
+async function checkReactionRateLimit(userId) {
+  // Try Redis-backed limit first (shared across all processes)
+  if (isRedisReady()) {
+    try {
+      const redis = getRedis();
+      const key = `rl:voice:reaction:${userId}`;
+      const count = await redis.incr(key);
+      if (count === 1) {
+        // First increment — set 2-second expiry
+        await redis.expire(key, 2);
+      }
+      return count <= 10; // allow up to 10 per 2-second window
+    } catch (err) {
+      logger.warn(`[voice:reaction] Redis rate limit failed, falling back to in-memory: ${err.message}`);
+      // Fall through to in-memory limit
+    }
+  }
+  // In-memory per-process fallback (socketAllow already called before this)
+  return true; // already counted by socketAllow — don't double-count
 }
 
 // ─── Socket.IO connection handler ─────────────────────────────────────────────
@@ -467,14 +496,40 @@ io.on('connection', (socket) => {
   socket.on('voice:reaction', async ({ roomId, emoji }) => {
     if (!roomId || !userId) return;
     if (!socketAllow('voice:reaction')) return;
+    // SEC-30 Fix B: Redis-backed per-user rate limit (falls back to per-socket in-memory limit)
+    if (!(await checkReactionRateLimit(userId))) {
+      socket.emit('voice:error', { event: 'voice:reaction', reason: 'rate_limited' });
+      return;
+    }
     // PH19-001 FIX: Reject if this socket is not a member of voice:${roomId}.
     // Matches the existing voice:speaking authorization pattern (P0-3 above).
     if (!socket.rooms.has(`voice:${roomId}`)) return;
+    // SEC-30 Fix A: 32-char limit covers all standard emoji including ZWJ sequences, skin tone modifiers, and flag sequences
+    if (!emoji || typeof emoji !== 'string' || emoji.length > 32) {
+      socket.emit('voice:error', { event: 'voice:reaction', reason: 'invalid_emoji' });
+      return;
+    }
+    let enabled = false; // fail-closed default
     try {
       const cached = await getCache(`voice:room:${roomId}`).catch(() => null);
-      const enabled = cached ? cached.reactionsEnabled !== false : true;
-      if (!enabled) return;
+      if (cached !== null && cached !== undefined) {
+        // Cache hit — use cached value
+        enabled = cached.reactionsEnabled !== false;
+      } else {
+        // SEC-30 Fix C: Cache miss — read directly from DB (fail-closed on any failure)
+        try {
+          const room = await prisma.voiceRoom.findUnique({
+            where: { id: roomId },
+            select: { reactionsEnabled: true },
+          });
+          enabled = room ? room.reactionsEnabled !== false : false; // fail-closed if room not found
+        } catch (dbErr) {
+          logger.warn(`[voice:reaction] DB fallback failed for room ${roomId}: ${dbErr.message}`);
+          enabled = false; // fail-closed on DB error
+        }
+      }
     } catch {}
+    if (!enabled) return;
     socket.to(`voice:${roomId}`).emit('voice:reaction', { userId, emoji });
   });
 
