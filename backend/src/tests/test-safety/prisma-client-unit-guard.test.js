@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(234); // +4: voice-sec30-reaction-hardening (SEC-30), voice-micpass-expiry (mic-pass BullMQ expiry) + 2 others merged from main — prev 230
+    expect(SAFE_UNIT_TESTS).toHaveLength(236); // +1: LK-007 Phase 6A livekitConfig.test.js — prev 235 (main had 235 entries, guard was 1 behind)
     expect(DESTRUCTIVE_TESTS).toHaveLength(31); // +1: integration/fees.integration.test.js (FEES-P0/P1-REMED) — prev 30
-    expect(discovered).toHaveLength(265); // 234 safe + 31 destructive
+    expect(discovered).toHaveLength(267); // 236 safe + 31 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

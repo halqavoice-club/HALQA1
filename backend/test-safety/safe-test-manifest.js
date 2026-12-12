@@ -198,6 +198,8 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // archive-all handlers invoke runSfuCleanup per affected room — no real DB
   // or network access.
   'src/tests/unit/voice-feat002-bulk-sfu-cleanup.test.js',
+  // LK-007 Phase 6A: LiveKit config validation module
+  'src/tests/unit/livekitConfig.test.js',
   'src/tests/tracing.test.js',
   'src/tests/trust-proxy.test.js',
   'src/tests/ui-separation.test.js',
