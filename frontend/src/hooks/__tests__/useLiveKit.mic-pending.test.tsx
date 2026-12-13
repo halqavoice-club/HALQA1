@@ -61,6 +61,7 @@ describe('useLiveKit - isMicPending state transitions (M1-B-7F)', () => {
     // Create mock room that will be used by the Room constructor
     mockRoom = {
       on: jest.fn(),
+      off: jest.fn(), // FIX-A: needed for one-shot ParticipantPermissionsChanged cleanup
       connect: jest.fn().mockResolvedValue(undefined),
       disconnect: jest.fn(),
       removeAllListeners: jest.fn(),
@@ -228,6 +229,10 @@ describe('useLiveKit - isMicPending state transitions (M1-B-7F)', () => {
   })
 
   // ─── Case E: SFU permission denied (canPublish !== true) ─────────────────────────────────
+  // FIX-A: canPublish=false now waits up to 2000ms for SFU event before failing.
+  // The mock room fires no ParticipantPermissionsChanged event and canPublish stays false,
+  // so enableMic must wait the full 2000ms timeout. Use real timers — room mock on() doesn't
+  // store handlers so the timeout is the only resolution path. Set a generous test timeout.
   it('[E] sets isMicPending=false when SFU permission denied', async () => {
     const { result } = renderHook(() => useLiveKit('test-room'))
 
@@ -238,21 +243,26 @@ describe('useLiveKit - isMicPending state transitions (M1-B-7F)', () => {
     // Clear mock history from connect()'s initial micEnabled hint
     mockRoom.localParticipant.setMicrophoneEnabled.mockClear()
 
-    // Remove SFU publish permission
+    // Remove SFU publish permission — stays false throughout (no event will fire)
     mockRoom.localParticipant.permissions = { canPublish: false }
 
     const authorizeFn = jest.fn().mockResolvedValue(true)
 
-    await act(async () => {
-      const success = await result.current.enableMic(authorizeFn)
-      expect(success).toBe(false)
-    })
+    // enableMic waits 2000ms for SFU event, then returns false. Run outside act()
+    // so the real setTimeout can fire without act() blocking on it.
+    let success: boolean | undefined
+    const p = result.current.enableMic(authorizeFn).then(r => { success = r })
+    await p  // waits ~2000ms for the internal timeout
 
+    expect(success).toBe(false)
     expect(authorizeFn).toHaveBeenCalledTimes(1)
+    // isMicPending and isMicEnabled are React state — flush updates after the promise resolves
+    await act(async () => {})
+    await act(async () => {})
     expect(result.current.isMicPending).toBe(false)
     expect(result.current.isMicEnabled).toBe(false)
     expect(mockRoom.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled()
-  })
+  }, 15_000)
 
   // ─── Case F: SDK call fails (setMicrophoneEnabled throws) ────────────────────────────────
   it('[F] sets isMicPending=false when SDK call fails', async () => {

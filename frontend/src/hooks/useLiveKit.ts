@@ -38,6 +38,8 @@ export interface LiveKitState {
   isMicEnabled: boolean
   isMicPending: boolean  // SEC01-WEB-P1-R2: mic activation in progress (hardware capture pending)
   activeSpeakers: Set<string>
+  // FIX-B: browser autoplay policy — true when AudioContext is blocked
+  audioPlaybackBlocked: boolean
   connect: () => Promise<void>
   disconnect: () => void
   toggleMic: () => Promise<void>
@@ -45,6 +47,8 @@ export interface LiveKitState {
   // SEC01-WEB-P1-R2: MANDATORY authorize callback - backend permission check required before hardware activation
   enableMic: (authorize: () => Promise<boolean>) => Promise<boolean>
   disableMic: () => Promise<void>
+  // FIX-B: call room.startAudio() from a synchronous user-gesture handler
+  startAudio: () => Promise<void>
 }
 
 // ─── Reconnect policy ─────────────────────────────────────────────────────────
@@ -125,6 +129,8 @@ export function useLiveKit(roomId: string | null): LiveKitState {
   const [isMicPending, setIsMicPending]           = useState(false)  // SEC01-WEB-P1-R2: mic activation in progress
   const [activeSpeakers, setActiveSpeakers]       = useState<Set<string>>(new Set())
   const activeSpeakersRef = useRef<Set<string>>(new Set())
+  // FIX-B: browser autoplay policy state
+  const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false)
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimer.current) { clearTimeout(reconnectTimer.current); reconnectTimer.current = null }
@@ -217,11 +223,21 @@ export function useLiveKit(roomId: string | null): LiveKitState {
         }
       })
 
+      // FIX-B: register AudioPlaybackStatusChanged listener so we can surface
+      // the browser autoplay-blocked state to VoiceRoomView for the Enable Audio banner.
+      // Event string confirmed as "audioPlaybackChanged" in livekit-client 2.5.4.
+      room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        if (isUnmounted.current) return
+        setAudioPlaybackBlocked(!room.canPlaybackAudio)
+      })
+
       room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
         if (isUnmounted.current) return
         setIsMicEnabled(false)
         setActiveSpeakers(new Set())
         activeSpeakersRef.current = new Set()
+        // FIX-B: reset audio-blocked state on disconnect so stale banner never persists
+        setAudioPlaybackBlocked(false)
         detachAllAudio()
 
         // Clear any pending token refresh timer
@@ -468,8 +484,45 @@ export function useLiveKit(roomId: string | null): LiveKitState {
       }
     }
     
+    // FIX-A: If SFU canPublish has not propagated yet, wait for the
+    // ParticipantPermissionsChanged event (up to 2000 ms) before checking.
+    // The backend PATCH /mute returns before the LiveKit SFU signal channel
+    // delivers the updated permissions to the client (typically 50–400 ms later).
     const perms = room.localParticipant?.permissions
     if (!perms || perms.canPublish !== true) {
+      // Slow path: wait for SFU permission propagation, up to 2000 ms
+      await new Promise<void>((resolve) => {
+        let settled = false
+        let timeoutHandle: ReturnType<typeof setTimeout>
+
+        const onPermsChanged = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timeoutHandle)
+          room.off(RoomEvent.ParticipantPermissionsChanged, onPermsChanged)
+          resolve()
+        }
+
+        timeoutHandle = setTimeout(() => {
+          if (settled) return
+          settled = true
+          room.off(RoomEvent.ParticipantPermissionsChanged, onPermsChanged)
+          resolve() // proceed to the existing perms check regardless; it may still fail
+        }, 2000)
+
+        room.on(RoomEvent.ParticipantPermissionsChanged, onPermsChanged)
+      })
+
+      // SEC01-WEB-P1-R2: Re-check abort after async wait
+      if (op.aborted || pendingMicOpRef.current?.id !== op.id) {
+        if (pendingMicOpRef.current?.id === op.id) setIsMicPending(false)
+        return false
+      }
+    }
+
+    // EXISTING guard — re-read latest permissions after potential async wait
+    const latestPerms = room.localParticipant?.permissions
+    if (!latestPerms || latestPerms.canPublish !== true) {
       console.warn('[useLiveKit] Cannot enable microphone: SFU publishing permission not granted')
       // M1-B-7F: Clear pending state on SFU permission failure (operation-ID check)
       if (pendingMicOpRef.current?.id === op.id) {
@@ -533,6 +586,22 @@ export function useLiveKit(roomId: string | null): LiveKitState {
     await room.localParticipant.setMicrophoneEnabled(false)
     setIsMicEnabled(false)
     localMicIntentRef.current = false
+  }, [])
+
+  // FIX-B: startAudio — must be called directly in a synchronous user-gesture handler.
+  // Resumes the shared AudioContext so all attached remote audio elements play.
+  const startAudio = useCallback(async () => {
+    const room = roomRef.current
+    if (!room) return
+    try {
+      await room.startAudio()
+      // Belt-and-suspenders: clear blocked state here in case the event doesn't fire.
+      // The AudioPlaybackStatusChanged listener also clears it via setAudioPlaybackBlocked.
+      setAudioPlaybackBlocked(false)
+    } catch (err) {
+      console.warn('[useLiveKit] startAudio() failed:', err)
+      throw err
+    }
   }, [])
 
   // ── Toggle mic (user-initiated mute button) ────────────────────────────────
@@ -683,10 +752,12 @@ export function useLiveKit(roomId: string | null): LiveKitState {
     isMicEnabled,
     isMicPending,
     activeSpeakers,
+    audioPlaybackBlocked,  // FIX-B
     connect,
     disconnect,
     toggleMic,
     enableMic,
     disableMic,
+    startAudio,            // FIX-B
   }
 }

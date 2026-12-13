@@ -370,6 +370,8 @@ export function VoiceRoomView({ onLeave }: Props) {
     toggleSeatLock,
     pinSpeaker,
     approveQueueUser,
+    showReconnectButton,  // FIX-C
+    retryJoinRoom,        // FIX-C
   } = useVoiceRoom(roomId)
 
   const {
@@ -382,6 +384,8 @@ export function VoiceRoomView({ onLeave }: Props) {
     toggleMic,
     enableMic,
     disableMic,
+    audioPlaybackBlocked,  // FIX-B
+    startAudio,            // FIX-B
   } = useLiveKit(roomId)
 
   // Register the LiveKit disconnect fn in the store so the join page for a
@@ -1143,6 +1147,43 @@ export function VoiceRoomView({ onLeave }: Props) {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* FIX-B: Audio playback blocked banner — browser autoplay policy */}
+      {audioPlaybackBlocked && (
+        <div className="vc-audio-blocked-banner" role="alert" aria-live="assertive">
+          <span>🔊 Audio is muted by your browser</span>
+          <button
+            className="vc-audio-blocked-btn"
+            onClick={() => {
+              // CRITICAL: startAudio() MUST be called directly here in the onClick handler.
+              // The browser's autoplay policy requires a synchronous user gesture.
+              // Do NOT move this call into useEffect, setTimeout, or a Promise chain.
+              startAudio().catch(() => {
+                toast({
+                  title: 'Please tap the Enable Audio button to hear participants',
+                  description: 'Your browser requires a tap to allow audio.',
+                  variant: 'destructive',
+                })
+              })
+            }}
+          >
+            Enable Audio
+          </button>
+        </div>
+      )}
+
+      {/* FIX-C: Rate-limit exhaustion reconnect banner */}
+      {showReconnectButton && (
+        <div className="vc-reconnect-banner" role="alert">
+          <span>⚠️ Could not join room</span>
+          <button
+            className="vc-reconnect-btn"
+            onClick={() => retryJoinRoom()}
+          >
+            Reconnect
+          </button>
+        </div>
+      )}
 
       {/* Room header */}
       <div className="vc-header">

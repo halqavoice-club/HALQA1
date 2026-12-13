@@ -57,6 +57,10 @@ export function useVoiceRoom(roomId: string | null) {
   // which triggers the main listener effect to re-run and register handlers.
   const [socketReady, setSocketReady] = useState(() => getSocket() !== null)
 
+  // FIX-C: showReconnectButton state — set true when join retries exhausted
+  // or on non-retryable ack reasons (not_active, invalid_request)
+  const [showReconnectButton, setShowReconnectButton] = useState(false)
+
   // ── beforeunload: call leave API so the server marks participant inactive
   //    even if the user closes the tab / refreshes / navigates away hard.
   useEffect(() => {
@@ -125,27 +129,77 @@ export function useVoiceRoom(roomId: string | null) {
     if (!socket) return
 
     // ── Re-join the socket room after a reconnect ─────────────────────────
-    // G2 FIX: emitJoinRoomAck wraps socket.emit('voice:join_room') with an ack
-    // callback so the client can detect refused/rate-limited joins and retry
-    // instead of silently going deaf to all room events.
+    // FIX-C: emitJoinRoomAck — bounded exponential backoff + user-visible errors
+    // Replaces fixed-2s silent retry with: destructive toast on first rate_limit,
+    // exponential backoff (2s→4s→8s), Reconnect button on exhaustion/fatal reason.
+    const MAX_JOIN_RETRIES = 3
+    const JOIN_BACKOFF_MS = [2000, 4000, 8000]
     let joinRetries = 0
+    let joinRateLimitedOnce = false
+    let retryTimerId: ReturnType<typeof setTimeout> | null = null
+    const clearRetryTimer = () => {
+      if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = null }
+    }
+
+    // stage_state watchdog: if voice:join_room acks ok but no voice:stage_state
+    // arrives within 3 s, treat as silent drop and schedule one retry.
+    let stageStateReceivedAfterJoin = false
+    let stageStateWatchdog: ReturnType<typeof setTimeout> | null = null
+    const clearStageWatchdog = () => {
+      if (stageStateWatchdog) { clearTimeout(stageStateWatchdog); stageStateWatchdog = null }
+    }
+
     const emitJoinRoomAck = (sock: typeof socket, rid: string) => {
+      stageStateReceivedAfterJoin = false
       sock.emit('voice:join_room', rid, (response: any) => {
         if (response?.ok) {
           joinRetries = 0
+          joinRateLimitedOnce = false
           if (process.env.NODE_ENV === 'development') {
             console.log('[voice-debug] joined voice socket room', rid)
           }
+          // Start watchdog: if voice:stage_state hasn't arrived within 3 s,
+          // schedule one backoff retry (silent-drop detection).
+          clearStageWatchdog()
+          stageStateWatchdog = setTimeout(() => {
+            if (!stageStateReceivedAfterJoin && joinRetries < MAX_JOIN_RETRIES) {
+              joinRetries++
+              const delay = JOIN_BACKOFF_MS[joinRetries - 1] ?? 8000
+              retryTimerId = setTimeout(() => {
+                retryTimerId = null
+                const s = getSocket()
+                if (s?.connected && roomId) emitJoinRoomAck(s, rid)
+              }, delay)
+            }
+          }, 3000)
           return
         }
-        console.warn('[voice] voice:join_room ack failed:', response?.reason)
-        // Retry on rate_limited or transient errors (max 3, 2s backoff)
-        if ((response?.reason === 'rate_limited' || response?.reason === 'error') && joinRetries < 3) {
+
+        const reason = response?.reason
+        console.warn('[voice] voice:join_room ack failed:', reason)
+
+        // Show destructive toast once per reconnect cycle on first rate_limited
+        if (reason === 'rate_limited' && !joinRateLimitedOnce) {
+          joinRateLimitedOnce = true
+          toast({
+            title: 'Connection rate limited — please wait a few seconds',
+            description: 'Too many join attempts. Retrying automatically.',
+            variant: 'destructive',
+          })
+        }
+
+        if ((reason === 'rate_limited' || reason === 'error') && joinRetries < MAX_JOIN_RETRIES) {
           joinRetries++
-          setTimeout(() => {
+          const delay = JOIN_BACKOFF_MS[joinRetries - 1] ?? 8000
+          retryTimerId = setTimeout(() => {
+            retryTimerId = null
             const s = getSocket()
-            if (s?.connected) emitJoinRoomAck(s, rid)
-          }, 2000)
+            if (s?.connected && roomId) emitJoinRoomAck(s, rid)
+          }, delay)
+        } else {
+          // not_active, invalid_request, error-after-exhaustion, or any unknown reason
+          // — show Reconnect button immediately; no further automatic retry
+          setShowReconnectButton(true)
         }
       })
     }
@@ -156,6 +210,11 @@ export function useVoiceRoom(roomId: string | null) {
     // STEP-4 FIX: Also re-fetch the full participant list so anyone who
     // joined or left while the socket was down is reflected immediately.
     const onReconnect = () => {
+      // FIX-C: reset retry state so a fresh socket connect starts with a clean counter
+      joinRetries = 0
+      joinRateLimitedOnce = false
+      clearRetryTimer()
+      setShowReconnectButton(false)
       emitJoinRoomAck(socket, roomId)
       // Re-hydrate full participant list (audience + stage) after reconnect.
       // getStageState now returns ALL active participants — not just on-stage.
@@ -827,6 +886,9 @@ export function useVoiceRoom(roomId: string | null) {
       stateVersion?: number
     }) => {
       if (data.roomId !== roomId) return
+      // FIX-C: mark stage_state received so the watchdog doesn't trigger a spurious retry
+      stageStateReceivedAfterJoin = true
+      clearStageWatchdog()
       if (process.env.NODE_ENV === 'development') {
         console.log('[voice-debug] voice:stage_state received', {
           participantsCount: data.stageParticipants.length,
@@ -1232,6 +1294,9 @@ export function useVoiceRoom(roomId: string | null) {
       .catch(() => { /* non-fatal */ })
 
     return () => {
+      // FIX-C: cancel any pending retry and watchdog timers on unmount
+      clearRetryTimer()
+      clearStageWatchdog()
       socket.off('connect', onReconnect)
       socket.off('voice:user_joined',        onUserJoined)
       socket.off('voice:user_left',          onUserLeft)
@@ -1903,6 +1968,23 @@ export function useVoiceRoom(roomId: string | null) {
 
   return {
     myParticipant,
+    // FIX-C: rate-limit reconnect affordance
+    showReconnectButton,
+    retryJoinRoom: useCallback(() => {
+      setShowReconnectButton(false)
+      // Reset counters — retryJoinRoom is user-initiated, so a fresh 3-attempt
+      // cycle is correct (the 10 s rate-limit window has expired by this point).
+      // joinRetries and joinRateLimitedOnce are effect-scoped locals; we cannot
+      // directly reset them here, so we re-emit via the socket directly.
+      const s = getSocket()
+      if (s?.connected && activeRoom?.id) {
+        s.emit('voice:join_room', activeRoom.id, (response: any) => {
+          if (!response?.ok) {
+            setShowReconnectButton(true)
+          }
+        })
+      }
+    }, [activeRoom?.id]), // eslint-disable-line
     // Self controls
     toggleMute, checkMicAuthorization, raiseHand, sendMessage,
     broadcastReaction, broadcastSpeaking,

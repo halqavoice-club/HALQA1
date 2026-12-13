@@ -50,6 +50,11 @@ const mockRoom: any = {
     mockRoomHandlers.set(event, handler)
     return mockRoom
   }),
+  off: jest.fn((event: string, _handler: (...args: any[]) => void) => {
+    // FIX-A: room.off is called to clean up the one-shot ParticipantPermissionsChanged listener
+    mockRoomHandlers.delete(event)
+    return mockRoom
+  }),
   removeAllListeners: jest.fn(() => mockRoomHandlers.clear()),
   connect: jest.fn(async () => {
     mockRoom.state = 'connected'
@@ -321,14 +326,15 @@ describe('C1A: production VoiceRoomView initial microphone consent', () => {
     expectNoCapture()
   })
 
+  // FIX-A: canPublish=false now waits 2000ms for SFU event — bump timeout to 10s
   test('SDK canPublish=false prevents capture even after both backend flags approve ON', async () => {
     setLocalRole('SPEAKER', 2, false)
     mockParticipant.permissions = { canPublish: false }
     await mountRoom()
     openMicAction('Turn On Mic')
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' })))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' })), { timeout: 8000 })
     expectNoCapture()
-  })
+  }, 10_000)
 
   test('manual OFF during explicit pending authorization wins after initial grant=true connection', async () => {
     setLocalRole('SPEAKER', 2, false)

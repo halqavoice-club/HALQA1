@@ -4813,3 +4813,54 @@
 .vc-msg-delete:hover {
   background: #fee2e2;
 }
+
+/* ── FIX-B: Audio playback blocked banner (browser autoplay policy) ───────── */
+.vc-audio-blocked-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #1e293b;
+  color: #f8fafc;
+  border-left: 4px solid #f59e0b;
+  padding: 10px 16px;
+  border-radius: 6px;
+  margin: 8px 0;
+  font-size: 14px;
+}
+.vc-audio-blocked-btn {
+  background: #f59e0b;
+  color: #1e293b;
+  border: none;
+  border-radius: 4px;
+  padding: 6px 14px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.vc-audio-blocked-btn:hover { background: #d97706; }
+
+/* ── FIX-C: Rate-limit exhaustion reconnect banner ────────────────────────── */
+.vc-reconnect-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #fef3c7;
+  color: #78350f;
+  border-left: 4px solid #f59e0b;
+  padding: 10px 16px;
+  border-radius: 6px;
+  margin: 8px 0;
+  font-size: 14px;
+}
+.vc-reconnect-btn {
+  background: #f59e0b;
+  color: #1e293b;
+  border: none;
+  border-radius: 4px;
+  padding: 6px 14px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.vc-reconnect-btn:hover { background: #d97706; }

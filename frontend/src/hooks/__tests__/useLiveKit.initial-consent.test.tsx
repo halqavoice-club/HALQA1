@@ -98,6 +98,7 @@ beforeEach(() => {
   mockRoom = {
     state: 'disconnected', localParticipant: participant, remoteParticipants: new Map(),
     on: jest.fn((event: string, handler: (...args: any[]) => void) => { handlers[event] = handler }),
+    off: jest.fn((event: string) => { delete handlers[event] }), // FIX-A: cleanup one-shot listener
     removeAllListeners: jest.fn(() => { Object.keys(handlers).forEach(event => delete handlers[event]) }),
     connect: jest.fn(async () => { mockRoom.state = 'connected' }),
     disconnect: jest.fn(() => { mockRoom.state = 'disconnected' }),
@@ -184,20 +185,27 @@ describe('C1A: initial Voice Club connection requires local microphone consent',
     expect(result.current.isMicEnabled).toBe(false)
   })
 
+  // FIX-A: canPublish=false now waits 2000ms for SFU event — await directly outside act()
   test.each([false, undefined])('SDK canPublish=%s prevents capture after backend approval', async canPublish => {
-    // M1-B-7J: Mock with micEnabled=false so initial connection doesn't call setMicrophoneEnabled(true)
     tokenResponse({ micEnabled: false, canPublishAudio: true })
     mockRoom.localParticipant.permissions = { canPublish }
     const { result } = await connectHook()
-    // M1-B-7J: Clear the initial connection call
     mockRoom.localParticipant.setMicrophoneEnabled.mockClear()
-    
+
     const authorize = jest.fn(async () => true)
-    await act(async () => { expect(await result.current.enableMic(authorize)).toBe(false) })
+
+    // enableMic waits 2000ms for SFU event then returns false.
+    // Await outside act() so the real setTimeout fires without act() blocking.
+    let success: boolean | undefined
+    const p = result.current.enableMic(authorize).then(r => { success = r })
+    await p
+
+    expect(success).toBe(false)
+    await act(async () => {})
     expect(authorize).toHaveBeenCalledTimes(1)
     expectNoCapture()
     expect(result.current.isMicEnabled).toBe(false)
-  })
+  }, 15_000)
 
   test('manual OFF wins over delayed authorization after initial connection', async () => {
     // M1-B-7J: Mock with micEnabled=false so initial connection doesn't call setMicrophoneEnabled(true)

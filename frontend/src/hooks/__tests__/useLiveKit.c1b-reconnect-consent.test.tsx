@@ -115,6 +115,7 @@ beforeEach(() => {
   mockRoom = {
     state: 'disconnected', localParticipant: participant, remoteParticipants: new Map(),
     on: jest.fn((event: string, handler: (...args: any[]) => void) => { handlers[event] = handler }),
+    off: jest.fn((event: string) => { delete handlers[event] }), // FIX-A: cleanup one-shot listener
     removeAllListeners: jest.fn(() => { Object.keys(handlers).forEach(event => delete handlers[event]) }),
     connect: jest.fn(async () => { mockRoom.state = 'connected' }),
     disconnect: jest.fn(() => { mockRoom.state = 'disconnected' }),
@@ -206,24 +207,28 @@ describe('PHASE 3A-3C3A-C1B: Web Reconnection Consent - canPublish Guard', () =>
 
   /**
    * C1B-05: canPublish=false blocks enableMic
+   * FIX-A: now waits 2000ms for SFU event — await directly outside act() so real timer can fire
    */
   test('C1B-05: enableMic fails when SDK canPublish permission is false', async () => {
     tokenResponse({ micEnabled: false })
     mockRoom.localParticipant.permissions = { canPublish: false }
-    
+
     const { result } = await connectHook()
-    
     mockRoom.localParticipant.setMicrophoneEnabled.mockClear()
-    
+
     const mockAuthCallback = jest.fn().mockResolvedValue(true)
-    await act(async () => {
-      const success = await result.current.enableMic(mockAuthCallback)
-      expect(success).toBe(false)
-    })
-    
+
+    // enableMic waits 2000ms for SFU event then returns false.
+    // Await outside act() so the real setTimeout fires without act() blocking.
+    let success: boolean | undefined
+    const p = result.current.enableMic(mockAuthCallback).then(r => { success = r })
+    await p
+
+    expect(success).toBe(false)
+    await act(async () => {})
     expect(result.current.isMicEnabled).toBe(false)
     expect(mockRoom.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalledWith(true)
-  })
+  }, 15_000)
 })
 
 /**
