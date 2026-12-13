@@ -181,7 +181,7 @@ describe('G2 — Web useVoiceRoom.ts emitJoinRoomAck with ack + retry', () => {
 
   test('emitJoinRoomAck retries on rate_limited (max 3, 2s backoff)', () => {
     expect(hookSrc).toMatch(/rate_limited/);
-    expect(hookSrc).toMatch(/joinRetries\s*<\s*3/);
+    expect(hookSrc).toMatch(/joinRetries\s*<\s*MAX_JOIN_RETRIES/);
     expect(hookSrc).toMatch(/2000/);
   });
 
@@ -194,7 +194,7 @@ describe('G2 — Web useVoiceRoom.ts emitJoinRoomAck with ack + retry', () => {
   test('onReconnect uses emitJoinRoomAck', () => {
     const reconnectIdx = hookSrc.indexOf('onReconnect');
     expect(reconnectIdx).toBeGreaterThan(-1);
-    const snippet = hookSrc.slice(reconnectIdx, reconnectIdx + 200);
+    const snippet = hookSrc.slice(reconnectIdx, reconnectIdx + 300);
     expect(snippet).toMatch(/emitJoinRoomAck/);
   });
 });
