@@ -116,23 +116,43 @@ export async function loginViaBrowser(
 ): Promise<void> {
   const loginPage: Page = await context.newPage();
   try {
-    await loginPage.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // Use 'load' (not 'domcontentloaded') so the React bundle has executed
+    // and react-hook-form's onSubmit handler is wired to the form before we
+    // interact. 'domcontentloaded' fires before JS runs, leaving the form in
+    // native-HTML fallback mode (GET redirect loop).
+    await loginPage.goto(`${BASE_URL}/login`, { waitUntil: 'load', timeout: 30000 });
 
-    // Wait for the email field to be ready
-    await loginPage.waitForSelector('#email', { timeout: 15000 });
+    // Wait for the submit button to be enabled — confirms React hydration and
+    // react-hook-form registration are complete (disabled={isLoading||googleLoading}).
+    const submitBtn = loginPage.locator('button[type="submit"]');
+    await submitBtn.waitFor({ state: 'visible', timeout: 15000 });
+    await loginPage.waitForFunction(
+      () => {
+        const btn = document.querySelector('button[type="submit"]');
+        return btn && !(btn as HTMLButtonElement).disabled;
+      },
+      { timeout: 15000 }
+    );
 
-    // Fill credentials
-    await loginPage.fill('#email', account.email);
-    await loginPage.fill('#password', account.password);
+    // Fill credentials using locator API (more reliable than fill on id selector)
+    await loginPage.locator('#email').fill(account.email);
+    await loginPage.locator('#password').fill(account.password);
 
-    // Submit the form — click the submit button
+    // Brief pause — ensures react-hook-form's onChange validators have run
+    // and the submit button is not transiently disabled after fill events.
+    await loginPage.waitForTimeout(300);
+
+    // Click submit and wait for navigation away from /login
     await Promise.all([
-      // Wait for navigation away from /login (redirect to dashboard)
       loginPage.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 }),
-      loginPage.click('button[type="submit"]'),
+      submitBtn.click(),
     ]);
   } finally {
-    // Close the temporary login page; the cookie jar persists in the context
+    // Close the temporary login page; the httpOnly refresh cookie persists
+    // in the context's cookie jar and will be sent on all subsequent requests.
+    await loginPage.close().catch(() => {});
+  }
+}
     await loginPage.close().catch(() => {});
   }
 }
