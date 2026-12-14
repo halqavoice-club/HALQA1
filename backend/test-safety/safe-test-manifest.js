@@ -508,6 +508,11 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   'src/tests/integration/redis-integration.integration.test.js',
   'src/tests/integration/socketio-integration.integration.test.js',
   'src/tests/integration/bullmq-integration.integration.test.js',
+  // Phase 6 / audio E2E: socket authorization boundary (TA-019, cases A-E)
+  // Tests voice:join_room gate: valid-JWT-no-HTTP-join negative, positive control,
+  // forged membership, invalid JWT, DB/seat/SFU-side-effect integrity.
+  // Boots app.js in-suite on ephemeral port; requires DATABASE_URL = audio test DB.
+  'src/tests/integration/voice-socket-auth.integration.test.js',
 ]);
 
 module.exports = { SAFE_UNIT_TESTS, DESTRUCTIVE_TESTS };
