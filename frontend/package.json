@@ -17,7 +17,9 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage --passWithNoTests",
     "test:e2e": "playwright test",
-    "test:e2e:ui": "playwright test --ui"
+    "test:e2e:ui": "playwright test --ui",
+    "test:e2e:audio": "playwright test -c playwright.audio.config.ts",
+    "test:e2e:audio:calibrate": "playwright test -c playwright.audio.config.ts e2e/voice-audio/voice-audio-sfu.spec.ts --grep CALIBRATION"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.0.0",

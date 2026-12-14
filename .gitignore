@@ -214,3 +214,9 @@ KIRO-AI-MASTER-PROMPTS.md
 
 # Next.js fallback JS files (generated at build/runtime)
 frontend/public/fallback-*.js
+
+# ─── Phase 6 audio E2E generated artifacts (never committed) ──────────────────
+frontend/e2e/voice-audio/fixtures/*.wav
+frontend/e2e/voice-audio/fixtures/calibration-results.json
+frontend/e2e/voice-audio/artifacts/
+frontend/playwright.audio-report/
