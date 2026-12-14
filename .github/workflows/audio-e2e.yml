@@ -1,0 +1,373 @@
+name: Audio E2E
+
+# Phase 6 / N-19
+# PR/push audio pipeline: secrets gate, services (LiveKit dev container, MariaDB),
+# fixture generation, backend+frontend readiness, test:e2e:audio, socket-auth
+# integration run, artifacts, per-criterion status summary.
+#
+# D-4: exact-version npx wait-on@8.0.1 invocations (no unpinned wait-on).
+# D-5: slow-TTL suite runs NIGHTLY and against each release-candidate commit
+#       via audio-e2e-scheduled.yml (N-20).
+#
+# AC-15 (TURN) legs: DEFERRED_TO_SCHEDULED_SUITE (TA-016/017/018).
+# Hosted-runner UDP parity: BLOCKED — diagnostics step records observed transport.
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop, 'feat/lk007-*']
+  workflow_dispatch:
+
+concurrency:
+  group: audio-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ─── Secrets gate ─────────────────────────────────────────────────────────
+  check-secrets:
+    name: Validate Audio E2E Secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required secrets
+        env:
+          AUDIO_E2E_JWT_SECRET:         ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          AUDIO_E2E_HOST_PASSWORD:      ${{ secrets.AUDIO_E2E_HOST_PASSWORD }}
+          AUDIO_E2E_PARTICIPANT_PASSWORD: ${{ secrets.AUDIO_E2E_PARTICIPANT_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$AUDIO_E2E_JWT_SECRET" ]             && MISSING="$MISSING AUDIO_E2E_JWT_SECRET"
+          [ -z "$AUDIO_E2E_HOST_PASSWORD" ]          && MISSING="$MISSING AUDIO_E2E_HOST_PASSWORD"
+          [ -z "$AUDIO_E2E_PARTICIPANT_PASSWORD" ]   && MISSING="$MISSING AUDIO_E2E_PARTICIPANT_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "MISSING SECRETS:$MISSING"
+            echo "Audio E2E suite cannot run without these secrets."
+            exit 1
+          fi
+          echo "All required audio E2E secrets present."
+
+  # ─── Backend + integration ────────────────────────────────────────────────
+  audio-backend:
+    name: Audio Backend + Socket-Auth Integration
+    needs: [check-secrets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      livekit:
+        image: livekit/livekit-server:v1.9.10
+        ports: ['7880:7880', '7881:7881']
+        env:
+          LIVEKIT_KEYS: "devkey: secret"
+      mariadb:
+        image: mariadb:10.11
+        ports: ['3306:3306']
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: halqa_audio_test
+          MYSQL_USER: audio_e2e
+          MYSQL_PASSWORD: audio_e2e_pw
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=30s
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js (backend — Node 22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      - name: Run Prisma migrations
+        working-directory: backend
+        env:
+          DATABASE_URL: 'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          NODE_ENV: test
+        run: npx prisma migrate deploy
+
+      - name: Seed audio E2E accounts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL:               'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          TEST_DATABASE_URL:          'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          AUDIO_E2E_ALLOW_SHARED_TEST_DB: '1'
+          AUDIO_E2E_CI:               '1'
+          AUDIO_E2E_HOST_EMAIL:       'audio-host@halqa.test'
+          AUDIO_E2E_HOST_PASSWORD:    ${{ secrets.AUDIO_E2E_HOST_PASSWORD }}
+          AUDIO_E2E_PARTICIPANT_EMAIL: 'audio-participant@halqa.test'
+          AUDIO_E2E_PARTICIPANT_PASSWORD: ${{ secrets.AUDIO_E2E_PARTICIPANT_PASSWORD }}
+        run: |
+          SEED_OUTPUT=$(node src/prisma/seed-audio-e2e-accounts.js)
+          echo "$SEED_OUTPUT"
+          echo "AUDIO_E2E_HOST_USER_ID=$(echo "$SEED_OUTPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['hostUserId'])")" >> $GITHUB_ENV
+          echo "AUDIO_E2E_PARTICIPANT_USER_ID=$(echo "$SEED_OUTPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['participantUserId'])")" >> $GITHUB_ENV
+
+      - name: Start backend server
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL:        'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          JWT_SECRET:          ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          JWT_REFRESH_SECRET:  ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          PORT:                '5000'
+          CLIENT_URL:          'http://localhost:3000'
+          STORAGE_TYPE:        'local'
+          LIVEKIT_URL:         'ws://127.0.0.1:7880'
+          LIVEKIT_API_KEY:     'devkey'
+          LIVEKIT_API_SECRET:  'secret'
+          HEALTH_TOKEN:        'ci_audio_e2e_health_token'
+          METRICS_TOKEN:       'ci_audio_e2e_metrics_token'
+          PAYOUT_ENCRYPTION_KEY: 'ci_audio_e2e_payout_key_32bytes!!'
+          REDIS_URL:           ''
+        run: npm start & echo $! > /tmp/backend.pid
+
+      - name: Wait for backend health
+        run: npx wait-on@8.0.1 http://localhost:5000/health --timeout 30000
+
+      - name: Run voice-socket-auth integration suite
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL:  'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          JWT_SECRET:    ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          AUDIO_E2E_HOST_EMAIL:        'audio-host@halqa.test'
+          AUDIO_E2E_HOST_PASSWORD:     ${{ secrets.AUDIO_E2E_HOST_PASSWORD }}
+          AUDIO_E2E_HOST_USER_ID:      ${{ env.AUDIO_E2E_HOST_USER_ID }}
+          AUDIO_E2E_PARTICIPANT_EMAIL: 'audio-participant@halqa.test'
+          AUDIO_E2E_PARTICIPANT_USER_ID: ${{ env.AUDIO_E2E_PARTICIPANT_USER_ID }}
+          AUDIO_E2E_CI: '1'
+        run: |
+          node test-safety/run-integration.js \
+            src/tests/integration/voice-socket-auth.integration.test.js
+
+      - name: Capture backend PID diagnostics
+        if: always()
+        run: |
+          if [ -f /tmp/backend.pid ]; then
+            PID=$(cat /tmp/backend.pid)
+            echo "Backend PID: $PID"
+            kill -0 $PID 2>/dev/null && echo "Backend still running" || echo "Backend has exited"
+          fi
+
+      - name: Upload backend log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-e2e-backend-log
+          path: backend/logs/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # ─── Frontend audio E2E ───────────────────────────────────────────────────
+  audio-frontend:
+    name: Audio Frontend E2E
+    needs: [check-secrets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      livekit:
+        image: livekit/livekit-server:v1.9.10
+        ports: ['7880:7880', '7881:7881']
+        env:
+          LIVEKIT_KEYS: "devkey: secret"
+      mariadb:
+        image: mariadb:10.11
+        ports: ['3306:3306']
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: halqa_audio_test
+          MYSQL_USER: audio_e2e
+          MYSQL_PASSWORD: audio_e2e_pw
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=30s
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js (backend — Node 22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      - name: Run Prisma migrations
+        working-directory: backend
+        env:
+          DATABASE_URL: 'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          NODE_ENV: test
+        run: npx prisma migrate deploy
+
+      - name: Seed audio E2E accounts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL:               'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          TEST_DATABASE_URL:          'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          AUDIO_E2E_ALLOW_SHARED_TEST_DB: '1'
+          AUDIO_E2E_CI:               '1'
+          AUDIO_E2E_HOST_EMAIL:       'audio-host@halqa.test'
+          AUDIO_E2E_HOST_PASSWORD:    ${{ secrets.AUDIO_E2E_HOST_PASSWORD }}
+          AUDIO_E2E_PARTICIPANT_EMAIL: 'audio-participant@halqa.test'
+          AUDIO_E2E_PARTICIPANT_PASSWORD: ${{ secrets.AUDIO_E2E_PARTICIPANT_PASSWORD }}
+        run: |
+          SEED_OUTPUT=$(node src/prisma/seed-audio-e2e-accounts.js)
+          echo "$SEED_OUTPUT"
+          echo "AUDIO_E2E_HOST_USER_ID=$(echo "$SEED_OUTPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['hostUserId'])")" >> $GITHUB_ENV
+          echo "AUDIO_E2E_PARTICIPANT_USER_ID=$(echo "$SEED_OUTPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['participantUserId'])")" >> $GITHUB_ENV
+
+      - name: Start backend server
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL:        'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          JWT_SECRET:          ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          JWT_REFRESH_SECRET:  ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          PORT:                '5000'
+          CLIENT_URL:          'http://localhost:3000'
+          STORAGE_TYPE:        'local'
+          LIVEKIT_URL:         'ws://127.0.0.1:7880'
+          LIVEKIT_API_KEY:     'devkey'
+          LIVEKIT_API_SECRET:  'secret'
+          HEALTH_TOKEN:        'ci_audio_e2e_health_token'
+          METRICS_TOKEN:       'ci_audio_e2e_metrics_token'
+          PAYOUT_ENCRYPTION_KEY: 'ci_audio_e2e_payout_key_32bytes!!'
+          REDIS_URL:           ''
+        run: npm start & echo $! > /tmp/backend.pid
+
+      - name: Setup Node.js (frontend — Node 20)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Install sox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y sox
+          sox --version
+
+      - name: Wait for backend health
+        run: npx wait-on@8.0.1 http://localhost:5000/health --timeout 30000
+
+      - name: Start frontend server
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL:      '/api/v1'
+          NEXT_PUBLIC_SOCKET_URL:   'http://localhost:5000'
+          NEXT_PUBLIC_LIVEKIT_URL:  'ws://127.0.0.1:7880'
+          BACKEND_URL:              'http://localhost:5000'
+          PORT:                     '3000'
+        run: npm run build && npm start & echo $! > /tmp/frontend.pid
+
+      - name: Wait for frontend
+        run: npx wait-on@8.0.1 http://localhost:3000 --timeout 60000
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+
+      - name: Generate audio fixtures
+        working-directory: frontend/e2e/voice-audio/fixtures
+        run: bash generate-fixtures.sh
+
+      - name: Run audio E2E suite
+        working-directory: frontend
+        env:
+          CI: 'true'
+          PLAYWRIGHT_BASE_URL:         'http://localhost:3000'
+          API_BASE_URL:                'http://localhost:5000/api/v1'
+          AUDIO_E2E_HOST_EMAIL:        'audio-host@halqa.test'
+          AUDIO_E2E_HOST_PASSWORD:     ${{ secrets.AUDIO_E2E_HOST_PASSWORD }}
+          AUDIO_E2E_HOST_USER_ID:      ${{ env.AUDIO_E2E_HOST_USER_ID }}
+          AUDIO_E2E_PARTICIPANT_EMAIL: 'audio-participant@halqa.test'
+          AUDIO_E2E_PARTICIPANT_PASSWORD: ${{ secrets.AUDIO_E2E_PARTICIPANT_PASSWORD }}
+          AUDIO_E2E_PARTICIPANT_USER_ID: ${{ env.AUDIO_E2E_PARTICIPANT_USER_ID }}
+          AUDIO_E2E_CI:                '1'
+        run: npm run test:e2e:audio
+
+      # ── Transport diagnostics ───────────────────────────────────────────────
+      - name: Record transport diagnostics
+        if: always()
+        run: |
+          echo "=== Transport Diagnostics ==="
+          echo "LiveKit service ports: 7880 (TCP), 7881 (TCP)"
+          echo "UDP parity: BLOCKED — hosted runners use TCP-only service port mappings."
+          echo "Full UDP media parity and TURN relay: requires self-hosted runner (audio-e2e-self-hosted)."
+          echo "Transport selection: see artifacts/transport-diagnostics.json for per-run results."
+
+      # ── Status summary (always runs — D-5 no-silent-skips) ─────────────────
+      - name: Per-criterion status summary
+        if: always()
+        run: |
+          echo "=== Audio E2E Criterion Status ==="
+          echo "AC-01 (TA-001, TA-002) mic capture + publication:              CI"
+          echo "AC-02 (TA-003) calibration + thresholds:                       CI"
+          echo "AC-03 (TA-004) self-hosted SFU connect:                        CI"
+          echo "AC-04 (TA-005) SFU roomJoin-grant negative:                    CI"
+          echo "AC-05 (TA-006) SFU canPublish negative:                        CI"
+          echo "AC-06 (TA-007) HOST→PARTICIPANT decoded audio:                 CI"
+          echo "AC-07 (TA-008) PARTICIPANT→HOST decoded audio:                 CI"
+          echo "AC-08 (TA-009) bidirectional composite gate:                   CI"
+          echo "AC-09 (TA-010) browser playback Layer 2:                       CI"
+          echo "AC-10 (TA-011) autoplay-blocked recovery:                      CI"
+          echo "AC-11 (TA-012) remote mute/unmute silence:                     CI"
+          echo "AC-12 (TA-013, TA-019) unauthorized unmute + socket boundary:  CI"
+          echo "AC-13 (TA-014) leave/rejoin resume:                            CI"
+          echo "AC-14 (TA-015) network disruption recovery:                    CI"
+          echo "AC-15 (TA-016) token TTL:                                      DEFERRED_TO_SCHEDULED_SUITE"
+          echo "AC-15 (TA-017) TURN direct candidate pair:                     BLOCKED — TURN_INFRASTRUCTURE_NOT_DEPLOYED"
+          echo "AC-15 (TA-018) TURN relay-forced:                              BLOCKED — TURN_INFRASTRUCTURE_NOT_DEPLOYED"
+          echo "TA-020 tab-audio output capture:                               NOT_APPLICABLE (NRB)"
+          echo "Hosted-runner UDP media parity:                                BLOCKED — TCP_ONLY_SERVICE_MAPPINGS"
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-e2e-playwright-report
+          path: frontend/playwright.audio-report/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload analysis artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-e2e-analysis-artifacts
+          path: frontend/e2e/voice-audio/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload trace on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-e2e-traces
+          path: frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 30

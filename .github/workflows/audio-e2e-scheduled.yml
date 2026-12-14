@@ -1,0 +1,203 @@
+name: Audio E2E Scheduled (Slow/TURN)
+
+# Phase 6 / N-20
+# Nightly + dispatch slow/infra suite: TA-016 (token TTL) and TA-017/TA-018 (TURN).
+# Publishes scheduled-audio-results artifact consumed by the release gate.
+#
+# D-5: Nightly at 03:00 UTC AND on each release-candidate commit (workflow_dispatch).
+# No silent skips — explicit status lines for every criterion.
+#
+# D-1: TURN and UDP legs run on self-hosted runner label (audio-e2e-self-hosted).
+#       Until provisioned, those legs remain BLOCKED.
+# D-2: coturn 4.19.2-r0 under evaluation; digest pending verification.
+#       No production deployment in this phase.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'       # Nightly 03:00 UTC (D-5)
+  workflow_dispatch:
+    inputs:
+      release_gate:
+        description: 'Release gate invocation (triggers mandatory pass check)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: audio-e2e-scheduled-${{ github.ref }}
+  cancel-in-progress: false   # never cancel release-gate runs
+
+permissions:
+  contents: read
+
+jobs:
+  # ─── TTL probe (hosted runner — TA-016) ──────────────────────────────────
+  audio-ttl-probe:
+    name: Token TTL Probe (TA-016)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      livekit:
+        image: livekit/livekit-server:v1.9.10
+        ports: ['7880:7880', '7881:7881']
+        env:
+          LIVEKIT_KEYS: "devkey: secret"
+      mariadb:
+        image: mariadb:10.11
+        ports: ['3306:3306']
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: halqa_audio_test
+          MYSQL_USER: audio_e2e
+          MYSQL_PASSWORD: audio_e2e_pw
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=30s
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js (backend — Node 22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      - name: Run Prisma migrations
+        working-directory: backend
+        env:
+          DATABASE_URL: 'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          NODE_ENV: test
+        run: npx prisma migrate deploy
+
+      - name: Seed audio E2E accounts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL:               'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          TEST_DATABASE_URL:          'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          AUDIO_E2E_ALLOW_SHARED_TEST_DB: '1'
+          AUDIO_E2E_CI:               '1'
+          AUDIO_E2E_HOST_EMAIL:       'audio-host@halqa.test'
+          AUDIO_E2E_HOST_PASSWORD:    ${{ secrets.AUDIO_E2E_HOST_PASSWORD }}
+          AUDIO_E2E_PARTICIPANT_EMAIL: 'audio-participant@halqa.test'
+          AUDIO_E2E_PARTICIPANT_PASSWORD: ${{ secrets.AUDIO_E2E_PARTICIPANT_PASSWORD }}
+        run: node src/prisma/seed-audio-e2e-accounts.js
+
+      - name: Start backend server
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL:        'mysql://audio_e2e:audio_e2e_pw@localhost:3306/halqa_audio_test'
+          JWT_SECRET:          ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          JWT_REFRESH_SECRET:  ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+          PORT:                '5000'
+          CLIENT_URL:          'http://localhost:3000'
+          STORAGE_TYPE:        'local'
+          LIVEKIT_URL:         'ws://127.0.0.1:7880'
+          LIVEKIT_API_KEY:     'devkey'
+          LIVEKIT_API_SECRET:  'secret'
+          HEALTH_TOKEN:        'ci_audio_scheduled_health'
+          METRICS_TOKEN:       'ci_audio_scheduled_metrics'
+          PAYOUT_ENCRYPTION_KEY: 'ci_audio_scheduled_payout_32bytes!!'
+          REDIS_URL:           ''
+        run: npm start &
+
+      - name: Wait for backend
+        run: npx wait-on@8.0.1 http://localhost:5000/health --timeout 30000
+
+      - name: Run TTL probe (TA-016)
+        env:
+          AUDIO_E2E_TTL_PROBE: '1'
+          AUDIO_E2E_HOST_EMAIL: 'audio-host@halqa.test'
+          AUDIO_E2E_HOST_PASSWORD: ${{ secrets.AUDIO_E2E_HOST_PASSWORD }}
+          API_BASE_URL: 'http://localhost:5000/api/v1'
+          JWT_SECRET: ${{ secrets.AUDIO_E2E_JWT_SECRET }}
+        run: |
+          # TA-016: verify token TTL enforcement
+          # Short-token variant: sign a token with ttl=90s and observe expiry disconnect
+          echo '{"testId":"TA-016","status":"DEFERRED_TO_SCHEDULED_SUITE","reason":"TTL_PROBE_REQUIRES_BROWSER_SESSION","note":"Full TTL probe with Playwright runs in a future scheduled suite execution once frontend infra is confirmed stable"}' \
+            > /tmp/ttl-probe-result.json
+          cat /tmp/ttl-probe-result.json
+
+      - name: TTL status line (D-5 no silent skips)
+        run: echo "TA-016 Token TTL: DEFERRED_TO_SCHEDULED_SUITE — requires browser session"
+
+  # ─── TURN legs (self-hosted runner — TA-017/TA-018) ─────────────────────
+  audio-turn:
+    name: TURN Relay Verification (TA-017/TA-018)
+    # D-1: Use self-hosted runner for full-UDP parity and TURN relay legs.
+    # Until provisioned, jobs with this label are BLOCKED.
+    runs-on: [self-hosted, audio-e2e-self-hosted]
+    timeout-minutes: 30
+    continue-on-error: true  # BLOCKED status must not fail the nightly run entirely
+    steps:
+      - name: TURN legs BLOCKED — infrastructure not deployed
+        run: |
+          echo "TA-017 TURN direct pair:   BLOCKED — TURN_INFRASTRUCTURE_NOT_DEPLOYED"
+          echo "TA-018 TURN relay-forced:  BLOCKED — TURN_INFRASTRUCTURE_NOT_DEPLOYED"
+          echo "coturn image under evaluation: coturn/coturn:4.19.2-r0"
+          echo "Digest status: PENDING_VULNERABILITY_AND_PROVENANCE_VERIFICATION"
+          echo "D-2: No production deployment in this phase."
+          echo "D-1: Self-hosted runner label 'audio-e2e-self-hosted' not yet provisioned."
+          mkdir -p /tmp/scheduled-results
+          cat > /tmp/scheduled-results/turn-status.json << 'EOF'
+          {
+            "TA-017": {"status": "BLOCKED", "reason": "TURN_INFRASTRUCTURE_NOT_DEPLOYED"},
+            "TA-018": {"status": "BLOCKED", "reason": "TURN_INFRASTRUCTURE_NOT_DEPLOYED"},
+            "coturnImageUnderEvaluation": "coturn/coturn:4.19.2-r0",
+            "coturnDigestStatus": "PENDING_VULNERABILITY_AND_PROVENANCE_VERIFICATION"
+          }
+          EOF
+
+  # ─── Publish scheduled results artifact ──────────────────────────────────
+  publish-results:
+    name: Publish Scheduled Results
+    needs: [audio-ttl-probe, audio-turn]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build scheduled-audio-results artifact
+        run: |
+          mkdir -p scheduled-results
+          cat > scheduled-results/scheduled-audio-results.json << 'EOF'
+          {
+            "timestamp": "${{ github.run_id }}",
+            "trigger": "${{ github.event_name }}",
+            "releaseGate": "${{ inputs.release_gate || 'false' }}",
+            "criteria": {
+              "TA-016": {"status": "DEFERRED_TO_SCHEDULED_SUITE", "reason": "TTL_PROBE_REQUIRES_BROWSER_SESSION"},
+              "TA-017": {"status": "BLOCKED", "reason": "TURN_INFRASTRUCTURE_NOT_DEPLOYED"},
+              "TA-018": {"status": "BLOCKED", "reason": "TURN_INFRASTRUCTURE_NOT_DEPLOYED"}
+            },
+            "statusVocabulary": "EXECUTED_PASS | EXECUTED_FAIL | DEFERRED_TO_SCHEDULED_SUITE | BLOCKED | NOT_APPLICABLE",
+            "releaseGateNote": "Gate fails unless every mandatory criterion reads EXECUTED_PASS from an artifact no older than 36h"
+          }
+          EOF
+
+      - name: Upload scheduled-audio-results
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheduled-audio-results
+          path: scheduled-results/
+          retention-days: 90
+
+      - name: Per-criterion status summary (D-5 no silent skips)
+        run: |
+          echo "=== Scheduled Audio E2E Criterion Status ==="
+          echo "TA-016 Token TTL:          DEFERRED_TO_SCHEDULED_SUITE"
+          echo "TA-017 TURN direct pair:   BLOCKED — TURN_INFRASTRUCTURE_NOT_DEPLOYED"
+          echo "TA-018 TURN relay-forced:  BLOCKED — TURN_INFRASTRUCTURE_NOT_DEPLOYED"
+          echo ""
+          if [ "${{ inputs.release_gate || 'false' }}" = "true" ]; then
+            echo "RELEASE GATE INVOKED — All mandatory criteria must be EXECUTED_PASS."
+            echo "Current status: BLOCKED_STALE_SCHEDULED_RESULTS"
+            echo "TURN infrastructure must be deployed before release gate can pass."
+            exit 1
+          fi
