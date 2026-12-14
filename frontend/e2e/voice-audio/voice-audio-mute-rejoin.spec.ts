@@ -4,13 +4,20 @@
  * TA-012 Remote mute/unmute silence semantics (AC-11)
  * TA-013 Authorization blocks unauthorized unmute (AC-12)
  * TA-014 Leave/rejoin audio resume (AC-13)
+ *
+ * BLOCKER-1 fix: replaced injectTokenIntoContext with loginViaBrowser. The old
+ * approach only set isAuthenticated=true in localStorage but left _accessTokenMemory
+ * null, so fetchMe() failed and the join button never rendered.
+ *
+ * BLOCKER-2 fix: joinRoom now accepts userIdForRateLimit to clear the shared
+ * Redis rate-limit counter before each join attempt.
  */
 
 import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
 import { createRoom, joinRoom, leaveRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -41,8 +48,8 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   const hostBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -50,8 +57,12 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
     path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
 
   try {
-    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
-    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+    // Real browser login: establishes httpOnly refresh cookie so the 401→refresh
+    // interceptor can hydrate _accessTokenMemory when the voice room page loads.
+    await Promise.all([
+      loginViaBrowser(hostBrowser.context, hostAcc),
+      loginViaBrowser(partBrowser.context, partAcc),
+    ]);
 
     await Promise.all([
       hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
@@ -156,14 +167,14 @@ test('TA-013 — unauthorized mic enable attempts are blocked (browser leg)', as
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   const partBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
 
   try {
-    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+    await loginViaBrowser(partBrowser.context, partAcc);
     await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`);
     await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
     await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
@@ -192,8 +203,8 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   const hostBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -201,8 +212,11 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
     path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
 
   try {
-    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
-    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+    // Real browser login: establishes httpOnly refresh cookie.
+    await Promise.all([
+      loginViaBrowser(hostBrowser.context, hostAcc),
+      loginViaBrowser(partBrowser.context, partAcc),
+    ]);
 
     await Promise.all([
       hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
@@ -239,7 +253,6 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
       { kind: 'tone', frequencyHz: 660 },
       FLOOR_THRESHOLDS, 3000
     );
-    const preLeaveTrackId = preLeave.pass ? 'measured' : 'not-measured';
 
     // Participant leaves via Leave button
     await partBrowser.page.click('button.leave, [aria-label="Leave"], .vc-bar-btn.leave', { timeout: 10000 });
@@ -252,7 +265,7 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
 
     // Rejoin via API and navigate back
     await leaveRoom(ctx, partLogin.accessToken, roomId);
-    await joinRoom(ctx, partLogin.accessToken, roomId);
+    await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
     await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`);
     await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
     await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))

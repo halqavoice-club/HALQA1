@@ -5,13 +5,20 @@
  *
  * Uses context.setOffline() to simulate network disruption and verifies
  * that the LiveKit reconnect ladder restores decoded audio within 45 s.
+ *
+ * BLOCKER-1 fix: replaced injectTokenIntoContext with loginViaBrowser. The old
+ * approach only set isAuthenticated=true in localStorage but left _accessTokenMemory
+ * null, so fetchMe() failed and the join button never rendered.
+ *
+ * BLOCKER-2 fix: joinRoom now accepts userIdForRateLimit to clear the shared
+ * Redis rate-limit counter before each join attempt.
  */
 
 import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -41,8 +48,8 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   // Use broadband fixtures for network tests per 03-acceptance-matrix.md AC-14
   const hostBrowser = await launchBrowserProcess(
@@ -51,8 +58,12 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
     path.join(FIXTURES_DIR, 'speech-like-participant.wav'), 'flag-permissive');
 
   try {
-    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
-    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+    // Real browser login: establishes httpOnly refresh cookie so the 401→refresh
+    // interceptor can hydrate _accessTokenMemory when the voice room page loads.
+    await Promise.all([
+      loginViaBrowser(hostBrowser.context, hostAcc),
+      loginViaBrowser(partBrowser.context, partAcc),
+    ]);
 
     await Promise.all([
       hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),

@@ -8,13 +8,25 @@
  * TA-008 PARTICIPANT→HOST decoded audio Layer 1+2 (AC-07)
  * TA-009 Bidirectional composite gate (AC-08)
  * TA-010 Browser playback Layer 2 (AC-09)
+ *
+ * BLOCKER-1 fix: replaced injectTokenIntoContext with loginViaBrowser. The old
+ * approach only set isAuthenticated=true in localStorage but left _accessTokenMemory
+ * null. When the voice room page loaded, fetchMe() got a 401, the api.ts interceptor
+ * called /auth/refresh (no cookie → fail), and the app set isAuthenticated=false,
+ * redirecting to /login before the join button could render. loginViaBrowser
+ * performs a real form login that sets the httpOnly refresh cookie so the
+ * 401→refresh interceptor succeeds on the voice room page.
+ *
+ * BLOCKER-2 fix: joinRoom now accepts userIdForRateLimit. Before each /join POST,
+ * room.helper clears ratelimit:user:<userId> from Redis so the shared rate-limit
+ * counter (used by both moderate and join limiters) is reset.
  */
 
 import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -48,8 +60,9 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
     const partLogin = await loginViaApi(ctx, partAcc);
 
     const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-    await joinRoom(ctx, hostLogin.accessToken, roomId);
-    await joinRoom(ctx, partLogin.accessToken, roomId);
+    // Pass userId so room.helper clears the shared Redis rate-limit key before each join
+    await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+    await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
     const hostBrowser = await launchBrowserProcess(
       path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -57,8 +70,12 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
       path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
 
     try {
-      await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
-      await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+      // Real browser login: establishes httpOnly refresh cookie so the 401→refresh
+      // interceptor can hydrate _accessTokenMemory when the voice room page loads.
+      await Promise.all([
+        loginViaBrowser(hostBrowser.context, hostAcc),
+        loginViaBrowser(partBrowser.context, partAcc),
+      ]);
 
       await Promise.all([
         hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),

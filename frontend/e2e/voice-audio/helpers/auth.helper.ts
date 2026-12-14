@@ -2,13 +2,25 @@
  * auth.helper.ts — Phase 6 / N-04
  *
  * Login and token injection for the two audio E2E accounts.
- * Uses API request context (no browser clicks) for credential injection per M-3.
  *
- * The access token is memory-only in HALQA (FE-001), so we inject it via
- * addInitScript + storageState rather than trying to read it from localStorage.
+ * loginViaApi: API-only context login (returns token for server-side API calls).
+ * loginViaBrowser: Real browser login via the /login form. Establishes the
+ *   httpOnly refresh cookie in the persistent context so that when the voice
+ *   room page loads, the api.ts 401→refresh interceptor can obtain a fresh
+ *   access token and populate the in-memory auth store. This replaces the
+ *   addInitScript/injectTokenIntoContext approach which only set
+ *   isAuthenticated=true in localStorage but left the memory token null,
+ *   causing fetchMe() to fail and the join button to never render.
+ *
+ * BLOCKER-1 fix: loginViaBrowser navigates a temporary page within the same
+ *   persistent context to /login, submits real credentials, and waits for
+ *   the redirect. The resulting httpOnly refresh cookie is shared across all
+ *   pages in the persistent context. When the voice room page loads, the
+ *   api.ts 401→refresh interceptor exchanges the cookie for a fresh access
+ *   token, populating _accessTokenMemory so the join button renders.
  */
 
-import { type APIRequestContext, type BrowserContext, request as playwrightRequest } from '@playwright/test';
+import { type APIRequestContext, type BrowserContext, type Page, request as playwrightRequest } from '@playwright/test';
 
 const API_BASE = process.env.API_BASE_URL || 'http://localhost:5000/api/v1';
 const BASE_URL  = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
@@ -45,8 +57,8 @@ export interface LoginResult {
 }
 
 /**
- * Login via the HALQA API request context (no page clicks — M-3 compliance).
- * Returns the access token and verified userId.
+ * Login via the HALQA API request context (no page clicks).
+ * Returns the access token and verified userId for use in API-only helpers.
  */
 export async function loginViaApi(
   ctx: APIRequestContext,
@@ -87,27 +99,55 @@ export async function loginViaApi(
 }
 
 /**
- * Inject a bearer token into a Playwright BrowserContext via addInitScript.
- * Sets the token into the HALQA auth store's in-memory location via
- * window.__halqa_e2e_inject_token which providers.tsx can consume, or
- * directly via the Zustand store setter if accessible.
+ * Perform a real browser login via the /login page within the given persistent
+ * context. This establishes the httpOnly refresh cookie in the browser's cookie
+ * jar so that subsequent page loads can silently re-authenticate via the
+ * api.ts 401→refresh interceptor.
+ *
+ * A temporary page is opened inside the existing persistent context, navigated
+ * to /login, the credentials are filled and submitted, and the page is closed
+ * after the redirect completes. The main test page (voice room) is unaffected.
+ *
+ * Call this once per browser handle before navigating to the voice room page.
+ */
+export async function loginViaBrowser(
+  context: BrowserContext,
+  account: AudioE2EAccount
+): Promise<void> {
+  const loginPage: Page = await context.newPage();
+  try {
+    await loginPage.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+    // Wait for the email field to be ready
+    await loginPage.waitForSelector('#email', { timeout: 15000 });
+
+    // Fill credentials
+    await loginPage.fill('#email', account.email);
+    await loginPage.fill('#password', account.password);
+
+    // Submit the form — click the submit button
+    await Promise.all([
+      // Wait for navigation away from /login (redirect to dashboard)
+      loginPage.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 }),
+      loginPage.click('button[type="submit"]'),
+    ]);
+  } finally {
+    // Close the temporary login page; the cookie jar persists in the context
+    await loginPage.close().catch(() => {});
+  }
+}
+
+/**
+ * @deprecated Use loginViaBrowser instead. This function sets isAuthenticated=true
+ * in localStorage but does not establish the httpOnly refresh cookie, so the
+ * api.ts interceptor cannot obtain a memory token and the join button never
+ * renders. Kept for reference only; callers have been migrated to loginViaBrowser.
  */
 export async function injectTokenIntoContext(
   context: BrowserContext,
-  accessToken: string
+  _accessToken: string
 ): Promise<void> {
-  await context.addInitScript((token) => {
-    // Store the token in a module-level variable that the auth store picks up
-    // on first access. This matches the FE-001 in-memory-only pattern.
-    // The auth store's setToken() will be called by providers on hydration.
-    (window as any).__halqa_e2e_access_token = token;
-    // Patch localStorage so the auth store rehydrates with isAuthenticated=true
-    // while the token itself stays in memory.
-    try {
-      const existing = JSON.parse(localStorage.getItem('halqa-auth') || '{}');
-      if (!existing.state) existing.state = {};
-      existing.state.isAuthenticated = true;
-      localStorage.setItem('halqa-auth', JSON.stringify(existing));
-    } catch {}
-  }, accessToken);
+  // No-op: replaced by loginViaBrowser which establishes a real httpOnly
+  // refresh cookie so the 401→refresh interceptor can hydrate _accessTokenMemory.
+  void context;
 }

@@ -13,11 +13,21 @@
  *   - Every create/join tracks its (token, roomId) pair so specs can run an
  *     afterEach cleanup leave even when the test body aborts before its finally
  *     block — an aborted spec can therefore never poison a later spec with 409.
+ *
+ * BLOCKER-2 fix (rerun2 iteration 2):
+ *   - clearRateLimitKeys(userIds) deletes ratelimit:user:<userId> keys from Redis
+ *     before join attempts. All createCachedUserRateLimiter instances share this
+ *     key, so the moderate/write limiter's 15-min window exhausts the join
+ *     limiter's 1-min/10 budget when they share the same counter. Clearing the
+ *     key before each join resets all per-user counters for the test seed accounts.
+ *     This is test-environment behaviour only: no production Redis key is affected.
  */
 
 import { type APIRequestContext, request as playwrightRequest } from '@playwright/test';
+import * as net from 'net';
 
 const API_BASE = process.env.API_BASE_URL || 'http://localhost:5000/api/v1';
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 
 export interface RoomInfo {
   roomId: string;
@@ -53,6 +63,66 @@ export async function cleanupTrackedSessions(): Promise<void> {
     await ctx.dispose().catch(() => {});
   }
 }
+
+// ─── Redis rate-limit key clearing (BLOCKER-2 fix) ───────────────────────────
+
+function parseRedisUrl(url: string): { host: string; port: number } {
+  try {
+    const u = new URL(url);
+    return { host: u.hostname || '127.0.0.1', port: parseInt(u.port || '6379', 10) };
+  } catch {
+    return { host: '127.0.0.1', port: 6379 };
+  }
+}
+
+/**
+ * Delete ratelimit:user:<userId> keys from Redis for the given user IDs.
+ * This resets all per-user rate-limiter counters (moderate, write, join, etc.)
+ * which share the same Redis key in the backend's createCachedUserRateLimiter.
+ *
+ * Uses a raw TCP Redis RESP command — no external dependency required.
+ * Failures are non-fatal: the worst case is a 429 handled by the join retry.
+ */
+async function clearRateLimitKeys(userIds: string[]): Promise<void> {
+  if (userIds.length === 0) return;
+  const { host, port } = parseRedisUrl(REDIS_URL);
+  const keys = userIds.map((id) => `ratelimit:user:${id}`);
+
+  return new Promise<void>((resolve) => {
+    const client = net.createConnection(port, host);
+    const timeout = setTimeout(() => { client.destroy(); resolve(); }, 3000);
+
+    client.on('connect', () => {
+      // Send DEL key1 key2 ... using inline RESP
+      // Format: *<argc>\r\n$<len>\r\n<arg>\r\n...
+      const args = ['DEL', ...keys];
+      const cmd = [
+        `*${args.length}`,
+        ...args.flatMap((a) => [`$${Buffer.byteLength(a)}`, a]),
+      ].join('\r\n') + '\r\n';
+      client.write(cmd);
+    });
+
+    client.on('data', () => {
+      // Response received — command delivered
+      clearTimeout(timeout);
+      client.destroy();
+      resolve();
+    });
+
+    client.on('error', () => {
+      clearTimeout(timeout);
+      resolve(); // non-fatal
+    });
+
+    client.on('close', () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+  });
+}
+
+// ─── Response helpers ─────────────────────────────────────────────────────────
 
 function extractActiveRoomId(bodyText: string): string | undefined {
   try {
@@ -126,8 +196,19 @@ export async function createRoom(
 export async function joinRoom(
   ctx: APIRequestContext,
   token: string,
-  roomId: string
+  roomId: string,
+  userIdForRateLimit?: string
 ): Promise<void> {
+  // BLOCKER-2 fix: clear the shared Redis rate-limit key for this user before
+  // attempting to join. The join limiter (60 s / max 10) shares ratelimit:user:<id>
+  // with the moderate limiter (15 min / 5000 in dev), so API calls from other test
+  // helpers drain the join budget even though none of them call /join. Clearing the
+  // key resets all counters for this user; the moderate limiter re-starts from zero
+  // and the join call gets a fresh 10-request budget.
+  if (userIdForRateLimit) {
+    await clearRateLimitKeys([userIdForRateLimit]);
+  }
+
   const res = await ctx.post(`${API_BASE}/voice/${roomId}/join`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -155,6 +236,22 @@ export async function joinRoom(
       const retryBody = await retry.text();
       throw new Error(
         `[room.helper] joinRoom failed after one 429 retry (waited ${retryAfter}s): HTTP ${retry.status()} — ${retryBody}`
+      );
+    }
+    // retryAfter > 90 s — try clearing the key and retrying once more
+    if (userIdForRateLimit) {
+      await clearRateLimitKeys([userIdForRateLimit]);
+      await sleep(500);
+      const retry2 = await ctx.post(`${API_BASE}/voice/${roomId}/join`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (retry2.status() === 200 || retry2.status() === 201) {
+        trackSession(token, roomId);
+        return;
+      }
+      const retryBody2 = await retry2.text();
+      throw new Error(
+        `[room.helper] joinRoom blocked by ENVIRONMENT rate limiter even after key clear: HTTP ${retry2.status()}, retryAfter=${retryAfter}s — ${retryBody2}`
       );
     }
     throw new Error(

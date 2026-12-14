@@ -7,13 +7,20 @@
  * TA-006 SFU rejects publishing when canPublish=false (AC-05)
  *
  * TTL probe section (TA-016) runs only in the scheduled suite (AUDIO_E2E_TTL_PROBE=1).
+ *
+ * BLOCKER-1 fix (TA-004): replaced inline addInitScript with loginViaBrowser. The
+ * old approach only set isAuthenticated=true in localStorage but left
+ * _accessTokenMemory null, so fetchMe() failed and the join button never rendered.
+ *
+ * BLOCKER-2 fix: joinRoom now accepts userIdForRateLimit to clear the shared
+ * Redis rate-limit counter before each join attempt.
  */
 
 import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -45,8 +52,9 @@ test('TA-004 — both browsers connect to self-hosted LiveKit SFU', async () => 
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  // Pass userId so room.helper clears the shared Redis rate-limit key before each join
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   const hostBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -54,29 +62,15 @@ test('TA-004 — both browsers connect to self-hosted LiveKit SFU', async () => 
     path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
 
   try {
-    // Navigate both to the voice room
     const hostPage = hostBrowser.page;
     const partPage = partBrowser.page;
 
-    // Inject token and navigate
-    await hostBrowser.context.addInitScript((token: string) => {
-      (window as any).__halqa_e2e_access_token = token;
-      try {
-        const e = JSON.parse(localStorage.getItem('halqa-auth') || '{}');
-        if (!e.state) e.state = {};
-        e.state.isAuthenticated = true;
-        localStorage.setItem('halqa-auth', JSON.stringify(e));
-      } catch {}
-    }, hostLogin.accessToken);
-    await partBrowser.context.addInitScript((token: string) => {
-      (window as any).__halqa_e2e_access_token = token;
-      try {
-        const e = JSON.parse(localStorage.getItem('halqa-auth') || '{}');
-        if (!e.state) e.state = {};
-        e.state.isAuthenticated = true;
-        localStorage.setItem('halqa-auth', JSON.stringify(e));
-      } catch {}
-    }, partLogin.accessToken);
+    // Real browser login: establishes httpOnly refresh cookie so the 401→refresh
+    // interceptor can hydrate _accessTokenMemory when the voice room page loads.
+    await Promise.all([
+      loginViaBrowser(hostBrowser.context, hostAcc),
+      loginViaBrowser(partBrowser.context, partAcc),
+    ]);
 
     await Promise.all([
       hostPage.goto(`${BASE_URL}/voice-club/${roomId}`),
@@ -149,9 +143,9 @@ test('TA-006 — audience token carries canPublish:false', async () => {
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  // Participant joins as AUDIENCE
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  // Participant joins as AUDIENCE — clear rate-limit key first
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   const tokenRes = await ctx.post(`${API_BASE}/voice/${roomId}/livekit-token`, {
     headers: { Authorization: `Bearer ${partLogin.accessToken}` },

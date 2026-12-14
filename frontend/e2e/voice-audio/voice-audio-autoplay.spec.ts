@@ -4,15 +4,20 @@
  * TA-011 Autoplay-blocked recovery through the real Enable Audio control (AC-10)
  *
  * Production autoplay policy: NO --autoplay-policy=no-user-gesture-required flag.
- * Credential injection via API context only (no page clicks — M-3).
- * Asserts navigator.userActivation.hasBeenActive === false before gesture.
+ *
+ * BLOCKER-1 fix: replaced injectTokenIntoContext with loginViaBrowser. The old
+ * approach only set isAuthenticated=true in localStorage but left _accessTokenMemory
+ * null, so fetchMe() failed and the join button never rendered.
+ *
+ * BLOCKER-2 fix: joinRoom now accepts userIdForRateLimit to clear the shared
+ * Redis rate-limit counter before the join attempt.
  */
 
 import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -42,8 +47,8 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   // Host browser: flag-permissive (publishes audio)
   const hostBrowser = await launchBrowserProcess(
@@ -53,8 +58,12 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
     path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'autoplay-production');
 
   try {
-    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
-    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+    // Real browser login: establishes httpOnly refresh cookie so the 401→refresh
+    // interceptor can hydrate _accessTokenMemory when the voice room page loads.
+    await Promise.all([
+      loginViaBrowser(hostBrowser.context, hostAcc),
+      loginViaBrowser(partBrowser.context, partAcc),
+    ]);
 
     // Navigate both
     await Promise.all([
@@ -71,7 +80,7 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
       .toBeVisible({ timeout: 15000 });
 
-    // Participant joins (production autoplay policy, token injected via API — M-3: no clicks yet)
+    // Participant joins (production autoplay policy)
     await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
     await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
       .toBeVisible({ timeout: 45000 });

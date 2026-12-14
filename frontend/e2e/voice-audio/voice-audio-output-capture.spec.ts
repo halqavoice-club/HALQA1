@@ -9,13 +9,19 @@
  *
  * This test never participates in the mandatory pipeline or the release gate.
  * Physical hardware acoustic output validation remains a separate manual category.
+ *
+ * BLOCKER-1 fix: replaced injectTokenIntoContext with loginViaBrowser on the
+ * capability-gated execution path.
+ *
+ * BLOCKER-2 fix: joinRoom now accepts userIdForRateLimit to clear the shared
+ * Redis rate-limit counter before each join attempt.
  */
 
 import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 
@@ -61,8 +67,8 @@ test('TA-020 — optional tab-audio output capture (NRB, capability-gated)', asy
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId);
-  await joinRoom(ctx, partLogin.accessToken, roomId);
+  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
+  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
 
   const hostBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -70,8 +76,12 @@ test('TA-020 — optional tab-audio output capture (NRB, capability-gated)', asy
     path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
 
   try {
-    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
-    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+    // Real browser login: establishes httpOnly refresh cookie so the 401→refresh
+    // interceptor can hydrate _accessTokenMemory when the voice room page loads.
+    await Promise.all([
+      loginViaBrowser(hostBrowser.context, hostAcc),
+      loginViaBrowser(partBrowser.context, partAcc),
+    ]);
 
     await Promise.all([
       hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
