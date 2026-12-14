@@ -448,8 +448,16 @@ describe('Case E — room-state integrity after attacks', () => {
     const r = await apiGet(`/voice/${roomId}/participants`, hostToken);
     // Accepts 200 or 403 (room may require membership to view)
     if (r.status === 200) {
-      const participants = r.body.data || r.body.participants || [];
-      const activeIds = (Array.isArray(participants) ? participants : [])
+      // GET /voice/:id/participants returns active participants GROUPED BY ROLE
+      // (voice-roles.controller.js getParticipants): data = { host, moderators,
+      // speakers, audience, total, page, hasMore }. Flatten the role groups so
+      // the integrity assertions below see every active participant row; a
+      // plain-array response shape is still accepted.
+      const raw = r.body.data || r.body.participants || [];
+      const participants = Array.isArray(raw)
+        ? raw
+        : [...(raw.host || []), ...(raw.moderators || []), ...(raw.speakers || []), ...(raw.audience || [])];
+      const activeIds = participants
         .filter(p => p.isActive)
         .map(p => p.userId);
       // Only the host may be present: the seeded-participant attack socket must
