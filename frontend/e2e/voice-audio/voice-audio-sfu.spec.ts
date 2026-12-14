@@ -120,16 +120,20 @@ test('TA-004 — both browsers connect to self-hosted LiveKit SFU', async () => 
 // ─── TA-005: SFU rejects joins without roomJoin grant ────────────────────────
 test('TA-005 — SFU rejects connection without roomJoin grant', async () => {
   // This test verifies the backend token issuance requires HTTP join first.
-  // A direct token fetch without prior join returns 403.
+  // createRoom atomically arms the HOST's participant row, so the host already
+  // has an active session and would receive 200. Use the seeded non-member
+  // participant to test the refusal: they have no participant row for this room.
   const ctx = await request.newContext();
-  const hostAcc = getHostAccount();
+  const hostAcc  = getHostAccount();
+  const partAcc  = getParticipantAccount();
   const hostLogin = await loginViaApi(ctx, hostAcc);
+  const partLogin = await loginViaApi(ctx, partAcc);
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  // Do NOT join — attempt token fetch directly
+  // Participant has NOT joined — attempt token fetch directly as non-member
   const tokenRes = await ctx.post(`${API_BASE}/voice/${roomId}/livekit-token`, {
-    headers: { Authorization: `Bearer ${hostLogin.accessToken}` },
+    headers: { Authorization: `Bearer ${partLogin.accessToken}` },
   });
-  // Expect 403: not an active participant
+  // Expect 403: not an active participant (no HTTP join was done by this user)
   expect([403, 400]).toContain(tokenRes.status());
 
   await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);

@@ -12,29 +12,38 @@
  *   --disable-dev-shm-usage
  *   --disable-background-timer-throttling
  *   --disable-renderer-backgrounding
- *   --user-data-dir=<unique ephemeral dir>
+ *   --user-data-dir=<unique ephemeral dir>  (applied via launchPersistentContext)
  *   ignoreDefaultArgs: ['--mute-audio']
  *   context permission: microphone
+ *
+ * Chromium rejects `--user-data-dir` passed to chromium.launch ("Pass userDataDir
+ * parameter to browserType.launchPersistentContext(userDataDir, options)
+ * instead"). The audio suite therefore launches each OS-level process as a
+ * persistent context over its own ephemeral profile directory and creates the
+ * test page inside that same context — the page inherits the per-process
+ * autoplay policy and fake-audio-capture source exactly as before.
  */
 
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
-import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { chromium, type BrowserContext, type Page } from '@playwright/test';
 
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
 export type ProcessGroup = 'flag-permissive' | 'autoplay-production' | 'relay-forced';
 
 export interface BrowserHandle {
-  browser:  Browser;
-  context:  BrowserContext;
-  page:     Page;
+  // Persistent-context launch: the context IS the browser session. `browser`
+  // and `context` both reference it so existing close paths keep working.
+  browser:    BrowserContext;
+  context:    BrowserContext;
+  page:       Page;
   profileDir: string;
 }
 
-function buildArgs(fixtureAbsPath: string, group: ProcessGroup): string[] {
+function buildArgs(fixtureAbsPath: string, group: ProcessGroup): { args: string[]; profileDir: string } {
   const profileDir = path.join(os.tmpdir(), `halqa-audio-e2e-${crypto.randomUUID()}`);
   fs.mkdirSync(profileDir, { recursive: true });
 
@@ -45,7 +54,6 @@ function buildArgs(fixtureAbsPath: string, group: ProcessGroup): string[] {
     '--disable-dev-shm-usage',
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
-    `--user-data-dir=${profileDir}`,
   ];
 
   if (group === 'flag-permissive') {
@@ -58,39 +66,31 @@ function buildArgs(fixtureAbsPath: string, group: ProcessGroup): string[] {
     // on the self-hosted runner; the rtcConfig relay-only gate handles the browser side.
   }
 
-  return base;
+  return { args: base, profileDir };
 }
 
 export async function launchBrowserProcess(
   fixtureAbsPath: string,
   group: ProcessGroup = 'flag-permissive'
 ): Promise<BrowserHandle> {
-  const args = buildArgs(fixtureAbsPath, group);
+  const { args, profileDir } = buildArgs(fixtureAbsPath, group);
 
-  // Extract profile dir from args for cleanup
-  const profileArg = args.find(a => a.startsWith('--user-data-dir='));
-  const profileDir = profileArg ? profileArg.replace('--user-data-dir=', '') : '';
-
-  const browser = await chromium.launch({
+  const context = await chromium.launchPersistentContext(profileDir, {
     args,
     ignoreDefaultArgs: ['--mute-audio'],
-  });
-
-  const context = await browser.newContext({
     baseURL: BASE_URL,
     permissions: ['microphone'],
   });
 
   const page = await context.newPage();
 
-  return { browser, context, page, profileDir };
+  return { browser: context, context, page, profileDir };
 }
 
 export async function closeBrowserProcess(handle: BrowserHandle): Promise<void> {
   try {
     await handle.page.close().catch(() => {});
     await handle.context.close().catch(() => {});
-    await handle.browser.close().catch(() => {});
   } finally {
     // Remove ephemeral profile directory
     if (handle.profileDir && fs.existsSync(handle.profileDir)) {
