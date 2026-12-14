@@ -21,9 +21,6 @@ const nextConfig = {
         source: '/api/v1/:path*',
         destination: `${backendUrl}/api/v1/:path*`,
       },
-      // Proxy static uploads through Next.js so that relative /uploads/... URLs
-      // (used when NEXT_PUBLIC_API_URL is a relative path) resolve correctly.
-      // This is a safety-net fallback; the primary fix is NEXT_PUBLIC_API_URL=absolute.
       {
         source: '/uploads/:path*',
         destination: `${backendUrl}/uploads/:path*`,
@@ -54,6 +51,10 @@ const nextConfig = {
   // Performance optimizations
   compress: true,
   // Code splitting
+  // Fix Turbopack workspace-root detection in worktree (multiple lockfiles confuse it)
+  turbopack: {
+    root: __dirname,
+  },
   experimental: {
     optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],
     // Raise the Next.js rewrite proxy body limit so audio uploads up to 50 MB

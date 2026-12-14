@@ -123,10 +123,12 @@ const SECURITY_HEADERS: Record<string, string> = {
     // font-src: next/font/google self-hosts at build time; no runtime google font requests
     "font-src 'self' data:",
     // connect-src: removed bare https: wildcard; explicit domains only
-    // DEV-ONLY: http://localhost:5000 added in development for direct backend
-    // API calls (fetch) and Socket.IO polling transport. Excluded from production.
-    // Pattern mirrors the existing NODE_ENV check for 'unsafe-eval' above.
-    `connect-src 'self' wss: ws:${process.env.NODE_ENV === 'development' ? ' http://localhost:5000' : ''} https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com https://api.alquran.cloud`,
+    // DEV-ONLY: http://localhost:* added in development for direct backend
+    // API calls (fetch) and Socket.IO polling transport. Uses the configured
+    // BACKEND_URL env var so the port is not hardcoded — allows the test
+    // backend on port 5001 and the dev backend on port 5000 to both work.
+    // Excluded from production.
+    `connect-src 'self' wss: ws:${process.env.NODE_ENV === 'development' ? ` http://localhost:5000 ${(process.env.BACKEND_URL || 'http://localhost:5000').replace(/\/.*$/, '')}` : ''} https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com https://api.alquran.cloud`,
     "media-src 'self' blob: https:",
     "frame-src 'none' https://accounts.google.com/gsi/",
     // frame-ancestors: ADDED — missing from Report-Only policy
