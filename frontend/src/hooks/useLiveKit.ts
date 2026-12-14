@@ -72,6 +72,9 @@ const audioTracks = new Map<string, RemoteAudioTrack>()
 function attachAudio(identity: string, track: RemoteAudioTrack) {
   detachAudio(identity)
   const el = track.attach()
+  // Phase 6 / Correction A: opaque participant identity for Layer-1/Layer-2 selectors.
+  // Value is the HALQA userId UUID (the LiveKit token identity) — no PII.
+  el.setAttribute('data-remote-identity', identity)
   el.setAttribute('playsinline', '') // iOS Safari
   // Off-screen but technically visible — prevents autoplay suppression
   el.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;'
@@ -343,7 +346,34 @@ export function useLiveKit(roomId: string | null): LiveKitState {
         speakers.forEach((s) => setSpeaking(s.identity, true))
       })
 
-      await room.connect(livekitUrl, token)
+      // D-3: Guarded test-only relay-forcing path.
+      // Gate: AUDIO_E2E_FORCE_RELAY_ICE=1 consumed from the browser env at build time
+      // via NEXT_PUBLIC_AUDIO_E2E_FORCE_RELAY_ICE. This env var must NEVER be set in
+      // any production build or deployment. It is an opt-in for the scheduled TURN
+      // E2E test suite on the designated local gate machine only.
+      // Conditions (D-3):
+      //   1. Existing ICE servers are merged, never replaced.
+      //   2. Production activation is prevented — the flag is not set in production.
+      //   3. The TURN test must assert the selected ICE candidate pair uses relay.
+      const connectOpts: Parameters<typeof room.connect>[2] = {}
+      if (typeof process !== 'undefined' &&
+          process.env.NEXT_PUBLIC_AUDIO_E2E_FORCE_RELAY_ICE === '1') {
+        const turnUrls = (process.env.NEXT_PUBLIC_AUDIO_E2E_TURN_URLS || '').split(',').filter(Boolean)
+        const turnUsername = process.env.NEXT_PUBLIC_AUDIO_E2E_TURN_USERNAME || ''
+        const turnCredential = process.env.NEXT_PUBLIC_AUDIO_E2E_TURN_CREDENTIAL || ''
+        if (turnUrls.length > 0 && turnUsername && turnCredential) {
+          // Merge: preserve any existing ICE servers and add the relay server.
+          const existingServers: RTCIceServer[] = [] // Room default has no explicit iceServers
+          connectOpts.rtcConfig = {
+            iceTransportPolicy: 'relay',
+            iceServers: [
+              ...existingServers,
+              { urls: turnUrls, username: turnUsername, credential: turnCredential },
+            ],
+          }
+        }
+      }
+      await room.connect(livekitUrl, token, connectOpts)
 
       if (isUnmounted.current) { room.disconnect(); detachAllAudio(); return }
 

@@ -492,6 +492,7 @@ export default function VoiceRoomPage() {
             <button
               onClick={handleJoin}
               disabled={joining}
+              data-testid="voice-join-button"
               className="w-full flex items-center justify-center gap-2 py-3.5 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-2xl font-bold text-sm hover:opacity-90 disabled:opacity-60 transition-all shadow-md"
             >
               {joining ? (

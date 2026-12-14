@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -1228,12 +1228,16 @@ export function VoiceRoomView({ onLeave }: Props) {
               {connectionQuality === ConnectionQuality.Lost ? '❌' : '⚠️'}
             </span>
           )}
-          <span className={cn(
-            'vc-conn-dot',
-            isConnected    ? 'live'        :
-            isReconnecting ? 'connecting'  :
-            isConnecting   ? 'connecting'  : 'off'
-          )} />
+          <span
+            className={cn(
+              'vc-conn-dot',
+              isConnected    ? 'live'        :
+              isReconnecting ? 'connecting'  :
+              isConnecting   ? 'connecting'  : 'off'
+            )}
+            data-testid="voice-connected"
+            data-conn-state={isConnected ? 'live' : (isReconnecting || isConnecting) ? 'connecting' : 'off'}
+          />
           {/* Member badge */}
           {isMember && !isBanned && (
             <span
@@ -1793,7 +1797,10 @@ export function VoiceRoomView({ onLeave }: Props) {
               <div className="mic-menu-divider" />
 
               {/* Turn On / Turn Off Mic — LOCAL ONLY — stays on stage */}
-              <button className="mic-menu-item" onClick={async () => {
+              <button
+                className="mic-menu-item"
+                data-testid="voice-mic-menu-toggle-mic"
+                onClick={async () => {
                 setShowMicMenu(false)
                 if (isMicEnabled) {
                   await disableMic().catch(() => {})
@@ -1912,6 +1919,8 @@ export function VoiceRoomView({ onLeave }: Props) {
               className={cn('vc-bar-btn', isMicEnabled ? 'active-mic' : '')}
               style={{ flex: '1 1 0', minWidth: 44 }}
               onClick={() => setShowMicMenu(v => !v)}
+              data-testid="voice-mic-button"
+              data-mic-state={isMicEnabled ? 'on' : 'off'}
             >
               <span className="vc-bar-icon">{isMicEnabled ? '🎙️' : '🔇'}</span>
               <span className="vc-bar-label">Mic</span>
@@ -1929,6 +1938,8 @@ export function VoiceRoomView({ onLeave }: Props) {
               title={myParticipant?.mutedByModerator && myParticipant?.isMuted
                 ? '🔒 Muted by moderator'
                 : 'Mic options'}
+              data-testid="voice-mic-button"
+              data-mic-state={isMicEnabled ? 'on' : 'off'}
             >
               <span className="vc-bar-icon">
                 {myParticipant?.mutedByModerator && myParticipant?.isMuted ? '🔒' : isMicEnabled ? '🎙️' : '🔇'}
