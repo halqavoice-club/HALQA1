@@ -1,0 +1,146 @@
+/**
+ * voice-audio-network.spec.ts — Phase 6 / N-13
+ *
+ * TA-015 Network disruption recovery (AC-14)
+ *
+ * Uses context.setOffline() to simulate network disruption and verifies
+ * that the LiveKit reconnect ladder restores decoded audio within 45 s.
+ */
+
+import { test, expect, request } from '@playwright/test';
+import * as path from 'path';
+import * as fs from 'fs';
+import { validateAllFixtures } from './helpers/fixture-validator';
+import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { createRoom, joinRoom, deleteRoomAndVerify404 } from './helpers/room.helper';
+import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
+import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
+import { verifyPlayback } from './helpers/playback-verify.helper';
+
+const FIXTURES_DIR = path.join(__dirname, 'fixtures');
+const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+
+test.beforeAll(() => {
+  fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+  validateAllFixtures(FIXTURES_DIR);
+});
+
+test('TA-015 — network disruption recovery: audio resumes within 45 s', async () => {
+  const ctx = await request.newContext();
+  const hostAcc = getHostAccount();
+  const partAcc = getParticipantAccount();
+  const hostLogin = await loginViaApi(ctx, hostAcc);
+  const partLogin = await loginViaApi(ctx, partAcc);
+
+  const { roomId } = await createRoom(ctx, hostLogin.accessToken);
+  await joinRoom(ctx, hostLogin.accessToken, roomId);
+  await joinRoom(ctx, partLogin.accessToken, roomId);
+
+  // Use broadband fixtures for network tests per 03-acceptance-matrix.md AC-14
+  const hostBrowser = await launchBrowserProcess(
+    path.join(FIXTURES_DIR, 'speech-like-host.wav'), 'flag-permissive');
+  const partBrowser = await launchBrowserProcess(
+    path.join(FIXTURES_DIR, 'speech-like-participant.wav'), 'flag-permissive');
+
+  try {
+    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
+    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+
+    await Promise.all([
+      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+    ]);
+
+    await Promise.all([
+      hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+      partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+    ]);
+
+    await Promise.all([
+      expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 }),
+      expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 }),
+    ]);
+
+    // Host enables mic
+    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
+    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
+      .toBeVisible({ timeout: 15000 });
+
+    // Wait for participant to get host audio
+    await partBrowser.page.waitForSelector(
+      `audio[data-remote-identity="${hostLogin.userId || hostAcc.userId}"]`,
+      { timeout: 45000, state: 'attached' }
+    );
+
+    // Pre-disruption baseline
+    const preDisruption = await runLayer1Analysis(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId,
+      { kind: 'broadband', spectrum: 'white' },
+      { kind: 'broadband', spectrum: 'pink' },
+      FLOOR_THRESHOLDS, 3000
+    );
+
+    // Record offline window start timestamp
+    const offlineStart = Date.now();
+
+    // Simulate network disruption on the participant's context
+    await partBrowser.context.setOffline(true);
+    await partBrowser.page.waitForTimeout(5000); // 5 s offline window
+    await partBrowser.context.setOffline(false);
+
+    const offlineEnd = Date.now();
+    const disruptionMs = offlineEnd - offlineStart;
+
+    // Wait for reconnection (up to 45 s budget)
+    const recoveryStart = Date.now();
+    await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+      .toBeVisible({ timeout: 45000 });
+
+    const recoveryMs = Date.now() - recoveryStart;
+
+    // Post-recovery Layer 1
+    const postRecovery = await runLayer1Analysis(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId,
+      { kind: 'broadband', spectrum: 'white' },
+      { kind: 'broadband', spectrum: 'pink' },
+      FLOOR_THRESHOLDS, 3000
+    );
+
+    const layer2Recovery = await verifyPlayback(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId
+    );
+
+    const artifact = {
+      testId: 'TA-015',
+      roomId,
+      offlineWindowMs: disruptionMs,
+      recoveryMs,
+      preDisruption,
+      postRecovery,
+      layer2: layer2Recovery,
+      layer3: LAYER3_NOT_COLLECTED,
+      overallPass: postRecovery.pass && layer2Recovery.pass,
+    };
+
+    fs.writeFileSync(
+      path.join(ARTIFACTS_DIR, 'audio-network-recovery.json'),
+      JSON.stringify(artifact, null, 2)
+    );
+
+    expect(postRecovery.pass, 'Post-recovery Layer 1 must pass within 45 s').toBe(true);
+    expect(layer2Recovery.pass, 'Post-recovery Layer 2 must pass').toBe(true);
+
+  } finally {
+    await closeBrowserProcess(hostBrowser);
+    await closeBrowserProcess(partBrowser);
+    await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
+    await ctx.dispose();
+  }
+}, 120000); // Extended timeout for 45 s recovery window

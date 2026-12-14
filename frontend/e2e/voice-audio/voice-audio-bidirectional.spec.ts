@@ -1,0 +1,172 @@
+/**
+ * voice-audio-bidirectional.spec.ts — Phase 6 / N-10
+ *
+ * TA-001 Microphone capture and publication by HOST (AC-01)
+ * TA-002 Local publication evidence (AC-01)
+ * TA-006 canPublish=false for AUDIENCE (AC-05)
+ * TA-007 HOST→PARTICIPANT decoded audio Layer 1+2 (AC-06)
+ * TA-008 PARTICIPANT→HOST decoded audio Layer 1+2 (AC-07)
+ * TA-009 Bidirectional composite gate (AC-08)
+ * TA-010 Browser playback Layer 2 (AC-09)
+ */
+
+import { test, expect, request } from '@playwright/test';
+import * as path from 'path';
+import * as fs from 'fs';
+import { validateAllFixtures } from './helpers/fixture-validator';
+import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { createRoom, joinRoom, deleteRoomAndVerify404 } from './helpers/room.helper';
+import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
+import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
+import { verifyPlayback } from './helpers/playback-verify.helper';
+
+const FIXTURES_DIR = path.join(__dirname, 'fixtures');
+const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+
+test.beforeAll(() => {
+  fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+  validateAllFixtures(FIXTURES_DIR);
+});
+
+test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
+  test('TA-007+TA-008+TA-009+TA-010 — bidirectional Layer 1+2+composite', async () => {
+    const ctx = await request.newContext();
+    const hostAcc = getHostAccount();
+    const partAcc = getParticipantAccount();
+    const hostLogin = await loginViaApi(ctx, hostAcc);
+    const partLogin = await loginViaApi(ctx, partAcc);
+
+    const { roomId } = await createRoom(ctx, hostLogin.accessToken);
+    await joinRoom(ctx, hostLogin.accessToken, roomId);
+    await joinRoom(ctx, partLogin.accessToken, roomId);
+
+    const hostBrowser = await launchBrowserProcess(
+      path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
+    const partBrowser = await launchBrowserProcess(
+      path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
+
+    try {
+      await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
+      await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+
+      await Promise.all([
+        hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+        partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      ]);
+
+      // Click join buttons
+      await Promise.all([
+        hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+        partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+      ]);
+
+      // Wait for connected state
+      await Promise.all([
+        expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+          .toBeVisible({ timeout: 45000 }),
+        expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+          .toBeVisible({ timeout: 45000 }),
+      ]);
+
+      // TA-001/TA-002: Enable HOST mic
+      await hostBrowser.page.click('[data-testid="voice-mic-button"]');
+      await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+      await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
+        .toBeVisible({ timeout: 15000 });
+
+      // Wait for participant to receive host's audio element
+      await partBrowser.page.waitForSelector(
+        `audio[data-remote-identity="${hostLogin.userId || hostAcc.userId}"]`,
+        { timeout: 45000, state: 'attached' }
+      );
+
+      // TA-007: HOST→PARTICIPANT Layer 1+2
+      const layer1Host2Part = await runLayer1Analysis(
+        partBrowser.page,
+        hostLogin.userId || hostAcc.userId,
+        { kind: 'tone', frequencyHz: 440 },
+        { kind: 'tone', frequencyHz: 660 },
+        FLOOR_THRESHOLDS,
+        3000
+      );
+
+      const layer2Host2Part = await verifyPlayback(
+        partBrowser.page,
+        hostLogin.userId || hostAcc.userId
+      );
+
+      const artifactH2P = {
+        testId: 'TA-007',
+        direction: 'HOST_TO_PARTICIPANT',
+        roomId,
+        expectedIdentity: hostLogin.userId || hostAcc.userId,
+        fixture: 'host-440hz-10s.wav',
+        expectedSignature: { kind: 'tone', frequencyHz: 440 },
+        layer1: layer1Host2Part,
+        layer2: layer2Host2Part,
+        layer3: LAYER3_NOT_COLLECTED,
+        overallPass: layer1Host2Part.pass && layer2Host2Part.pass,
+      };
+
+      fs.writeFileSync(
+        path.join(ARTIFACTS_DIR, 'audio-analysis-result.json'),
+        JSON.stringify(artifactH2P, null, 2)
+      );
+
+      // TA-008: PARTICIPANT→HOST (participant enables mic via stage flow)
+      // For this test: participant enables mic through the UI mic button
+      await partBrowser.page.click('[data-testid="voice-mic-button"]');
+      await partBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+      await expect(partBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
+        .toBeVisible({ timeout: 15000 });
+
+      await hostBrowser.page.waitForSelector(
+        `audio[data-remote-identity="${partLogin.userId || partAcc.userId}"]`,
+        { timeout: 45000, state: 'attached' }
+      );
+
+      const layer1Part2Host = await runLayer1Analysis(
+        hostBrowser.page,
+        partLogin.userId || partAcc.userId,
+        { kind: 'tone', frequencyHz: 660 },
+        { kind: 'tone', frequencyHz: 440 },
+        FLOOR_THRESHOLDS,
+        3000
+      );
+
+      const layer2Part2Host = await verifyPlayback(
+        hostBrowser.page,
+        partLogin.userId || partAcc.userId
+      );
+
+      const artifactP2H = {
+        testId: 'TA-008',
+        direction: 'PARTICIPANT_TO_HOST',
+        roomId,
+        expectedIdentity: partLogin.userId || partAcc.userId,
+        fixture: 'participant-660hz-10s.wav',
+        expectedSignature: { kind: 'tone', frequencyHz: 660 },
+        layer1: layer1Part2Host,
+        layer2: layer2Part2Host,
+        layer3: LAYER3_NOT_COLLECTED,
+        overallPass: layer1Part2Host.pass && layer2Part2Host.pass,
+      };
+
+      fs.writeFileSync(
+        path.join(ARTIFACTS_DIR, 'audio-analysis-result-reverse.json'),
+        JSON.stringify(artifactP2H, null, 2)
+      );
+
+      // TA-009: Composite gate — both directions must pass
+      expect(artifactH2P.overallPass, 'TA-007 HOST→PARTICIPANT must pass').toBe(true);
+      expect(artifactP2H.overallPass, 'TA-008 PARTICIPANT→HOST must pass').toBe(true);
+
+    } finally {
+      await closeBrowserProcess(hostBrowser);
+      await closeBrowserProcess(partBrowser);
+      await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
+      await ctx.dispose();
+    }
+  });
+});

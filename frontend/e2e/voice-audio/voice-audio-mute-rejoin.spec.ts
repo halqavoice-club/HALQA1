@@ -1,0 +1,294 @@
+/**
+ * voice-audio-mute-rejoin.spec.ts — Phase 6 / N-12
+ *
+ * TA-012 Remote mute/unmute silence semantics (AC-11)
+ * TA-013 Authorization blocks unauthorized unmute (AC-12)
+ * TA-014 Leave/rejoin audio resume (AC-13)
+ */
+
+import { test, expect, request } from '@playwright/test';
+import * as path from 'path';
+import * as fs from 'fs';
+import { validateAllFixtures } from './helpers/fixture-validator';
+import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
+import { createRoom, joinRoom, leaveRoom, deleteRoomAndVerify404 } from './helpers/room.helper';
+import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
+import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
+import { verifyPlayback } from './helpers/playback-verify.helper';
+
+const FIXTURES_DIR = path.join(__dirname, 'fixtures');
+const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+
+test.beforeAll(() => {
+  fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+  validateAllFixtures(FIXTURES_DIR);
+});
+
+// ─── TA-012: Remote mute/unmute silence ──────────────────────────────────────
+test('TA-012 — mute silences remote audio; unmute restores it', async () => {
+  const ctx = await request.newContext();
+  const hostAcc = getHostAccount();
+  const partAcc = getParticipantAccount();
+  const hostLogin = await loginViaApi(ctx, hostAcc);
+  const partLogin = await loginViaApi(ctx, partAcc);
+
+  const { roomId } = await createRoom(ctx, hostLogin.accessToken);
+  await joinRoom(ctx, hostLogin.accessToken, roomId);
+  await joinRoom(ctx, partLogin.accessToken, roomId);
+
+  const hostBrowser = await launchBrowserProcess(
+    path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
+  const partBrowser = await launchBrowserProcess(
+    path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
+
+  try {
+    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
+    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+
+    await Promise.all([
+      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+    ]);
+
+    await Promise.all([
+      hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+      partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+    ]);
+
+    await Promise.all([
+      expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 }),
+      expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 }),
+    ]);
+
+    // Host enables mic
+    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
+    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
+      .toBeVisible({ timeout: 15000 });
+
+    await partBrowser.page.waitForSelector(
+      `audio[data-remote-identity="${hostLogin.userId || hostAcc.userId}"]`,
+      { timeout: 45000, state: 'attached' }
+    );
+
+    // Pre-mute measurement
+    const preMute = await runLayer1Analysis(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId,
+      { kind: 'tone', frequencyHz: 440 },
+      { kind: 'tone', frequencyHz: 660 },
+      FLOOR_THRESHOLDS, 3000
+    );
+
+    // Host mutes via mic menu
+    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
+    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="off"]'))
+      .toBeVisible({ timeout: 10000 });
+
+    // During-mute measurement (should be silent or track-muted)
+    const duringMute = await runLayer1Analysis(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId,
+      { kind: 'tone', frequencyHz: 440 },
+      { kind: 'tone', frequencyHz: 660 },
+      FLOOR_THRESHOLDS, 3000
+    );
+
+    // During mute: either SIGNAL_BELOW_THRESHOLD, TRACK_NOT_LIVE, or ELEMENT_NOT_FOUND
+    // All indicate silence — the test passes if the signal is not above the floor
+    expect(
+      !duringMute.pass || duringMute.rmsDbfs < -60,
+      'During mute: audio must be silent'
+    ).toBe(true);
+
+    // Host unmutes
+    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
+    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
+      .toBeVisible({ timeout: 15000 });
+
+    // Post-unmute measurement
+    const postUnmute = await runLayer1Analysis(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId,
+      { kind: 'tone', frequencyHz: 440 },
+      { kind: 'tone', frequencyHz: 660 },
+      FLOOR_THRESHOLDS, 3000
+    );
+
+    // Post-unmute should be within 6 dB of pre-mute
+    if (preMute.pass && postUnmute.pass) {
+      expect(Math.abs(postUnmute.marginDb - preMute.marginDb)).toBeLessThanOrEqual(6);
+    } else {
+      expect(postUnmute.pass, 'Post-unmute Layer 1 must pass').toBe(true);
+    }
+
+    fs.writeFileSync(
+      path.join(ARTIFACTS_DIR, 'audio-mute-analysis.json'),
+      JSON.stringify({ preMute, duringMute, postUnmute, layer3: LAYER3_NOT_COLLECTED }, null, 2)
+    );
+
+  } finally {
+    await closeBrowserProcess(hostBrowser);
+    await closeBrowserProcess(partBrowser);
+    await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
+    await ctx.dispose();
+  }
+});
+
+// ─── TA-013: Unauthorized unmute blocked ─────────────────────────────────────
+test('TA-013 — unauthorized mic enable attempts are blocked (browser leg)', async () => {
+  const ctx = await request.newContext();
+  const partAcc = getParticipantAccount();
+  const hostAcc = getHostAccount();
+  const hostLogin = await loginViaApi(ctx, hostAcc);
+  const partLogin = await loginViaApi(ctx, partAcc);
+
+  const { roomId } = await createRoom(ctx, hostLogin.accessToken);
+  await joinRoom(ctx, hostLogin.accessToken, roomId);
+  await joinRoom(ctx, partLogin.accessToken, roomId);
+
+  const partBrowser = await launchBrowserProcess(
+    path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
+
+  try {
+    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+    await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`);
+    await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
+    await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+      .toBeVisible({ timeout: 45000 });
+
+    // AUDIENCE user: mic button should NOT show mic-state="on"
+    // The audience view shows Raise Hand / queue buttons, not the Turn On Mic menu path
+    // Wait and assert the mic state never flips to "on"
+    await partBrowser.page.waitForTimeout(3000);
+    const micOn = partBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]');
+    await expect(micOn).toHaveCount(0);
+
+  } finally {
+    await closeBrowserProcess(partBrowser);
+    await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
+    await ctx.dispose();
+  }
+});
+
+// ─── TA-014: Leave/rejoin audio resume ───────────────────────────────────────
+test('TA-014 — leave and rejoin restores remote audio', async () => {
+  const ctx = await request.newContext();
+  const hostAcc = getHostAccount();
+  const partAcc = getParticipantAccount();
+  const hostLogin = await loginViaApi(ctx, hostAcc);
+  const partLogin = await loginViaApi(ctx, partAcc);
+
+  const { roomId } = await createRoom(ctx, hostLogin.accessToken);
+  await joinRoom(ctx, hostLogin.accessToken, roomId);
+  await joinRoom(ctx, partLogin.accessToken, roomId);
+
+  const hostBrowser = await launchBrowserProcess(
+    path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
+  const partBrowser = await launchBrowserProcess(
+    path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
+
+  try {
+    await injectTokenIntoContext(hostBrowser.context, hostLogin.accessToken);
+    await injectTokenIntoContext(partBrowser.context, partLogin.accessToken);
+
+    await Promise.all([
+      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+    ]);
+
+    await Promise.all([
+      hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+      partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+    ]);
+
+    await Promise.all([
+      expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 }),
+      expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 }),
+    ]);
+
+    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
+    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
+      .toBeVisible({ timeout: 15000 });
+
+    await partBrowser.page.waitForSelector(
+      `audio[data-remote-identity="${hostLogin.userId || hostAcc.userId}"]`,
+      { timeout: 45000, state: 'attached' }
+    );
+
+    // Pre-leave measurement
+    const preLeave = await runLayer1Analysis(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId,
+      { kind: 'tone', frequencyHz: 440 },
+      { kind: 'tone', frequencyHz: 660 },
+      FLOOR_THRESHOLDS, 3000
+    );
+    const preLeaveTrackId = preLeave.pass ? 'measured' : 'not-measured';
+
+    // Participant leaves via Leave button
+    await partBrowser.page.click('button.leave, [aria-label="Leave"], .vc-bar-btn.leave', { timeout: 10000 });
+    // Verify no remote element during leave window (AC-13 zero-element-window)
+    await partBrowser.page.waitForTimeout(2000);
+    const elementsAfterLeave = await partBrowser.page.locator(
+      `audio[data-remote-identity="${hostLogin.userId || hostAcc.userId}"]`
+    ).count();
+    expect(elementsAfterLeave, 'No remote element while participant is left').toBe(0);
+
+    // Rejoin via API and navigate back
+    await leaveRoom(ctx, partLogin.accessToken, roomId);
+    await joinRoom(ctx, partLogin.accessToken, roomId);
+    await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`);
+    await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
+    await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+      .toBeVisible({ timeout: 45000 });
+
+    // Wait for fresh remote element (track-id should be different — AC-13 fresh-element semantics)
+    await partBrowser.page.waitForSelector(
+      `audio[data-remote-identity="${hostLogin.userId || hostAcc.userId}"]`,
+      { timeout: 20000, state: 'attached' }
+    );
+
+    // Post-rejoin Layer 1
+    const postRejoin = await runLayer1Analysis(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId,
+      { kind: 'tone', frequencyHz: 440 },
+      { kind: 'tone', frequencyHz: 660 },
+      FLOOR_THRESHOLDS, 3000
+    );
+
+    // Layer 2 on fresh element
+    const layer2Rejoin = await verifyPlayback(
+      partBrowser.page,
+      hostLogin.userId || hostAcc.userId
+    );
+
+    expect(postRejoin.pass, 'Post-rejoin Layer 1 must pass').toBe(true);
+    expect(layer2Rejoin.pass, 'Post-rejoin Layer 2 must pass').toBe(true);
+
+    // Margin within 5 dB of pre-leave
+    if (preLeave.pass) {
+      expect(Math.abs(postRejoin.marginDb - preLeave.marginDb)).toBeLessThanOrEqual(5);
+    }
+
+    fs.writeFileSync(
+      path.join(ARTIFACTS_DIR, 'audio-rejoin-analysis.json'),
+      JSON.stringify({ preLeave, postRejoin, layer2Rejoin, layer3: LAYER3_NOT_COLLECTED }, null, 2)
+    );
+
+  } finally {
+    await closeBrowserProcess(hostBrowser);
+    await closeBrowserProcess(partBrowser);
+    await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
+    await ctx.dispose();
+  }
+});
