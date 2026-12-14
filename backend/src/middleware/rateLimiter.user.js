@@ -58,11 +58,16 @@ function normalizeUserLimiterOptions(options = {}) {
     // to the memory limiter. Use for sensitive operations requiring distributed
     // enforcement guarantees (e.g. payment initiation, role escalation).
     failClosedOnRedisError = false,
+    // Limiter name — included in the Redis key so different limiters on the
+    // same route do not share a counter. Without this, joinRateLimiter and
+    // moderateLimiter both write to ratelimit:user:<id> and exhaust each
+    // other's budgets. Defaults to 'user' for backward compatibility.
+    name = 'user',
   } = options;
 
   return {
     windowMs, max, skipSuccessfulRequests, skipFailedRequests,
-    message, keyGenerator, failClosedOnRedisError,
+    message, keyGenerator, failClosedOnRedisError, name,
   };
 }
 
@@ -76,14 +81,14 @@ function normalizeUserLimiterOptions(options = {}) {
  *   memory limiter created from the same config.
  */
 function createRedisUserRateLimiter(config, memoryFallback) {
-  const { windowMs, max, message, keyGenerator, failClosedOnRedisError } = config;
+  const { windowMs, max, message, keyGenerator, failClosedOnRedisError, name } = config;
 
   return async (req, res, next) => {
     try {
       const userId = keyGenerator(req);
       if (!userId) return next(); // No user ID, skip rate limiting
 
-      const key = `ratelimit:user:${userId}`;
+      const key = `ratelimit:${name}:${userId}`;
       const now = Date.now();
 
       // Get current count from Redis
@@ -184,7 +189,7 @@ function createUserRateLimiter(options = {}) {
 }
 
 function createCachedUserRateLimiter(name, options) {
-  const config = normalizeUserLimiterOptions(options);
+  const config = normalizeUserLimiterOptions({ ...options, name });
   // Pre-build the memory limiter at module load time (not inside a request handler).
   // This avoids the express-rate-limit ERR_ERL_CREATED_IN_REQUEST_HANDLER error.
   const memoryLimiter = createMemoryUserRateLimiter(config);
