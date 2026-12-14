@@ -7,7 +7,12 @@
  * Design per 06-seed-security.md §4 and 08-authorization-package.md §13.
  *
  * Cases:
- *   A — Valid JWT, no prior HTTP join → ack { ok:false, reason:'not_active' }
+ *   A — OWNER socket join after createRoom (no HTTP join) → ack { ok:true },
+ *       because createRoom atomically arms the HOST participant row
+ *       (voice.controller.js createRoom transaction). The AT-009 non-member
+ *       boundary is proven in the same block by a distinct leg: the seeded
+ *       participant (real, authenticatable, NOT a member of this room) must
+ *       receive a refusal ack for the same roomId.
  *   B — Positive control after real HTTP POST /join → ack { ok:true }
  *   C — Forged membership attempt (second valid JWT, no membership) → refusal
  *   D — Invalid JWT connection attempt → connect_error
@@ -115,6 +120,32 @@ async function deleteRoom(token, roomId) {
 let server;
 let hostUserId;
 let hostToken;
+// Seeded participant (test-participant@halqa.test) — a REAL, authenticatable user
+// that is NOT a member of the Case A/E rooms. Used for the AT-009 non-member
+// refusal leg and the Case E room-integrity attack: minting attack tokens for
+// random UUIDs makes the socket-auth middleware's current-user DB check reject
+// the handshake ('Authentication failed') before the room-integrity leg runs.
+let participantUserId;
+let participantToken;
+
+// Resolve the seeded participant userId: explicit env id first, else derive it
+// from a real login so the minted JWT references an authenticatable user.
+async function resolveParticipantUserId() {
+  const envId = process.env.AUDIO_E2E_PARTICIPANT_USER_ID;
+  if (envId) return envId;
+  const email = process.env.AUDIO_E2E_PARTICIPANT_EMAIL;
+  const password = process.env.AUDIO_E2E_PARTICIPANT_PASSWORD;
+  if (!email || !password) {
+    throw new Error('AUDIO_E2E_PARTICIPANT_USER_ID or AUDIO_E2E_PARTICIPANT_EMAIL/PASSWORD required');
+  }
+  const loginRes = await apiPost('/auth/login', '', { email, password });
+  if (loginRes.status !== 200) {
+    throw new Error(`Participant login failed: ${JSON.stringify(loginRes.body)}`);
+  }
+  const id = loginRes.body.data?.user?.id;
+  if (!id) throw new Error(`Participant login response missing user id: ${JSON.stringify(loginRes.body)}`);
+  return id;
+}
 
 beforeAll(async () => {
   // Boot the app on an ephemeral port
@@ -147,49 +178,78 @@ beforeAll(async () => {
   }
   if (!hostUserId) throw new Error('Could not determine hostUserId');
   hostToken = mintToken(hostUserId);
+
+  participantUserId = await resolveParticipantUserId();
+  if (!participantUserId) throw new Error('Could not determine participantUserId');
+  participantToken = mintToken(participantUserId);
 }, 60000);
 
 afterAll(async () => {
   await shutdown('TEST_END', { exitProcess: false });
 }, 30000);
 
-// ─── Case A: Valid JWT, no prior HTTP join → not_active ──────────────────────
-describe('Case A — valid JWT, no HTTP join', () => {
+// ─── Case A: Owner-arming semantics + non-member refusal (AT-009) ────────────
+describe('Case A — owner socket join arms on createRoom; non-member is refused', () => {
   let roomId;
   let socket;
+  let nonMemberSocket;
 
   beforeAll(async () => {
     roomId = await createRoom(hostToken, `AudioE2E-A-${Date.now()}`);
     socket = createSocket(hostToken);
     await connectSocket(socket);
+    // Seeded participant: real authenticatable user with NO membership in this
+    // room — its socket must be refused for the same roomId (AT-009 boundary).
+    nonMemberSocket = createSocket(participantToken);
+    await connectSocket(nonMemberSocket);
   });
 
   afterAll(async () => {
+    if (nonMemberSocket?.connected) nonMemberSocket.disconnect();
     if (socket?.connected) socket.disconnect();
     if (roomId) await deleteRoom(hostToken, roomId);
   });
 
-  test('string roomId → { ok:false, reason:"not_active" }', (done) => {
+  test('OWNER socket join after createRoom (no HTTP join) → ack { ok:true }', (done) => {
+    // createRoom arms the HOST participant row atomically (isActive=1) inside
+    // its transaction, so the room owner legitimately passes the active-
+    // participant check in app.js voice:join_room without a separate HTTP join.
     socket.emit('voice:join_room', roomId, (ack) => {
-      expect(ack).toMatchObject({ ok: false, reason: 'not_active' });
+      expect(ack).toMatchObject({ ok: true });
       done();
     });
   }, 10000);
 
-  test('object { roomId } payload → { ok:false }', (done) => {
+  test('owner object { roomId } payload → ack { ok:true }', (done) => {
     socket.emit('voice:join_room', { roomId }, (ack) => {
+      expect(ack.ok).toBe(true);
+      done();
+    });
+  }, 10000);
+
+  test('NON-MEMBER valid JWT (seeded participant) → refusal ack for same roomId', (done) => {
+    // AT-009 boundary proof: an authenticatable user without an active
+    // participant row for this room must be refused the socket room join.
+    nonMemberSocket.emit('voice:join_room', roomId, (ack) => {
+      expect(ack?.ok).toBe(false);
+      done();
+    });
+  }, 10000);
+
+  test('NON-MEMBER object { roomId } payload → refusal ack', (done) => {
+    nonMemberSocket.emit('voice:join_room', { roomId }, (ack) => {
       expect(ack.ok).toBe(false);
       done();
     });
   }, 10000);
 
-  test('no voice:user_joined leaks to this socket', (done) => {
+  test('no voice:user_joined leaks to the non-member socket', (done) => {
     let leaked = false;
     const spy = () => { leaked = true; };
-    socket.on('voice:user_joined', spy);
-    // Wait 3 s — no event expected
+    nonMemberSocket.on('voice:user_joined', spy);
+    // Wait 3 s — no event expected for a non-member of this room
     setTimeout(() => {
-      socket.off('voice:user_joined', spy);
+      nonMemberSocket.off('voice:user_joined', spy);
       expect(leaked).toBe(false);
       done();
     }, 3000);
@@ -360,9 +420,11 @@ describe('Case E — room-state integrity after attacks', () => {
     roomId = await createRoom(hostToken, `AudioE2E-E-${Date.now()}`);
     await apiPost(`/voice/${roomId}/join`, hostToken);
 
-    // Execute the attack sequence: forged joins from non-member token
-    const attackUserId = require('crypto').randomUUID();
-    const attackToken  = mintToken(attackUserId);
+    // Execute the attack sequence: forged joins from a NON-member token minted
+    // for the SEEDED PARTICIPANT userId (a real, authenticatable user). A
+    // randomUUID token is rejected by the middleware's current-user DB check
+    // ('Authentication failed') before these room-integrity legs can run.
+    const attackToken  = participantToken;
     const attackSocket = createSocket(attackToken);
     try {
       await connectSocket(attackSocket);
@@ -382,7 +444,7 @@ describe('Case E — room-state integrity after attacks', () => {
     }
   });
 
-  test('participant list = only the host (forged joins created no rows)', async () => {
+  test('participant list = only the host (forged joins created no phantom rows)', async () => {
     const r = await apiGet(`/voice/${roomId}/participants`, hostToken);
     // Accepts 200 or 403 (room may require membership to view)
     if (r.status === 200) {
@@ -390,8 +452,10 @@ describe('Case E — room-state integrity after attacks', () => {
       const activeIds = (Array.isArray(participants) ? participants : [])
         .filter(p => p.isActive)
         .map(p => p.userId);
-      // Only the host should be present
+      // Only the host may be present: the seeded-participant attack socket must
+      // not have created a phantom participant row or changed seat accounting.
       expect(activeIds).toContain(hostUserId);
+      expect(activeIds).not.toContain(participantUserId);
       expect(activeIds.length).toBe(1);
     }
     // If 403, the attack did not give the attacker any visible access either — pass

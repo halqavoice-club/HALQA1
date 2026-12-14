@@ -15,13 +15,16 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
 import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
-import { createRoom, joinRoom, deleteRoomAndVerify404 } from './helpers/room.helper';
+import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
 import { verifyPlayback } from './helpers/playback-verify.helper';
 
 const FIXTURES_DIR = path.join(__dirname, 'fixtures');
-const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+// AUDIO_E2E_ARTIFACTS_DIR redirects artifact writes (e.g. to the rerun2 report
+// tree) so the TA-003 calibration hook and PHASE 8 verification read the same
+// files this spec writes.
+const ARTIFACTS_DIR = process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(__dirname, 'artifacts');
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
 test.beforeAll(() => {
@@ -30,6 +33,13 @@ test.beforeAll(() => {
 });
 
 test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
+  // Suite resilience: even when the body aborts before its finally block, leave
+  // every room created/joined in this test so no stale active participant row
+  // can poison a later spec with HTTP 409 VOICE_ROOM_ALREADY_ACTIVE.
+  test.afterEach(async () => {
+    await cleanupTrackedSessions();
+  });
+
   test('TA-007+TA-008+TA-009+TA-010 — bidirectional Layer 1+2+composite', async () => {
     const ctx = await request.newContext();
     const hostAcc = getHostAccount();
@@ -161,6 +171,43 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
       // TA-009: Composite gate — both directions must pass
       expect(artifactH2P.overallPass, 'TA-007 HOST→PARTICIPANT must pass').toBe(true);
       expect(artifactP2H.overallPass, 'TA-008 PARTICIPANT→HOST must pass').toBe(true);
+
+      // TA-003 calibration hook: the deferred full-chain threshold measurement
+      // is recorded here, on the first successful bidirectional pass. The sfu
+      // spec's CALIBRATION test preserves (instead of overwriting) this artifact.
+      if (artifactH2P.overallPass && artifactP2H.overallPass) {
+        const calibPath = path.join(ARTIFACTS_DIR, 'calibration-results.json');
+        let previous: Record<string, unknown> = {};
+        try { previous = JSON.parse(fs.readFileSync(calibPath, 'utf8')); } catch { /* first pass */ }
+        const measured = {
+          status: 'MEASURED_FROM_BIDIRECTIONAL_RUN',
+          measuredAt: new Date().toISOString(),
+          roomId,
+          hostToParticipant: {
+            fixture: artifactH2P.fixture,
+            expectedSignature: artifactH2P.expectedSignature,
+            marginDb: layer1Host2Part.marginDb,
+            rmsDbfs: layer1Host2Part.rmsDbfs,
+            dominanceDb: layer1Host2Part.dominanceDb,
+            windowPeakDb: layer1Host2Part.windowPeakDb,
+            noiseFloorDb: layer1Host2Part.noiseFloorDb,
+            ctxSampleRate: layer1Host2Part.ctxSampleRate,
+            layer2ProgressionRmsDbfs: layer2Host2Part.progressionComposite?.perWindowRmsDbfs,
+          },
+          participantToHost: {
+            fixture: artifactP2H.fixture,
+            expectedSignature: artifactP2H.expectedSignature,
+            marginDb: layer1Part2Host.marginDb,
+            rmsDbfs: layer1Part2Host.rmsDbfs,
+            dominanceDb: layer1Part2Host.dominanceDb,
+            windowPeakDb: layer1Part2Host.windowPeakDb,
+            noiseFloorDb: layer1Part2Host.noiseFloorDb,
+            ctxSampleRate: layer1Part2Host.ctxSampleRate,
+            layer2ProgressionRmsDbfs: layer2Part2Host.progressionComposite?.perWindowRmsDbfs,
+          },
+        };
+        fs.writeFileSync(calibPath, JSON.stringify({ ...previous, ...measured }, null, 2));
+      }
 
     } finally {
       await closeBrowserProcess(hostBrowser);

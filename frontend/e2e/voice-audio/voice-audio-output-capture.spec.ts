@@ -16,16 +16,23 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
 import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
-import { createRoom, joinRoom, deleteRoomAndVerify404 } from './helpers/room.helper';
+import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 
 const FIXTURES_DIR = path.join(__dirname, 'fixtures');
-const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+// AUDIO_E2E_ARTIFACTS_DIR redirects artifact writes to the rerun2 report tree.
+const ARTIFACTS_DIR = process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(__dirname, 'artifacts');
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
 test.beforeAll(() => {
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
   validateAllFixtures(FIXTURES_DIR);
+});
+
+// Suite resilience: leave every room created/joined on the capability-gated
+// execution path even when the body aborts before its finally block.
+test.afterEach(async () => {
+  await cleanupTrackedSessions();
 });
 
 test('TA-020 — optional tab-audio output capture (NRB, capability-gated)', async () => {

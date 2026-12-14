@@ -26,7 +26,7 @@ import { test } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 
-const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+const ARTIFACTS_DIR = process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(__dirname, 'artifacts');
 
 const TURN_INFRASTRUCTURE_STATUS = 'BLOCKED';
 const TURN_BLOCK_REASON = 'TURN_INFRASTRUCTURE_NOT_DEPLOYED';

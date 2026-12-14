@@ -12,18 +12,25 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
 import { getHostAccount, getParticipantAccount, loginViaApi, injectTokenIntoContext } from './helpers/auth.helper';
-import { createRoom, joinRoom, deleteRoomAndVerify404 } from './helpers/room.helper';
+import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
 import { verifyPlayback } from './helpers/playback-verify.helper';
 
 const FIXTURES_DIR = path.join(__dirname, 'fixtures');
-const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+// AUDIO_E2E_ARTIFACTS_DIR redirects artifact writes to the rerun2 report tree.
+const ARTIFACTS_DIR = process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(__dirname, 'artifacts');
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
 test.beforeAll(() => {
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
   validateAllFixtures(FIXTURES_DIR);
+});
+
+// Suite resilience: leave every room created/joined in this test even when the
+// body aborts before its finally block — prevents 409 poisoning of later specs.
+test.afterEach(async () => {
+  await cleanupTrackedSessions();
 });
 
 test('TA-015 — network disruption recovery: audio resumes within 45 s', async () => {

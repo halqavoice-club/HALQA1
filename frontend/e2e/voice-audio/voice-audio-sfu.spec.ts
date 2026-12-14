@@ -14,18 +14,26 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
 import { getHostAccount, getParticipantAccount, loginViaApi } from './helpers/auth.helper';
-import { createRoom, joinRoom, deleteRoomAndVerify404 } from './helpers/room.helper';
+import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
 
 const FIXTURES_DIR = path.join(__dirname, 'fixtures');
-const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
+// AUDIO_E2E_ARTIFACTS_DIR redirects artifact writes to the rerun2 report tree —
+// the same directory the bidirectional spec's calibration hook writes to.
+const ARTIFACTS_DIR = process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(__dirname, 'artifacts');
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 const API_BASE = process.env.API_BASE_URL || 'http://localhost:5000/api/v1';
 
 test.beforeAll(() => {
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
   validateAllFixtures(FIXTURES_DIR);
+});
+
+// Suite resilience: leave every room created/joined by TA-004/TA-005/TA-006 even
+// when a body aborts before its cleanup — prevents 409 poisoning of later specs.
+test.afterEach(async () => {
+  await cleanupTrackedSessions();
 });
 
 // ─── TA-004: Self-hosted SFU connect ─────────────────────────────────────────
@@ -156,8 +164,34 @@ test('TA-006 — audience token carries canPublish:false', async () => {
 // ─── TA-003: Calibration (invoked via --grep CALIBRATION) ────────────────────
 test('TA-003 CALIBRATION — measure chain thresholds', async () => {
   // Calibration requires a running full two-process session.
-  // Record environment fingerprint and defer threshold measurement to
-  // the first successful bidirectional run.
+  // The bidirectional spec records the measured chain margins into this same
+  // artifact on its first successful pass (status MEASURED_FROM_BIDIRECTIONAL_RUN).
+  // When that measurement exists, preserve it and assert the measured margins —
+  // otherwise write the deferred placeholder for the next bidirectional run.
+  const writtenPath = path.join(ARTIFACTS_DIR, 'calibration-results.json');
+  const existing = fs.existsSync(writtenPath)
+    ? (() => { try { return JSON.parse(fs.readFileSync(writtenPath, 'utf8')); } catch { return null; } })()
+    : null;
+
+  if (existing?.status === 'MEASURED_FROM_BIDIRECTIONAL_RUN') {
+    // Keep the measured margins; refresh only the environment fingerprint.
+    const refreshed = {
+      ...existing,
+      playwrightVersion: '1.65.1',
+      livekitImage: 'livekit/livekit-server:v1.9.10',
+      fixtureAmplitudes: { tone: 0.5, broadband: 0.3 },
+    };
+    fs.writeFileSync(writtenPath, JSON.stringify(refreshed, null, 2));
+    const h2p = existing.hostToParticipant || {};
+    const p2h = existing.participantToHost || {};
+    expect(h2p.marginDb).toBeGreaterThanOrEqual(20);
+    expect(h2p.rmsDbfs).toBeGreaterThanOrEqual(-60);
+    expect(p2h.marginDb).toBeGreaterThanOrEqual(20);
+    expect(p2h.rmsDbfs).toBeGreaterThanOrEqual(-60);
+    expect(existing.measuredAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    return;
+  }
+
   const calibration = {
     status: 'DEFERRED_TO_BIDIRECTIONAL_RUN',
     reason: 'Full chain calibration runs with --grep CALIBRATION on voice-audio-sfu.spec.ts',
@@ -168,13 +202,9 @@ test('TA-003 CALIBRATION — measure chain thresholds', async () => {
     timestamp: new Date().toISOString(),
     layer3: LAYER3_NOT_COLLECTED,
   };
-  fs.writeFileSync(
-    path.join(ARTIFACTS_DIR, 'calibration-results.json'),
-    JSON.stringify(calibration, null, 2)
-  );
+  fs.writeFileSync(writtenPath, JSON.stringify(calibration, null, 2));
   // Verify the calibration artifact was actually written to disk —
   // this is a real file-system assertion, not a tautological constant check.
-  const writtenPath = path.join(ARTIFACTS_DIR, 'calibration-results.json');
   expect(fs.existsSync(writtenPath)).toBe(true);
   const written = JSON.parse(fs.readFileSync(writtenPath, 'utf8'));
   expect(written.status).toBe('DEFERRED_TO_BIDIRECTIONAL_RUN');
