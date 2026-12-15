@@ -84,7 +84,7 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
     // R6-002: Host must take a stage seat before voice-mic-button renders.
     // createRoom creates host with seatNumber=NULL; iCanSpeak=false until seat is taken.
     // Click the "Go Live" control.
-    await hostBrowser.page.getByRole('button', { name: 'Go Live', exact: true }).click({ timeout: 15000 });
+    await hostBrowser.page.getByRole('button', { name: 'Go Live' }).click({ timeout: 15000 });
     // Wait for voice-mic-button to appear (seatNumber is now assigned by backend)
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
       .toBeVisible({ timeout: 15000 });
