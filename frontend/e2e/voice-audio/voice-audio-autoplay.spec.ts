@@ -17,7 +17,7 @@ import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser, waitForAuthReady } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -47,8 +47,7 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
-  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
+  // createRoom already created host as active participant — no pre-join needed.
 
   // Host browser: flag-permissive (publishes audio)
   const hostBrowser = await launchBrowserProcess(
@@ -65,15 +64,21 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
       loginViaBrowser(partBrowser.context, partAcc),
     ]);
 
-    // Navigate both
+    // Confirm auth store is hydrated before navigating to the voice room.
     await Promise.all([
-      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
-      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      waitForAuthReady(hostBrowser.page),
+      waitForAuthReady(partBrowser.page),
     ]);
 
-    // Host joins and enables mic (flag-permissive, no autoplay issue)
-    await hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
-    await expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+    // Navigate both
+    await Promise.all([
+      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
+      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
+    ]);
+
+    // Host joins and enables mic (flag-permissive, no autoplay issue).
+    // Host was set active by createRoom — wait for auto-join to complete.
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"]'))
       .toBeVisible({ timeout: 45000 });
     await hostBrowser.page.click('[data-testid="voice-mic-button"]');
     await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
@@ -152,8 +157,14 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
     expect(artifact.overallPass, 'Post-gesture audio must pass Layers 1+2').toBe(true);
 
   } finally {
-    await closeBrowserProcess(hostBrowser);
-    await closeBrowserProcess(partBrowser);
+    const hostCleanup = await closeBrowserProcess(hostBrowser);
+    if (hostCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${hostCleanup.path}`);
+    }
+    const partCleanup = await closeBrowserProcess(partBrowser);
+    if (partCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${partCleanup.path}`);
+    }
     await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
     await ctx.dispose();
   }

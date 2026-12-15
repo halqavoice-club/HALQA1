@@ -17,7 +17,7 @@ import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser, waitForAuthReady } from './helpers/auth.helper';
 import { createRoom, joinRoom, leaveRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -48,8 +48,7 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
-  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
+  // createRoom already created host as active participant — no pre-join needed.
 
   const hostBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -64,15 +63,24 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
       loginViaBrowser(partBrowser.context, partAcc),
     ]);
 
+    // Confirm auth store is hydrated before navigating to the voice room.
     await Promise.all([
-      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
-      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      waitForAuthReady(hostBrowser.page),
+      waitForAuthReady(partBrowser.page),
     ]);
 
+    // Navigate both browsers simultaneously.
     await Promise.all([
-      hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
-      partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
+      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
     ]);
+
+    // Host was set active by createRoom — wait for auto-join to complete.
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"]'))
+      .toBeVisible({ timeout: 45000 });
+
+    // Participant has no active record → join button renders enabled.
+    await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
 
     await Promise.all([
       expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
@@ -151,8 +159,14 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
     );
 
   } finally {
-    await closeBrowserProcess(hostBrowser);
-    await closeBrowserProcess(partBrowser);
+    const hostCleanup = await closeBrowserProcess(hostBrowser);
+    if (hostCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${hostCleanup.path}`);
+    }
+    const partCleanup = await closeBrowserProcess(partBrowser);
+    if (partCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${partCleanup.path}`);
+    }
     await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
     await ctx.dispose();
   }
@@ -167,15 +181,18 @@ test('TA-013 — unauthorized mic enable attempts are blocked (browser leg)', as
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
-  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
+  // createRoom already created host as active participant — host is active.
+  // No pre-join needed for either user.
 
   const partBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'participant-660hz-10s.wav'), 'flag-permissive');
 
   try {
     await loginViaBrowser(partBrowser.context, partAcc);
-    await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`);
+    // Confirm auth store is hydrated before navigating to the voice room.
+    await waitForAuthReady(partBrowser.page);
+    await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' });
+    // Participant has no active record → join button renders enabled.
     await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
     await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
       .toBeVisible({ timeout: 45000 });
@@ -188,7 +205,10 @@ test('TA-013 — unauthorized mic enable attempts are blocked (browser leg)', as
     await expect(micOn).toHaveCount(0);
 
   } finally {
-    await closeBrowserProcess(partBrowser);
+    const partCleanup = await closeBrowserProcess(partBrowser);
+    if (partCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${partCleanup.path}`);
+    }
     await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
     await ctx.dispose();
   }
@@ -203,8 +223,7 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
-  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
+  // createRoom already created host as active participant — no initial pre-join needed.
 
   const hostBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -218,15 +237,24 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
       loginViaBrowser(partBrowser.context, partAcc),
     ]);
 
+    // Confirm auth store is hydrated before navigating to the voice room.
     await Promise.all([
-      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
-      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      waitForAuthReady(hostBrowser.page),
+      waitForAuthReady(partBrowser.page),
     ]);
 
+    // Navigate both browsers simultaneously.
     await Promise.all([
-      hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
-      partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
+      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
     ]);
+
+    // Host was set active by createRoom — wait for auto-join to complete.
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"]'))
+      .toBeVisible({ timeout: 45000 });
+
+    // Participant has no active record → join button renders enabled.
+    await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
 
     await Promise.all([
       expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
@@ -263,12 +291,12 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
     ).count();
     expect(elementsAfterLeave, 'No remote element while participant is left').toBe(0);
 
-    // Rejoin via API and navigate back
+    // Rejoin via API (sets participant active again) then browser auto-joins.
     await leaveRoom(ctx, partLogin.accessToken, roomId);
     await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
-    await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`);
-    await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
-    await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+    await partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' });
+    // joinRoom set participant active — auto-join applies, wait for voice-connected.
+    await expect(partBrowser.page.locator('[data-testid="voice-connected"]'))
       .toBeVisible({ timeout: 45000 });
 
     // Wait for fresh remote element (track-id should be different — AC-13 fresh-element semantics)
@@ -306,8 +334,14 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
     );
 
   } finally {
-    await closeBrowserProcess(hostBrowser);
-    await closeBrowserProcess(partBrowser);
+    const hostCleanup = await closeBrowserProcess(hostBrowser);
+    if (hostCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${hostCleanup.path}`);
+    }
+    const partCleanup = await closeBrowserProcess(partBrowser);
+    if (partCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${partCleanup.path}`);
+    }
     await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
     await ctx.dispose();
   }

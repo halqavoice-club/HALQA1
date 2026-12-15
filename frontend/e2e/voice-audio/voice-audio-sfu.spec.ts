@@ -20,7 +20,7 @@ import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser, waitForAuthReady } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -52,9 +52,7 @@ test('TA-004 — both browsers connect to self-hosted LiveKit SFU', async () => 
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  // Pass userId so room.helper clears the shared Redis rate-limit key before each join
-  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
-  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
+  // createRoom already created host as active participant — no pre-join needed.
 
   const hostBrowser = await launchBrowserProcess(
     path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -72,13 +70,23 @@ test('TA-004 — both browsers connect to self-hosted LiveKit SFU', async () => 
       loginViaBrowser(partBrowser.context, partAcc),
     ]);
 
+    // Confirm auth store is hydrated before navigating to the voice room.
     await Promise.all([
-      hostPage.goto(`${BASE_URL}/voice-club/${roomId}`),
-      partPage.goto(`${BASE_URL}/voice-club/${roomId}`),
+      waitForAuthReady(hostPage),
+      waitForAuthReady(partPage),
     ]);
 
-    // Click join button for both
-    await hostPage.click('[data-testid="voice-join-button"]', { timeout: 30000 });
+    // Navigate both browsers simultaneously.
+    await Promise.all([
+      hostPage.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
+      partPage.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
+    ]);
+
+    // Host was set active by createRoom — wait for auto-join to complete.
+    await expect(hostPage.locator('[data-testid="voice-connected"]'))
+      .toBeVisible({ timeout: 45000 });
+
+    // Participant has no active record → join button renders enabled.
     await partPage.click('[data-testid="voice-join-button"]', { timeout: 30000 });
 
     // Wait for both to show connected state
@@ -104,8 +112,14 @@ test('TA-004 — both browsers connect to self-hosted LiveKit SFU', async () => 
     );
 
   } finally {
-    await closeBrowserProcess(hostBrowser);
-    await closeBrowserProcess(partBrowser);
+    const hostCleanup = await closeBrowserProcess(hostBrowser);
+    if (hostCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${hostCleanup.path}`);
+    }
+    const partCleanup = await closeBrowserProcess(partBrowser);
+    if (partCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${partCleanup.path}`);
+    }
     await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
     await ctx.dispose();
   }

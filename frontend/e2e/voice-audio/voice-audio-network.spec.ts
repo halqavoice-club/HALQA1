@@ -18,7 +18,7 @@ import { test, expect, request } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
-import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser } from './helpers/auth.helper';
+import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser, waitForAuthReady } from './helpers/auth.helper';
 import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
@@ -48,8 +48,7 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
   const partLogin = await loginViaApi(ctx, partAcc);
 
   const { roomId } = await createRoom(ctx, hostLogin.accessToken);
-  await joinRoom(ctx, hostLogin.accessToken, roomId, hostLogin.userId);
-  await joinRoom(ctx, partLogin.accessToken, roomId, partLogin.userId);
+  // createRoom already created host as active participant — no pre-join needed.
 
   // Use broadband fixtures for network tests per 03-acceptance-matrix.md AC-14
   const hostBrowser = await launchBrowserProcess(
@@ -65,15 +64,24 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
       loginViaBrowser(partBrowser.context, partAcc),
     ]);
 
+    // Confirm auth store is hydrated before navigating to the voice room.
     await Promise.all([
-      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
-      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`),
+      waitForAuthReady(hostBrowser.page),
+      waitForAuthReady(partBrowser.page),
     ]);
 
+    // Navigate both browsers simultaneously.
     await Promise.all([
-      hostBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
-      partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 }),
+      hostBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
+      partBrowser.page.goto(`${BASE_URL}/voice-club/${roomId}`, { waitUntil: 'load' }),
     ]);
+
+    // Host was set active by createRoom — wait for auto-join to complete.
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"]'))
+      .toBeVisible({ timeout: 45000 });
+
+    // Participant has no active record → join button renders enabled.
+    await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
 
     await Promise.all([
       expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
@@ -156,8 +164,14 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
     expect(layer2Recovery.pass, 'Post-recovery Layer 2 must pass').toBe(true);
 
   } finally {
-    await closeBrowserProcess(hostBrowser);
-    await closeBrowserProcess(partBrowser);
+    const hostCleanup = await closeBrowserProcess(hostBrowser);
+    if (hostCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${hostCleanup.path}`);
+    }
+    const partCleanup = await closeBrowserProcess(partBrowser);
+    if (partCleanup.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${partCleanup.path}`);
+    }
     await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
     await ctx.dispose();
   }

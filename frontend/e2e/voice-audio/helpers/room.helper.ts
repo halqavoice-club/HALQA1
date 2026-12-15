@@ -291,30 +291,92 @@ export async function leaveRoom(
   }
 }
 
-export async function deleteRoomAndVerify404(
+/**
+ * deleteRoomAndVerifyEnded — Phase 6 R5 / AUTH-3
+ *
+ * Ends and deletes a room, then verifies the backend reports the correct
+ * post-deletion state. Replaces deleteRoomAndVerify404 which incorrectly
+ * expected HTTP 404 from the backend's soft-delete implementation.
+ *
+ * Backend contract (confirmed by forensic investigation, voice.controller.js):
+ *   - DELETE /voice/:id returns HTTP 200 { success: true, message: 'Room deleted', data: null }
+ *   - Subsequent GET /voice/:id returns HTTP 200 with status: 'ENDED', deletedAt: <timestamp>,
+ *     participants: [] (all deactivated atomically). The backend soft-deletes the room.
+ *   - getRoomWithParticipants() does not filter deletedAt; getRoom() does not check deletedAt.
+ *   - A 404 response from GET is acceptable if the backend is updated in the future.
+ *
+ * This function emits console.warn for unexpected states but does NOT throw.
+ * Deletion verification is diagnostic cleanup, not a core audio assertion.
+ */
+export async function deleteRoomAndVerifyEnded(
   ctx: APIRequestContext,
   token: string,
   roomId: string
 ): Promise<void> {
-  // Attempt end then delete
+  // Step 1: End the room (best-effort — may already be ended or deleted)
   await ctx.patch(`${API_BASE}/voice/${roomId}/end`, {
     headers: { Authorization: `Bearer ${token}` },
   }).catch(() => {});
 
+  // Step 2: Delete the room
   const delRes = await ctx.delete(`${API_BASE}/voice/${roomId}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
 
   if (delRes.status() !== 200 && delRes.status() !== 204) {
-    // Room may already be deleted — not fatal
+    console.warn(
+      `[room.helper] deleteRoomAndVerifyEnded: DELETE returned ${delRes.status()} for ${roomId} ` +
+      `(room may already be deleted)`
+    );
     return;
   }
 
-  // Verify 404
+  // Step 3: Verify the room is in ENDED/deleted state.
   const verifyRes = await ctx.get(`${API_BASE}/voice/${roomId}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (verifyRes.status() !== 404) {
-    console.warn(`[room.helper] deleteRoomAndVerify404: expected 404 for ${roomId}, got ${verifyRes.status()}`);
+
+  const verifyStatus = verifyRes.status();
+
+  if (verifyStatus === 404) {
+    // Backend now filters deletedAt — clean deletion confirmed.
+    return;
   }
+
+  if (verifyStatus === 200) {
+    let roomData: any = null;
+    try {
+      const body = await verifyRes.json();
+      roomData = body?.data;
+    } catch {}
+
+    if (roomData?.status !== 'ENDED') {
+      console.warn(
+        `[room.helper] deleteRoomAndVerifyEnded: room ${roomId} status is ` +
+        `'${roomData?.status}', expected 'ENDED'`
+      );
+    }
+
+    // participants[] only contains isActive=true records (backend filters)
+    const activeCount = roomData?.participants?.length ?? 0;
+    if (activeCount > 0) {
+      console.warn(
+        `[room.helper] deleteRoomAndVerifyEnded: room ${roomId} has ${activeCount} ` +
+        `active participant(s) after delete — backend deactivation may not have completed`
+      );
+    }
+    return;
+  }
+
+  console.warn(
+    `[room.helper] deleteRoomAndVerifyEnded: unexpected GET status ${verifyStatus} for ${roomId}`
+  );
 }
+
+/**
+ * @deprecated Use deleteRoomAndVerifyEnded instead.
+ * Retained as a backward-compatible alias. The backend soft-deletes rooms
+ * (returns HTTP 200 not 404); the helper name deleteRoomAndVerify404 was
+ * based on an incorrect expectation of the API contract.
+ */
+export const deleteRoomAndVerify404 = deleteRoomAndVerifyEnded;

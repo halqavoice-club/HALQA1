@@ -153,9 +153,6 @@ export async function loginViaBrowser(
     await loginPage.close().catch(() => {});
   }
 }
-    await loginPage.close().catch(() => {});
-  }
-}
 
 /**
  * @deprecated Use loginViaBrowser instead. This function sets isAuthenticated=true
@@ -170,4 +167,31 @@ export async function injectTokenIntoContext(
   // No-op: replaced by loginViaBrowser which establishes a real httpOnly
   // refresh cookie so the 401→refresh interceptor can hydrate _accessTokenMemory.
   void context;
+}
+
+/**
+ * waitForAuthReady — Phase 6 R5 / AUTH-1
+ *
+ * Confirms the browser's authentication store is hydrated before the test
+ * navigates to a voice room. Navigates to /feed, waits for the authenticated
+ * dashboard shell to render, then waits for networkidle so in-flight API
+ * calls (which trigger 401→refresh and populate _accessTokenMemory) complete.
+ *
+ * Selector: data-testid="dashboard-shell" in (dashboard)/layout.tsx:103.
+ * This element only renders when the authenticated layout wrapper mounts.
+ *
+ * Does NOT expose token values. Does NOT inject tokens into localStorage.
+ * Does NOT substitute API-context authentication for browser authentication.
+ */
+export async function waitForAuthReady(
+  page: Page,
+  timeoutMs = 20000
+): Promise<void> {
+  await page.goto(`${BASE_URL}/feed`, { waitUntil: 'load', timeout: 30000 });
+  await page.locator('[data-testid="dashboard-shell"]').waitFor({
+    state: 'visible',
+    timeout: timeoutMs,
+  });
+  // Allow in-flight API calls to settle, ensuring _accessTokenMemory is populated.
+  await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
 }

@@ -87,16 +87,99 @@ export async function launchBrowserProcess(
   return { browser: context, context, page, profileDir };
 }
 
-export async function closeBrowserProcess(handle: BrowserHandle): Promise<void> {
-  try {
-    await handle.page.close().catch(() => {});
-    await handle.context.close().catch(() => {});
-  } finally {
-    // Remove ephemeral profile directory
-    if (handle.profileDir && fs.existsSync(handle.profileDir)) {
-      fs.rmSync(handle.profileDir, { recursive: true, force: true });
+const CLEANUP_ARTIFACTS_DIR =
+  process.env.AUDIO_E2E_ARTIFACTS_DIR ||
+  path.join(process.cwd(), 'test-results', 'audio', 'cleanup-failures');
+
+/**
+ * closeBrowserProcess — Phase 6 R5 / AUTH-2
+ *
+ * Closes the browser context and removes the ephemeral profile directory using
+ * async filesystem operations with bounded retries for Windows EPERM/EBUSY errors.
+ *
+ * Returns VERIFIED_CLEAN when the directory is confirmed removed, or
+ * CLEANUP_FAILED when it still exists after all retries. Never throws —
+ * test results are always preserved regardless of cleanup outcome.
+ *
+ * Retry behaviour: 10 attempts × 1000 ms intervals.
+ * Retryable errors: EPERM, EBUSY, ENOTEMPTY (Windows file-lock transients).
+ */
+export async function closeBrowserProcess(
+  handle: BrowserHandle
+): Promise<{ status: 'VERIFIED_CLEAN' | 'CLEANUP_FAILED'; path: string }> {
+  // Close page and context first; give the OS time to release file handles.
+  await handle.page.close().catch(() => {});
+  await handle.context.close().catch(() => {});
+
+  const profileDir = handle.profileDir;
+
+  if (!profileDir) {
+    return { status: 'VERIFIED_CLEAN', path: '' };
+  }
+
+  const MAX_RETRIES = 10;
+  const RETRY_INTERVAL_MS = 1000;
+  const RETRYABLE = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      await fs.promises.rm(profileDir, { recursive: true, force: true });
+      // Verify the directory is actually gone.
+      try {
+        await fs.promises.access(profileDir);
+        // Directory still exists — treat as retryable if attempts remain.
+      } catch {
+        // access() threw ENOENT — directory is gone.
+        return { status: 'VERIFIED_CLEAN', path: profileDir };
+      }
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!RETRYABLE.has(code ?? '')) {
+        // Non-retryable error — stop immediately.
+        break;
+      }
+    }
+
+    if (attempt < MAX_RETRIES) {
+      await new Promise<void>((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));
     }
   }
+
+  // Final check after all retries exhausted.
+  let stillExists = false;
+  try {
+    await fs.promises.access(profileDir);
+    stillExists = true;
+  } catch {
+    return { status: 'VERIFIED_CLEAN', path: profileDir };
+  }
+
+  if (stillExists) {
+    // Write diagnostic artifact — do not throw.
+    try {
+      await fs.promises.mkdir(CLEANUP_ARTIFACTS_DIR, { recursive: true });
+      const artifactName = `cleanup-failure-${Date.now()}-${path.basename(profileDir)}.json`;
+      const artifactPath = path.join(CLEANUP_ARTIFACTS_DIR, artifactName);
+      await fs.promises.writeFile(
+        artifactPath,
+        JSON.stringify(
+          {
+            profileDir,
+            retriesAttempted: MAX_RETRIES,
+            timestamp: new Date().toISOString(),
+            pid: process.pid,
+          },
+          null,
+          2
+        )
+      );
+    } catch {
+      // Diagnostic write failure is non-fatal.
+    }
+    return { status: 'CLEANUP_FAILED', path: profileDir };
+  }
+
+  return { status: 'VERIFIED_CLEAN', path: profileDir };
 }
 
 export async function launchTwoBrowserProcesses(
@@ -112,5 +195,10 @@ export async function launchTwoBrowserProcesses(
 }
 
 export async function closeAllBrowserProcesses(handles: BrowserHandle[]): Promise<void> {
-  await Promise.allSettled(handles.map(h => closeBrowserProcess(h)));
+  const results = await Promise.allSettled(handles.map(h => closeBrowserProcess(h)));
+  for (const result of results) {
+    if (result.status === 'fulfilled' && result.value.status === 'CLEANUP_FAILED') {
+      console.error(`[teardown] CLEANUP_FAILED: ${result.value.path}`);
+    }
+  }
 }
