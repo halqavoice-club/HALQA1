@@ -118,9 +118,9 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
         .toBeVisible({ timeout: 15000 });
 
       // TA-001 (AC-01): HOST microphone capture and publication
-      // Verified at line below: expect(hostMicState="on") — confirms host track is published
+      // Verified at line 128: expect('[data-testid="voice-mic-button"][data-mic-state="on"]').toBeVisible() — confirms host mic track is published
       // TA-002 (AC-01): Local publication evidence
-      // Verified below: layer1Host.pass and layer1Host.marginDb — confirms host signal reaches participant
+      // Verified at lines 138/162: layer1Host2Part.pass and layer1Host2Part.marginDb — confirms host 440 Hz signal is decoded by participant
 
       // TA-001/TA-002: Enable HOST mic
       await hostBrowser.page.click('[data-testid="voice-mic-button"]');
