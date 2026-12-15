@@ -92,94 +92,109 @@ const CLEANUP_ARTIFACTS_DIR =
   path.join(process.cwd(), 'test-results', 'audio', 'cleanup-failures');
 
 /**
- * closeBrowserProcess — Phase 6 R5 / AUTH-2
+ * closeBrowserProcess — Phase 6 R6 / AUTH-R6-004
  *
  * Closes the browser context and removes the ephemeral profile directory using
- * async filesystem operations with bounded retries for Windows EPERM/EBUSY errors.
+ * async filesystem operations with a deadline-based retry loop for Windows
+ * EPERM/EBUSY/ENOTEMPTY errors.
  *
  * Returns VERIFIED_CLEAN when the directory is confirmed removed, or
- * CLEANUP_FAILED when it still exists after all retries. Never throws —
- * test results are always preserved regardless of cleanup outcome.
+ * CLEANUP_FAILED when the deadline is reached or a non-retryable error occurs.
+ * Never throws — test results are always preserved regardless of cleanup outcome.
  *
- * Retry behaviour: 10 attempts × 1000 ms intervals.
- * Retryable errors: EPERM, EBUSY, ENOTEMPTY (Windows file-lock transients).
+ * Total cleanup budget: 35 s (covers the reported 15–30 s Windows lock window).
+ * Retryable errors: EPERM, EBUSY, ENOTEMPTY.
  */
 export async function closeBrowserProcess(
   handle: BrowserHandle
 ): Promise<{ status: 'VERIFIED_CLEAN' | 'CLEANUP_FAILED'; path: string }> {
-  // Close page and context first; give the OS time to release file handles.
-  await handle.page.close().catch(() => {});
-  await handle.context.close().catch(() => {});
-
-  const profileDir = handle.profileDir;
-
-  if (!profileDir) {
-    return { status: 'VERIFIED_CLEAN', path: '' };
-  }
-
-  const MAX_RETRIES = 10;
-  const RETRY_INTERVAL_MS = 1000;
-  const RETRYABLE = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
-
-  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      await fs.promises.rm(profileDir, { recursive: true, force: true });
-      // Verify the directory is actually gone.
-      try {
-        await fs.promises.access(profileDir);
-        // Directory still exists — treat as retryable if attempts remain.
-      } catch {
-        // access() threw ENOENT — directory is gone.
-        return { status: 'VERIFIED_CLEAN', path: profileDir };
-      }
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (!RETRYABLE.has(code ?? '')) {
-        // Non-retryable error — stop immediately.
-        break;
-      }
-    }
-
-    if (attempt < MAX_RETRIES) {
-      await new Promise<void>((resolve) => setTimeout(resolve, RETRY_INTERVAL_MS));
-    }
-  }
-
-  // Final check after all retries exhausted.
-  let stillExists = false;
   try {
-    await fs.promises.access(profileDir);
-    stillExists = true;
-  } catch {
-    return { status: 'VERIFIED_CLEAN', path: profileDir };
-  }
+    // Capture PID before closing so the artifact has it even after context teardown.
+    const browserPid = (handle.context as any)._browser?._process?.pid ?? 'unknown';
 
-  if (stillExists) {
-    // Write diagnostic artifact — do not throw.
+    // Close page and context first; give the OS time to release file handles.
+    await handle.page.close().catch(() => {});
+    await handle.context.close().catch(() => {});
+
+    const profileDir = handle.profileDir;
+
+    if (!profileDir) {
+      return { status: 'VERIFIED_CLEAN', path: '' };
+    }
+
+    // 2-second pre-delay: allows the OS to release file handles after close().
+    await new Promise<void>(r => setTimeout(r, 2000));
+
+    const CLEANUP_DEADLINE_MS = 35000; // 35 s total (covers 15–30 s Windows lock window)
+    const RETRY_INTERVAL_MS = 1000;
+    const RETRYABLE = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+    const startTime = Date.now();
+    let retryCount = 0;
+    let lastErrorCode: string | undefined;
+
+    while (Date.now() - startTime < CLEANUP_DEADLINE_MS) {
+      try {
+        await fs.promises.rm(profileDir, { recursive: true, force: true });
+        // Verify the directory is actually gone.
+        try {
+          await fs.promises.access(profileDir);
+          // Directory still exists — loop again.
+        } catch {
+          // access() threw ENOENT — directory is confirmed gone.
+          return { status: 'VERIFIED_CLEAN', path: profileDir };
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        lastErrorCode = code;
+        if (!RETRYABLE.has(code ?? '')) break; // non-retryable, stop immediately
+      }
+      retryCount++;
+      await new Promise<void>(r => setTimeout(r, RETRY_INTERVAL_MS));
+    }
+
+    // Deadline exhausted or non-retryable error — write CLEANUP_FAILED artifact.
+    const artifactsDir = process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(process.cwd(), 'test-results', 'audio', 'cleanup-failures');
+    await fs.promises.mkdir(artifactsDir, { recursive: true });
+    let directoryExists = false;
+    try { await fs.promises.access(profileDir); directoryExists = true; } catch { /* absent */ }
+    const artifact = {
+      runId: process.env.PLAYWRIGHT_WORKER_INDEX ?? 'unknown',
+      testTitle: 'unknown',
+      browserPid,
+      profilePath: profileDir,
+      errorCode: lastErrorCode ?? 'none',
+      retryCount,
+      elapsedMs: Date.now() - startTime,
+      directoryExists,
+      timestamp: new Date().toISOString(),
+    };
+    const artifactFile = path.join(artifactsDir, `cleanup-failed-${Date.now()}.json`);
+    await fs.promises.writeFile(artifactFile, JSON.stringify(artifact, null, 2));
+    return { status: 'CLEANUP_FAILED', path: profileDir };
+
+  } catch (unexpectedErr) {
+    // Unexpected error in the cleanup function itself — write artifact and return CLEANUP_FAILED.
     try {
-      await fs.promises.mkdir(CLEANUP_ARTIFACTS_DIR, { recursive: true });
-      const artifactName = `cleanup-failure-${Date.now()}-${path.basename(profileDir)}.json`;
-      const artifactPath = path.join(CLEANUP_ARTIFACTS_DIR, artifactName);
-      await fs.promises.writeFile(
-        artifactPath,
-        JSON.stringify(
-          {
-            profileDir,
-            retriesAttempted: MAX_RETRIES,
-            timestamp: new Date().toISOString(),
-            pid: process.pid,
-          },
-          null,
-          2
-        )
-      );
+      const artifactsDir = process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(process.cwd(), 'test-results', 'audio', 'cleanup-failures');
+      await fs.promises.mkdir(artifactsDir, { recursive: true });
+      const artifact = {
+        runId: process.env.PLAYWRIGHT_WORKER_INDEX ?? 'unknown',
+        testTitle: 'unknown',
+        browserPid: 'unknown',
+        profilePath: handle.profileDir ?? '',
+        errorCode: (unexpectedErr as NodeJS.ErrnoException).code ?? 'UNEXPECTED',
+        retryCount: 0,
+        elapsedMs: 0,
+        directoryExists: false,
+        timestamp: new Date().toISOString(),
+      };
+      const artifactFile = path.join(artifactsDir, `cleanup-failed-${Date.now()}.json`);
+      await fs.promises.writeFile(artifactFile, JSON.stringify(artifact, null, 2));
     } catch {
       // Diagnostic write failure is non-fatal.
     }
-    return { status: 'CLEANUP_FAILED', path: profileDir };
+    return { status: 'CLEANUP_FAILED', path: handle.profileDir ?? '' };
   }
-
-  return { status: 'VERIFIED_CLEAN', path: profileDir };
 }
 
 export async function launchTwoBrowserProcesses(

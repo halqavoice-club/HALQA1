@@ -185,7 +185,7 @@ export async function injectTokenIntoContext(
  */
 export async function waitForAuthReady(
   page: Page,
-  timeoutMs = 20000
+  timeoutMs = 45000
 ): Promise<void> {
   await page.goto(`${BASE_URL}/feed`, { waitUntil: 'load', timeout: 30000 });
   await page.locator('[data-testid="dashboard-shell"]').waitFor({

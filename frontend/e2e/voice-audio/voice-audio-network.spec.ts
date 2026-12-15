@@ -80,6 +80,15 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
     await expect(hostBrowser.page.locator('[data-testid="voice-connected"]'))
       .toBeVisible({ timeout: 45000 });
 
+    // R6-003: Host must take a stage seat before voice-mic-button renders.
+    // createRoom creates host with seatNumber=NULL; iCanSpeak=false until seat is taken.
+    // Network disruption must NOT begin until AFTER both stage-seat + voice-connected.
+    // Click the "Go Live" control.
+    await hostBrowser.page.getByRole('button', { name: 'Go Live', exact: true }).click({ timeout: 15000 });
+    // Wait for voice-mic-button to appear (seatNumber is now assigned by backend)
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
+      .toBeVisible({ timeout: 15000 });
+
     // Participant has no active record → join button renders enabled.
     await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
 

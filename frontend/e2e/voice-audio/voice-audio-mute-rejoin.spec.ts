@@ -79,6 +79,14 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
     await expect(hostBrowser.page.locator('[data-testid="voice-connected"]'))
       .toBeVisible({ timeout: 45000 });
 
+    // R6-002: Host must take a stage seat before voice-mic-button renders.
+    // createRoom creates host with seatNumber=NULL; iCanSpeak=false until seat is taken.
+    // Click the "Go Live" control.
+    await hostBrowser.page.getByRole('button', { name: 'Go Live', exact: true }).click({ timeout: 15000 });
+    // Wait for voice-mic-button to appear (seatNumber is now assigned by backend)
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
+      .toBeVisible({ timeout: 15000 });
+
     // Participant has no active record → join button renders enabled.
     await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
 
@@ -252,6 +260,14 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
     // Host was set active by createRoom — wait for auto-join to complete.
     await expect(hostBrowser.page.locator('[data-testid="voice-connected"]'))
       .toBeVisible({ timeout: 45000 });
+
+    // R6-002: Host must take a stage seat before voice-mic-button renders.
+    // createRoom creates host with seatNumber=NULL; iCanSpeak=false until seat is taken.
+    // Click the "Go Live" control.
+    await hostBrowser.page.getByRole('button', { name: 'Go Live', exact: true }).click({ timeout: 15000 });
+    // Wait for voice-mic-button to appear (seatNumber is now assigned by backend)
+    await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
+      .toBeVisible({ timeout: 15000 });
 
     // Participant has no active record → join button renders enabled.
     await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
