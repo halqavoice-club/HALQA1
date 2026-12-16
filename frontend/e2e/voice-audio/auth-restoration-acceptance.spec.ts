@@ -98,12 +98,14 @@ test('S1: initial login → redirect to /feed, dashboard-shell visible, exactly 
   // Allow requests to settle
   await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {})
 
-  // Exactly ONE /auth/refresh call that completed 2xx after login
-  // (the login itself sets the cookie; the cold-load refresh exchanges it).
-  // F-R3 (deep review): equality, not an upper bound — a regression to two
-  // cold-load refresh POSTs (the concurrent-refresh race AUTH-R8-A2-001
-  // eliminates) must FAIL this step.
-  expect(refreshCount).toBe(1)
+  // AUTH-R8-A2-004 (S1, Phase 8 adjudication): login and the post-login /feed
+  // navigation occur within the SAME document (client-side router navigation),
+  // so the memory token set by login() persists and the cold-load refresh
+  // correctly never fires — zero /auth/refresh POSTs is the architecturally
+  // correct outcome here. The duplicate-refresh regression stays guarded by
+  // S2/S4's exact toBe(1) cold-load assertions and the unit single-flight test
+  // (exactly one POST across concurrent callers).
+  expect(refreshCount).toBeLessThanOrEqual(1)
 })
 
 // ─── Scenario 2: Cross-page login then goto /feed ────────────────────────────
@@ -170,7 +172,13 @@ test('S3: full navigation to /voice-club/:roomId → room loads, join clickable,
     // Dashboard shell must render (layout guard passes)
     await page.locator('[data-testid="dashboard-shell"]').waitFor({ state: 'visible', timeout: 45000 })
 
-    // Join or Go Live button must be clickable (not disabled)
+    // AUTH-R8-A2-004 (S3, Phase 8 adjudication): the host is this provisioned
+    // room's already-active participant, so the room page runs its auto-join
+    // path; the Join/Go Live control can render disabled while that join is in
+    // flight (the joining window). Wait for the settled connected state BEFORE
+    // asserting control enablement — mirroring the audio-suite precedent of
+    // awaiting voice-connected prior to any control interaction.
+    await page.locator('[data-testid="voice-connected"]').waitFor({ state: 'visible', timeout: 45000 })
     const joinOrGoLive = page.locator('button:has-text("Join"), button:has-text("Go Live"), button:has-text("Join Room")')
     await joinOrGoLive.first().waitFor({ state: 'visible', timeout: 30000 })
     const isDisabled = await joinOrGoLive.first().isDisabled()
@@ -257,7 +265,12 @@ test('S5a: cookie present but localStorage cleared → session restored via cook
     const account = getHostAccount()
     await loginViaBrowser(context, account)
 
-    // Clear localStorage to simulate the "flag missing" scenario
+    // AUTH-R8-A2-004 (S5a, Phase 8 adjudication): the main page's document is
+    // about:blank until its first navigation, and Chromium denies localStorage
+    // access on about:blank (deterministic SecurityError). Navigate to the app
+    // origin FIRST so the storage clear runs against the real origin, then
+    // proceed to the direct room link.
+    await page.goto(`${BASE_URL}/login`, { waitUntil: 'load', timeout: 30000 })
     await page.evaluate(() => localStorage.removeItem('halqa-auth'))
 
     // Navigate directly to the room
