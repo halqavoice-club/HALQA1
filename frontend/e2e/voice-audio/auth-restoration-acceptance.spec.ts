@@ -284,13 +284,22 @@ test('S5b: expired/revoked session → exactly one refresh 401, then single /log
     // cookie-present-but-rejected path (not the proxy's no-cookie redirect).
     await loginViaBrowser(context, account)
 
-    // Revoke the server-side session WITHOUT touching the browser cookie jar:
-    // copy the context cookies into a separate API request context (cookie
-    // values are used in-process only and are never printed or logged) and
-    // call /auth/logout there. The browser jar keeps the now-stale cookie.
+    // Revoke the server-side session WITHOUT touching the browser cookie jar.
+    // F-R2 delta-pass-2 correction: POST /auth/logout is mounted behind
+    // csrfProtect + authenticate (auth.routes.js:62), so a cookie-only request
+    // is rejected 401 before the controller can revoke the token row. Use a
+    // separate API request context: loginViaApi obtains the Bearer credential
+    // for the authenticate middleware, then the browser context's cookies are
+    // copied into the jar AFTER that login so the presented refreshToken is the
+    // row the browser still holds. Cookie values stay in-process — never
+    // printed or logged. The browser jar keeps the now-revoked cookie.
     const apiCtx = await request.newContext()
+    const apiLogin = await loginViaApi(apiCtx, account)
     await apiCtx.addCookies(await context.cookies())
-    await apiCtx.post(`${API_BASE}/auth/logout`)
+    const logoutRes = await apiCtx.post(`${API_BASE}/auth/logout`, {
+      headers: { Authorization: `Bearer ${apiLogin.accessToken}` },
+    })
+    expect(logoutRes.status()).toBe(200)
     await apiCtx.dispose()
 
     let refreshCount = 0
