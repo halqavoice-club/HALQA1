@@ -20,6 +20,13 @@ const baseUrl = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 export default defineConfig({
   testDir: './e2e/voice-audio',
 
+  // AUTH-R7-002 Part 2: suite-level reconciliation of test-owned stale Voice
+  // Club state after every run — runs even when Worker kills bypass per-test
+  // finally blocks. Idempotent, UPDATE-only, scoped to the audio-E2E seed
+  // users and 'HALQA Audio E2E %' room titles; requires TEST_DB_PASSWORD in
+  // the environment (fail-fast; passed to the mysql CLI via MYSQL_PWD).
+  globalTeardown: './e2e/voice-audio/globalTeardown.ts',
+
   /* Serial execution — each spec launches two OS-level Chromium processes */
   fullyParallel: false,
   workers:       1,
