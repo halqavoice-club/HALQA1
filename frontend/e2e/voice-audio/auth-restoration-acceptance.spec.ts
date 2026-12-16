@@ -8,7 +8,7 @@
  * Run via: npx playwright test --config playwright.audio.config.ts auth-restoration-acceptance
  */
 
-import { test, expect, chromium, type Page, type BrowserContext } from '@playwright/test'
+import { test, expect, chromium, request, type Page, type BrowserContext } from '@playwright/test'
 import { loginViaBrowser, loginViaApi, getHostAccount } from './helpers/auth.helper'
 
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL
@@ -99,8 +99,11 @@ test('S1: initial login → redirect to /feed, dashboard-shell visible, exactly 
   await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {})
 
   // Exactly ONE /auth/refresh call that completed 2xx after login
-  // (the login itself sets the cookie; the cold-load refresh exchanges it)
-  expect(refreshCount).toBeLessThanOrEqual(2) // at most 1 from cold-load init
+  // (the login itself sets the cookie; the cold-load refresh exchanges it).
+  // F-R3 (deep review): equality, not an upper bound — a regression to two
+  // cold-load refresh POSTs (the concurrent-refresh race AUTH-R8-A2-001
+  // eliminates) must FAIL this step.
+  expect(refreshCount).toBe(1)
 })
 
 // ─── Scenario 2: Cross-page login then goto /feed ────────────────────────────
@@ -177,26 +180,19 @@ test('S3: full navigation to /voice-club/:roomId → room loads, join clickable,
     await page.waitForTimeout(2000)
     expect(hasAuthHeader).toBe(true)
 
-    // AUTH-R8-A2-002 F5: socket connection succeeds within 10s of room load
-    await page.waitForFunction(
-      () => {
-        return new Promise<boolean>((resolve) => {
-          if ((window as any).__socketConnected) { resolve(true); return }
-          const handler = () => { resolve(true) }
-          window.addEventListener('halqa:socket-connected', handler, { once: true })
-          setTimeout(() => resolve(false), 10000)
-        })
-      },
-      { timeout: 12000 }
-    ).catch(() => {
-      // Socket connected event may already have fired before we started watching
-      // — acceptable if socketEvents captured a 101 upgrade
-    })
-
-    // Verify socket.io transport metadata was captured (F5)
-    const pollingEvents = socketEvents.filter(e => e.transport === 'polling' && e.status === 200)
-    // At minimum polling handshake should have occurred
-    expect(pollingEvents.length).toBeGreaterThanOrEqual(0) // non-blocking — log only
+    // AUTH-R8-A2-002 F5: socket readiness — a successful /socket.io/ exchange
+    // (HTTP 200 polling handshake OR 101 websocket upgrade) MUST occur within
+    // 10s of dashboard-shell visibility. F-R4 (deep review): this assertion
+    // FAILS on timeout — a socket-never-connects regression cannot pass.
+    const socketDeadline = Date.now() + 10000
+    const socketReadyNow = () =>
+      socketEvents.some(e => e.status === 101 || (e.transport === 'polling' && e.status === 200))
+    let socketReady = socketReadyNow()
+    while (!socketReady && Date.now() < socketDeadline) {
+      await page.waitForTimeout(250)
+      socketReady = socketReadyNow()
+    }
+    expect(socketReady, 'socket.io connection (200 handshake or 101 upgrade) within 10s of room load').toBe(true)
   } finally {
     await context.close()
   }
@@ -239,9 +235,10 @@ test('S4: browser refresh on room URL → rejoins without /login, one refresh ro
     // Shell must reappear
     await page.locator('[data-testid="dashboard-shell"]').waitFor({ state: 'visible', timeout: 45000 })
 
-    // One refresh round-trip (the cold-load single-flight)
-    expect(refreshCount).toBeGreaterThanOrEqual(1)
-    expect(refreshCount).toBeLessThanOrEqual(2)
+    // One refresh round-trip (the cold-load single-flight).
+    // F-R3 (deep review): equality — the listener is attached after the initial
+    // room load, so it counts only the reload's refresh; two POSTs must FAIL.
+    expect(refreshCount).toBe(1)
   } finally {
     await context.close()
   }
@@ -275,17 +272,36 @@ test('S5a: cookie present but localStorage cleared → session restored via cook
 })
 
 // 5b: expired/revoked session → one refresh attempt then single /login redirect, no loop
-test('S5b: expired/revoked session → single /login redirect, no refresh loop', async ({ browser }) => {
-  // Use a fresh context with no cookies
+test('S5b: expired/revoked session → exactly one refresh 401, then single /login redirect, no loop', async ({ browser }) => {
   const context = await browser.newContext()
   const page = await context.newPage()
 
   try {
+    const account = getHostAccount()
+
+    // F-R2 (deep review): seed the httpOnly refresh cookie in THIS browser
+    // context via real UI login, so the later cold load exercises the
+    // cookie-present-but-rejected path (not the proxy's no-cookie redirect).
+    await loginViaBrowser(context, account)
+
+    // Revoke the server-side session WITHOUT touching the browser cookie jar:
+    // copy the context cookies into a separate API request context (cookie
+    // values are used in-process only and are never printed or logged) and
+    // call /auth/logout there. The browser jar keeps the now-stale cookie.
+    const apiCtx = await request.newContext()
+    await apiCtx.addCookies(await context.cookies())
+    await apiCtx.post(`${API_BASE}/auth/logout`)
+    await apiCtx.dispose()
+
     let refreshCount = 0
+    const refreshStatuses: number[] = []
     let loginRedirectCount = 0
 
     page.on('response', (response) => {
-      if (response.url().includes('/auth/refresh')) refreshCount++
+      if (response.url().includes('/auth/refresh')) {
+        refreshCount++
+        refreshStatuses.push(response.status())
+      }
     })
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame() && frame.url().includes('/login')) {
@@ -293,20 +309,19 @@ test('S5b: expired/revoked session → single /login redirect, no refresh loop',
       }
     })
 
-    // Navigate to protected page with no cookie
+    // Cold load with a cookie whose session was revoked server-side
     await page.goto(`${BASE_URL}/feed`, { waitUntil: 'load', timeout: 30000 })
 
-    // Allow time for auth resolution
+    // Allow auth resolution to settle
     await page.waitForTimeout(3000)
 
-    // Should end up at /login
+    // Exactly ONE refresh attempt — and it was rejected with 401
+    expect(refreshCount).toBe(1)
+    expect(refreshStatuses).toEqual([401])
+
+    // Exactly one redirect to /login (no loop), final URL /login
+    expect(loginRedirectCount).toBe(1)
     expect(page.url()).toMatch(/\/login/)
-
-    // At most one refresh attempt
-    expect(refreshCount).toBeLessThanOrEqual(1)
-
-    // Exactly one redirect to /login (no loop)
-    expect(loginRedirectCount).toBeLessThanOrEqual(2)
   } finally {
     await context.close()
   }
@@ -403,14 +418,18 @@ test('AUTH-R8-A2-002 F5: socket.io metadata captured and connection succeeds wit
     await page.goto(`${BASE_URL}/voice-club/${TEST_ROOM_ID}`, { waitUntil: 'load', timeout: 30000 })
     await page.locator('[data-testid="dashboard-shell"]').waitFor({ state: 'visible', timeout: 45000 })
 
-    // Wait up to 10s for the socket-connected event
-    let socketConnected = false
-    await page.evaluate(() => {
-      return new Promise<void>((resolve) => {
-        window.addEventListener('halqa:socket-connected', () => resolve(), { once: true })
-        setTimeout(resolve, 10000)
-      })
-    }).then(() => { socketConnected = true }).catch(() => {})
+    // F-R4 (deep review): readiness must FAIL on timeout. Poll the captured
+    // /socket.io/ metadata for a successful exchange (200 polling handshake or
+    // 101 websocket upgrade) within a 10s bound after shell visibility.
+    const socketDeadline = Date.now() + 10000
+    const socketReadyNow = () =>
+      socketEvents.some(e => e.status === 101 || (e.transport === 'polling' && e.status === 200))
+    let socketReady = socketReadyNow()
+    while (!socketReady && Date.now() < socketDeadline) {
+      await page.waitForTimeout(250)
+      socketReady = socketReadyNow()
+    }
+    expect(socketReady, 'socket.io connection (200 handshake or 101 upgrade) within 10s of room load').toBe(true)
 
     // Allow any pending responses to arrive
     await page.waitForTimeout(1000)

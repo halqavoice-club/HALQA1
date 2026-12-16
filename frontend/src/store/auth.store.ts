@@ -104,6 +104,9 @@ interface AuthState {
   fetchMe: () => Promise<void>
   setUser: (user: User) => void
   setToken: (token: string) => void
+  // F-R1 (deep review): declared so refreshToken()'s get().updateSocketToken(...)
+  // and the store action below are typed on AuthState.
+  updateSocketToken: (token: string) => void
 }
 
 export const useAuthStore = create<AuthState>()(
