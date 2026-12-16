@@ -44,7 +44,7 @@ const nextConfig = {
     ].filter(p => p.hostname),
   },
   env: {
-    NEXT_PUBLIC_API_URL:     process.env.NEXT_PUBLIC_API_URL     || 'http://localhost:5000/api/v1',
+    NEXT_PUBLIC_API_URL:     process.env.NEXT_PUBLIC_API_URL     || '/api/v1',
     NEXT_PUBLIC_SOCKET_URL:  process.env.NEXT_PUBLIC_SOCKET_URL  || 'http://localhost:5000',
     NEXT_PUBLIC_LIVEKIT_URL: process.env.NEXT_PUBLIC_LIVEKIT_URL || '',
   },

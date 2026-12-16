@@ -5,8 +5,6 @@ import { useAuthStore } from '@/store/auth.store'
 
 let socket: Socket | null = null
 let _reconnectTimer: ReturnType<typeof setTimeout> | null = null
-// Guard: prevent concurrent token-refresh calls triggered by rapid connect_error bursts.
-let _isRefreshingForSocket = false
 
 export function getSocket(): Socket | null {
   return socket
@@ -69,18 +67,13 @@ export function initSocket(token: string): Socket {
     if (!isRoutineWsError || process.env.NODE_ENV !== 'development') {
       console.warn('[socket] connection error:', msg)
     }
-    // Proactively refresh the access token when the server rejects it.
-    // This closes the timing gap between token expiry and the next HTTP 401:
-    // instead of waiting for an API call to fail and trigger the interceptor,
-    // we refresh here as soon as the socket reports the rejection reason.
-    // _isRefreshingForSocket prevents rapid-fire connect_error bursts from
-    // calling refreshToken() more than once at a time.
+    // Token errors are handled by the store's single-flight refreshToken().
+    // The auth store owns the single-flight promise; we do not trigger a
+    // separate refresh here to avoid racing the interceptor or the cold-load
+    // refresh already in progress.
     const isTokenError = msg.includes('Token expired') || msg.includes('Invalid token')
-    if (isTokenError && !_isRefreshingForSocket) {
-      _isRefreshingForSocket = true
-      useAuthStore.getState().refreshToken().finally(() => {
-        _isRefreshingForSocket = false
-      })
+    if (isTokenError) {
+      useAuthStore.getState().refreshToken().catch(() => {})
     }
   })
 

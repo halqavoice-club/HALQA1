@@ -9,25 +9,23 @@ export function ClientOnly({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     async function init() {
-      // Rehydrate Zustand store from localStorage on client mount
+      // Restore user/isAuthenticated/mustChangePassword from localStorage
       useAuthStore.persist.rehydrate()
 
-      // After rehydration, silently refresh the access token using the
-      // httpOnly refresh cookie. This restores the in-memory token after
-      // a page reload. We AWAIT this so the token is set before we render
-      // any UI that fires API requests.
-      // (FE-001: access tokens must never be stored in localStorage)
-      const { isAuthenticated, refreshToken, getAccessToken } = useAuthStore.getState()
-      if (isAuthenticated) {
-        try {
-          await refreshToken()
-          // D8-A-01: socket may not have initialized on hard reload (accessToken was null
-          // when Providers' useEffect fired); initialize it now if it doesn't exist yet.
-          if (!getSocket()) {
-            initSocket(getAccessToken()!)
-          }
-        } catch {
-          // If refresh fails the user will be redirected to login inside refreshToken()
+      // Unconditional cold-load refresh: if no memory token exists yet, exchange the
+      // httpOnly refresh cookie for an access token.
+      // F7: skip when a memory token already exists (e.g. same-tab SPA navigation).
+      if (!useAuthStore.getState().getAccessToken()) {
+        await useAuthStore.getState().refreshToken()
+      }
+
+      // Socket init after auth settles
+      const token = useAuthStore.getState().getAccessToken()
+      if (token) {
+        // D8-A-01: socket may not have initialized on hard reload (accessToken was null
+        // when Providers' useEffect fired); initialize it now if it doesn't exist yet.
+        if (!getSocket()) {
+          initSocket(token)
         }
       }
 

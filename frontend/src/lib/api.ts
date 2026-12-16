@@ -3,7 +3,7 @@
 import axios from 'axios'
 
 const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1',
+  baseURL: process.env.NEXT_PUBLIC_API_URL ?? '/api/v1',
   withCredentials: true,
   timeout: 120000,         // 2 min — large audio uploads can be slow on mobile connections
   maxBodyLength: Infinity, // explicitly no cap (axios default is -1 = unlimited, but be explicit)
@@ -13,20 +13,6 @@ const api = axios.create({
   // For FormData requests (file uploads), axios sets 'multipart/form-data; boundary=...'
   // Setting it globally to application/json would break all file uploads.
 })
-
-// ─── Single-flight refresh ────────────────────────────────────────────────────
-// Prevents multiple concurrent 401s from each firing their own /auth/refresh,
-// which causes the "unique constraint on refresh_tokens_token_key" crash.
-let isRefreshing = false
-let refreshQueue: Array<{ resolve: (token: string) => void; reject: (err: any) => void }> = []
-
-function processQueue(error: any, token: string | null = null) {
-  refreshQueue.forEach(({ resolve, reject }) => {
-    if (error) reject(error)
-    else resolve(token!)
-  })
-  refreshQueue = []
-}
 
 // ─── Request interceptor — attach token ──────────────────────────────────────
 // FE-001: Token is read from the auth store's in-memory getter, NOT from
@@ -62,62 +48,46 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
-// ─── Response interceptor — handle 401 with single-flight refresh ─────────────
+// ─── Response interceptor — handle 401 via store single-flight refresh ────────
+// The store's refreshToken() owns the single-flight promise, so concurrent 401s
+// all join the same in-flight refresh rather than each firing their own.
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config
 
     // auth.store.refreshToken() owns the cookie→body retry. If the interceptor
-    // also tried to refresh on a /auth/refresh 401 it would recurse and deadlock
-    // on the isRefreshing flag, leaving the dashboard on a blank spinner.
-    const isRefreshRequest = originalRequest?.url?.includes('/auth/refresh')
-
-    if (error.response?.status === 401 && !originalRequest._retry && !isRefreshRequest) {
+    // also tried to refresh on a /auth/refresh 401 it would recurse.
+    if (
+      error.response?.status === 401 &&
+      !originalRequest._retry &&
+      !originalRequest.url?.includes('/auth/refresh')
+    ) {
       originalRequest._retry = true
 
-      if (isRefreshing) {
-        // Queue this request until the in-flight refresh completes
-        return new Promise((resolve, reject) => {
-          refreshQueue.push({ resolve, reject })
-        }).then((token) => {
-          originalRequest.headers.Authorization = `Bearer ${token}`
-          return api(originalRequest)
-        }).catch((err) => Promise.reject(err))
-      }
-
-      isRefreshing = true
-
-      try {
-        const response = await api.post('/auth/refresh')
-        const { accessToken } = response.data.data
-
-        // FE-001: push new token into memory store, not localStorage
-        if (typeof window !== 'undefined') {
-          try {
-            const { useAuthStore } = require('@/store/auth.store')
-            useAuthStore.getState().setToken(accessToken)
-          } catch {}
-        }
-
-        processQueue(null, accessToken)
-        originalRequest.headers.Authorization = `Bearer ${accessToken}`
-        return api(originalRequest)
-      } catch (refreshError) {
-        processQueue(refreshError, null)
-        if (typeof window !== 'undefined') {
-          try {
-            const { useAuthStore } = require('@/store/auth.store')
-            useAuthStore.getState().logout()
-          } catch {
-            localStorage.removeItem('halqa-auth')
-            window.location.href = '/login'
+      if (typeof window !== 'undefined') {
+        try {
+          const { useAuthStore } = require('@/store/auth.store')
+          const success = await useAuthStore.getState().refreshToken()
+          if (success) {
+            originalRequest.headers.Authorization = `Bearer ${useAuthStore.getState().getAccessToken()}`
+            return api(originalRequest)
           }
+          useAuthStore.getState().logout()
+          return Promise.reject(error)
+        } catch {
+          // Store not yet initialized — fall through to window fallback
         }
-        return Promise.reject(refreshError)
-      } finally {
-        isRefreshing = false
       }
+
+      // Outer-window logout fallback when the store is unavailable
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.removeItem('halqa-auth')
+        } catch {}
+        window.location.href = '/login'
+      }
+      return Promise.reject(error)
     }
 
     return Promise.reject(error)

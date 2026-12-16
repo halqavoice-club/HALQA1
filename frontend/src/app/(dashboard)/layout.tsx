@@ -29,7 +29,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 }
 
 function DashboardContent({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, user, mustChangePassword, fetchMe } = useAuthStore()
+  const { isAuthenticated, user, mustChangePassword, fetchMe, authStatus } = useAuthStore()
   const router = useRouter()
   const pathname = usePathname()
   useRoleAccess()
@@ -79,19 +79,22 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated])
 
+  // Redirect only on explicit 'guest' — never while still initializing.
+  // This prevents a premature redirect before the cold-load refresh has settled.
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (authStatus === 'guest') {
       router.push('/login')
-    } else if (mustChangePassword) {
+    } else if (authStatus === 'authenticated' && mustChangePassword) {
       // Step 8: Admin-created accounts must change their temporary password
       // before accessing any dashboard content.
       router.replace('/change-password')
-    } else {
+    } else if (authStatus === 'authenticated') {
       trackPageView(window.location.pathname, { userId: user?.id })
     }
-  }, [isAuthenticated, mustChangePassword, router, user, trackPageView])
+  }, [authStatus, mustChangePassword, router, user, trackPageView])
 
-  if (!isAuthenticated || !user) {
+  // Show spinner while auth is still initializing or not yet settled
+  if (authStatus === 'initializing' || !isAuthenticated || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-700" />

@@ -22,8 +22,10 @@
 
 import { type APIRequestContext, type BrowserContext, type Page, request as playwrightRequest } from '@playwright/test';
 
-const API_BASE = process.env.API_BASE_URL || 'http://localhost:5000/api/v1';
-const BASE_URL  = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+const API_BASE = process.env.API_BASE_URL
+  ?? (() => { throw new Error('[auth.helper] API_BASE_URL is required — set it in the Playwright env'); })();
+const BASE_URL  = process.env.PLAYWRIGHT_BASE_URL
+  ?? (() => { throw new Error('[auth.helper] PLAYWRIGHT_BASE_URL is required — set it in the Playwright env'); })();
 
 export interface AudioE2EAccount {
   email:    string;

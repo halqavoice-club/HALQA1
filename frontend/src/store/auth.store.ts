@@ -33,6 +33,12 @@ function getQueryClient() {
 //   - XSS CANNOT steal the access token (high impact prevented)
 let _accessTokenMemory: string | null = null;
 
+// ─── Single-flight refresh guard ─────────────────────────────────────────────
+// Prevents concurrent callers from each firing their own /auth/refresh,
+// which causes the "unique constraint on refresh_tokens_token_key" crash
+// and the cookie-rotation race. All callers share the same in-flight promise.
+let _refreshInFlight: Promise<boolean> | null = null;
+
 function getMemoryToken(): string | null {
   return _accessTokenMemory;
 }
@@ -88,11 +94,13 @@ interface AuthState {
   mustChangePassword: boolean
   isLoading: boolean
   isAuthenticated: boolean
+  authStatus: 'initializing' | 'authenticated' | 'guest'
+  // NOT persisted — memory-only initialization state (invariant: never in partialize)
   getAccessToken: () => string | null
   login: (email: string, password: string) => Promise<void>
   googleSignIn: (credential: string) => Promise<{ mustChangePassword: boolean; isNewUser: boolean; user: User }>
   logout: () => Promise<void>
-  refreshToken: () => Promise<void>
+  refreshToken: () => Promise<boolean>
   fetchMe: () => Promise<void>
   setUser: (user: User) => void
   setToken: (token: string) => void
@@ -105,6 +113,7 @@ export const useAuthStore = create<AuthState>()(
       mustChangePassword: false,
       isLoading: false,
       isAuthenticated: false,
+      authStatus: 'initializing',
 
       // Accessor for the in-memory token — used by api.ts interceptor
       getAccessToken: () => getMemoryToken(),
@@ -127,7 +136,7 @@ export const useAuthStore = create<AuthState>()(
           // The httpOnly refreshToken cookie is set by the backend response — no
           // JS-readable copy is kept. The cookie path in refreshToken() is the
           // only valid refresh mechanism.
-          set({ user, isAuthenticated: true, isLoading: false, mustChangePassword })
+          set({ user, isAuthenticated: true, isLoading: false, mustChangePassword, authStatus: 'authenticated' })
         } catch (error: any) {
           set({ isLoading: false })
           throw new Error(error.response?.data?.message || 'Login failed')
@@ -147,7 +156,7 @@ export const useAuthStore = create<AuthState>()(
           setMemoryToken(accessToken)
           // The httpOnly refreshToken cookie is set by the backend response — no
           // JS-readable copy is kept.
-          set({ user, isAuthenticated: true, isLoading: false, mustChangePassword })
+          set({ user, isAuthenticated: true, isLoading: false, mustChangePassword, authStatus: 'authenticated' })
           return { mustChangePassword, isNewUser, user }
         } catch (error: any) {
           set({ isLoading: false })
@@ -163,7 +172,7 @@ export const useAuthStore = create<AuthState>()(
         getQueryClient()?.clear()
         // FE-001: wipe memory token on logout
         setMemoryToken(null)
-        set({ user: null, isAuthenticated: false, mustChangePassword: false })
+        set({ user: null, isAuthenticated: false, mustChangePassword: false, authStatus: 'guest' })
         // FE-R-005: notify other tabs to also log out via BroadcastChannel.
         // BroadcastChannel messages are only received by OTHER tabs/windows,
         // never by the posting tab, so this cannot cause a same-tab loop.
@@ -180,23 +189,38 @@ export const useAuthStore = create<AuthState>()(
       },
 
       refreshToken: async () => {
-        // Cookie-based refresh — the only valid path.
-        // The httpOnly refreshToken cookie is forwarded automatically by the
-        // browser on same-origin requests (or via Next.js rewrite proxy).
-        // If this fails the user must re-authenticate; no JS-readable fallback exists.
-        try {
-          const response = await api.post('/auth/refresh')
-          const { accessToken } = response.data.data
-          // FE-001: new token goes to memory only
-          setMemoryToken(accessToken)
-          // FE-010: keep socket auth token in sync so reconnections use fresh token
-          updateSocketToken(accessToken)
-          return
-        } catch {
-          // Cookie path failed — clear auth (layout's useEffect redirects to /login)
-          setMemoryToken(null)
-          set({ user: null, isAuthenticated: false, isLoading: false })
-        }
+        // Single-flight: all concurrent callers share the same in-flight promise
+        // so only one POST /auth/refresh is ever in flight at a time.
+        if (_refreshInFlight) return _refreshInFlight;
+        _refreshInFlight = (async () => {
+          try {
+            const response = await api.post('/auth/refresh')
+            const { accessToken, user } = response.data.data ?? {}
+            if (!accessToken) {
+              setMemoryToken(null)
+              set({ isAuthenticated: false, user: null, authStatus: 'guest' })
+              return false
+            }
+            // FE-001: new token goes to memory only
+            setMemoryToken(accessToken)
+            // FE-010: keep socket auth token in sync so reconnections use fresh token
+            get().updateSocketToken(accessToken)
+            set({
+              isAuthenticated: true,
+              authStatus: 'authenticated',
+              user: user ?? get().user,
+            })
+            return true
+          } catch {
+            // Cookie path failed — clear auth (layout's useEffect redirects to /login)
+            setMemoryToken(null)
+            set({ isAuthenticated: false, user: null, authStatus: 'guest' })
+            return false
+          } finally {
+            _refreshInFlight = null
+          }
+        })()
+        return _refreshInFlight
       },
 
       fetchMe: async () => {
@@ -214,7 +238,12 @@ export const useAuthStore = create<AuthState>()(
         setMemoryToken(token)
         // FE-010: keep socket auth token in sync
         updateSocketToken(token)
-      }
+        set({ authStatus: 'authenticated' })
+      },
+
+      updateSocketToken: (token: string) => {
+        updateSocketToken(token)
+      },
     }),
     {
       name: 'halqa-auth',
@@ -231,8 +260,9 @@ export const useAuthStore = create<AuthState>()(
       }),
       // FE-001: NEVER include accessToken in persisted state.
       // Only persist user metadata (name, role, avatar) and auth flag.
-      // On page refresh, providers.tsx calls refreshToken() to silently
+      // On page refresh, client-only.tsx calls refreshToken() to silently
       // restore the memory token using the httpOnly refreshToken cookie.
+      // authStatus intentionally excluded — memory-only initialization state (FE-001)
       partialize: (state) => ({
         user: state.user,
         isAuthenticated: state.isAuthenticated,

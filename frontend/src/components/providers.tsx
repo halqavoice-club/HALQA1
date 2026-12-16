@@ -48,8 +48,7 @@ function ThemeManager() {
 }
 
 export function Providers({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, getAccessToken } = useAuthStore()
-  const accessToken = getAccessToken()
+  const { isAuthenticated, authStatus } = useAuthStore()
   // Track whether the socket has been successfully initialised this session
   const socketReadyRef = useRef(false)
 
@@ -90,22 +89,25 @@ export function Providers({ children }: { children: React.ReactNode }) {
   }, [])
 
   useEffect(() => {
-    if (isAuthenticated && accessToken) {
-      initSocket(accessToken)
-      socketReadyRef.current = true
-    } else {
-      disconnectSocket()
-      socketReadyRef.current = false
+    // Gate on both isAuthenticated and authStatus === 'authenticated' so the
+    // socket is never initialised before the cold-load refresh has settled.
+    // Imperative token read avoids a render-time null-token capture window.
+    if (isAuthenticated && authStatus === 'authenticated') {
+      const token = useAuthStore.getState().getAccessToken()
+      if (token) {
+        initSocket(token)
+        socketReadyRef.current = true
+      }
     }
-    // Cleanup only on unmount (logout / app close), NOT on every token refresh.
-    // If accessToken changes while authenticated, updateSocketToken() keeps the
-    // existing socket alive with the new token — no reconnect needed.
+    // Cleanup on unmount and on auth-state transitions
     return () => {
-      disconnectSocket()
-      socketReadyRef.current = false
+      if (socketReadyRef.current) {
+        disconnectSocket()
+        socketReadyRef.current = false
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated]) // ← removed accessToken from deps intentionally
+  }, [isAuthenticated, authStatus])
 
   return (
     <QueryClientProvider client={queryClient}>
