@@ -30,8 +30,17 @@ export default defineConfig({
   /* Forbid test.only in CI */
   forbidOnly: !!process.env.CI,
 
-  /* Per-test timeout — audio analysis windows can run up to 60 s */
-  timeout: process.env.CI ? 120000 : 90000,
+  /* Per-test timeout — AUTH-R7-001: raised from 120 s (CI) / 90 s (local) to 300 s.
+   * Root cause: two-browser auth setup (loginViaBrowser×2 + waitForAuthReady×2) has
+   * a realistic worst-case of 180–200 s and an arithmetic worst-case of 356 s on
+   * Windows under resource contention. The previous 120 s limit caused Worker kills
+   * that bypassed finally blocks, leaving stale DB state and profile directories.
+   * Evidence: Rerun 6 Gate 7B participant login = 43.1 s for one browser; timing
+   * arithmetic from auth.helper.ts source: loginViaBrowser up to 90 s + waitForAuthReady
+   * up to 80 s = 170 s per concurrent pair. The CI conditional is removed because CI
+   * does not run faster for this suite (same live backend, LiveKit, two Chromium procs).
+   * See rerun7-engineering/report.md §2A for full timing analysis. */
+  timeout: 300000,
 
   reporter: process.env.CI ? 'github' : 'html',
 
