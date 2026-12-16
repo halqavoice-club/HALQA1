@@ -41,6 +41,20 @@ test.afterEach(async () => {
 });
 
 test('TA-015 — network disruption recovery: audio resumes within 45 s', async () => {
+  // ── AUTH-R8-002 DIAGNOSTIC INSTRUMENTATION ─────────────────────────────────
+  // Capture console.error, pageerror, and component stack from VoiceRoomErrorBoundary.
+  // Authorized per owner decision AUTH-R8-002 (Phase 6/7 diagnostic).
+  // All captured data written to artifact file. Original test behavior preserved.
+  const diagnosticArtifacts: Array<{
+    type: 'console.error' | 'pageerror';
+    timestamp: string;
+    message: string;
+    args?: string[];
+    stack?: string;
+    location?: { url: string; lineNumber: number; columnNumber: number };
+  }> = [];
+  // ───────────────────────────────────────────────────────────────────────────
+
   const ctx = await request.newContext();
   const hostAcc = getHostAccount();
   const partAcc = getParticipantAccount();
@@ -57,6 +71,43 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
     path.join(FIXTURES_DIR, 'speech-like-participant.wav'), 'flag-permissive');
 
   try {
+    // ── AUTH-R8-002: Attach diagnostic listeners after browser processes launch ──
+    // Capture console.error from both pages (catches VoiceRoomErrorBoundary output).
+    // Capture pageerror events (unhandled JS exceptions).
+    // No token/cookie values are captured — only error messages and stack traces.
+    for (const { label, pg } of [
+      { label: 'host', pg: hostBrowser.page },
+      { label: 'participant', pg: partBrowser.page },
+    ]) {
+      pg.on('console', (msg) => {
+        if (msg.type() === 'error') {
+          const entry: typeof diagnosticArtifacts[0] = {
+            type: 'console.error',
+            timestamp: new Date().toISOString(),
+            message: `[${label}] ${msg.text()}`,
+            location: msg.location() as any,
+          };
+          // Capture string representations of all args (never includes tokens — these are error messages)
+          const argTexts: string[] = [];
+          for (const arg of msg.args()) {
+            arg.jsonValue().then((v: unknown) => {
+              try { argTexts.push(JSON.stringify(v).slice(0, 2000)); } catch {}
+            }).catch(() => {});
+          }
+          setTimeout(() => { if (argTexts.length) entry.args = argTexts; }, 500);
+          diagnosticArtifacts.push(entry);
+        }
+      });
+      pg.on('pageerror', (err: Error) => {
+        diagnosticArtifacts.push({
+          type: 'pageerror',
+          timestamp: new Date().toISOString(),
+          message: `[${label}] ${err.message}`,
+          stack: err.stack,
+        });
+      });
+    }
+    // ── END AUTH-R8-002 instrumentation setup ───────────────────────────────
     // Real browser login: establishes httpOnly refresh cookie so the 401→refresh
     // interceptor can hydrate _accessTokenMemory when the voice room page loads.
     await Promise.all([
@@ -173,6 +224,21 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
     expect(layer2Recovery.pass, 'Post-recovery Layer 2 must pass').toBe(true);
 
   } finally {
+    // ── AUTH-R8-002: Write diagnostic artifact before browser teardown ────────
+    // Wait 600ms for any pending arg.jsonValue() promises to resolve
+    await new Promise<void>(r => setTimeout(r, 600));
+    if (diagnosticArtifacts.length > 0 || true) {
+      // Always write the artifact (even when empty) to prove the listener ran
+      const diagPath = path.join(ARTIFACTS_DIR, 'r8b-diagnostic-console-errors.json');
+      fs.writeFileSync(diagPath, JSON.stringify({
+        capturedAt: new Date().toISOString(),
+        testId: 'TA-015',
+        totalEvents: diagnosticArtifacts.length,
+        events: diagnosticArtifacts,
+      }, null, 2));
+      console.log(`[AUTH-R8-002] Diagnostic artifact written: ${diagPath} (${diagnosticArtifacts.length} events)`);
+    }
+    // ── END AUTH-R8-002 artifact write ────────────────────────────────────────
     const hostCleanup = await closeBrowserProcess(hostBrowser);
     if (hostCleanup.status === 'CLEANUP_FAILED') {
       console.error(`[teardown] CLEANUP_FAILED: ${hostCleanup.path}`);
