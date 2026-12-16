@@ -123,12 +123,28 @@ const SECURITY_HEADERS: Record<string, string> = {
     // font-src: next/font/google self-hosts at build time; no runtime google font requests
     "font-src 'self' data:",
     // connect-src: removed bare https: wildcard; explicit domains only
-    // DEV-ONLY: http://localhost:* added in development for direct backend
-    // API calls (fetch) and Socket.IO polling transport. Uses the configured
-    // BACKEND_URL env var so the port is not hardcoded — allows the test
-    // backend on port 5001 and the dev backend on port 5000 to both work.
+    // DEV-ONLY: localhost origins added in development for direct backend
+    // API calls (fetch) and Socket.IO polling transport. Uses new URL(...).origin
+    // to extract scheme://host:port precisely from BACKEND_URL — the previous
+    // .replace(/\/.*$/, '') regex stripped everything from the first '/' onward,
+    // turning 'http://localhost:5001' into the bare scheme 'http:' which is
+    // overly broad. new URL().origin produces the exact origin string.
+    // Both the default dev origin (http://localhost:5000) and the configured
+    // BACKEND_URL origin are included so the standard dev backend and the
+    // isolated test backend on port 5001 both work without hardcoding ports.
     // Excluded from production.
-    `connect-src 'self' wss: ws:${process.env.NODE_ENV === 'development' ? ` http://localhost:5000 ${(process.env.BACKEND_URL || 'http://localhost:5000').replace(/\/.*$/, '')}` : ''} https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com https://api.alquran.cloud`,
+    (() => {
+      if (process.env.NODE_ENV !== 'development') {
+        return `connect-src 'self' wss: ws: https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com https://api.alquran.cloud`;
+      }
+      const defaultOrigin = 'http://localhost:5000';
+      const backendRaw    = process.env.BACKEND_URL || defaultOrigin;
+      let   backendOrigin = defaultOrigin;
+      try { backendOrigin = new URL(backendRaw).origin; } catch { /* keep default */ }
+      // De-duplicate: only add backendOrigin separately if it differs from default
+      const extraOrigin = backendOrigin !== defaultOrigin ? ` ${backendOrigin}` : '';
+      return `connect-src 'self' wss: ws: ${defaultOrigin}${extraOrigin} https://accounts.google.com/gsi/ https://halqa-web-app-v1rlzxh0.livekit.cloud wss://halqa-web-app-v1rlzxh0.livekit.cloud https://api.aladhan.com https://api.alquran.cloud`;
+    })(),
     "media-src 'self' blob: https:",
     "frame-src 'none' https://accounts.google.com/gsi/",
     // frame-ancestors: ADDED — missing from Report-Only policy
