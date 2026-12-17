@@ -29,6 +29,22 @@ const nextConfig = {
       // the same-origin Next.js server so the production CSP 'self' covers it.
       // Without this rewrite, socket.ts connects directly to NEXT_PUBLIC_SOCKET_URL
       // (http://localhost:5001) which is blocked by connect-src 'self' in production.
+      //
+      // Two entries are required:
+      //   1. Base path (/socket.io, /socket.io/) — covers the initial polling handshake
+      //      GET /socket.io/?EIO=4&transport=polling (no path segment, only query params).
+      //      Next.js compiles :path* as an optional segment but its regex only matches
+      //      when a segment is present; the base path falls through without this entry.
+      //   2. Sub-paths (/socket.io/:path*) — covers all subsequent requests that include
+      //      a session ID or sub-path (e.g. /socket.io/abc123/?...).
+      // Socket.IO requires a trailing slash on the initial handshake
+      // (/socket.io/?EIO=4&transport=polling). Next.js trailing-slash
+      // normalisation redirects /socket.io/ → /socket.io before the rewrite
+      // runs, so the destination must include the trailing slash to restore it.
+      {
+        source: '/socket.io',
+        destination: `${backendUrl}/socket.io/`,
+      },
       {
         source: '/socket.io/:path*',
         destination: `${backendUrl}/socket.io/:path*`,

@@ -166,11 +166,15 @@ export function proxy(request: NextRequest) {
     return response
   }
 
-  // Allow static files and API routes
+  // Allow static files, API routes, and Socket.IO proxy path
+  // /socket.io must be excluded so Next.js rewrites handle it; middleware
+  // calling NextResponse.next() on this path would short-circuit the rewrite
+  // engine and result in a 404 instead of proxying to the backend.
   if (
     pathname.startsWith('/_next') ||
     pathname.startsWith('/api') ||
     pathname.startsWith('/uploads') ||
+    pathname.startsWith('/socket.io') ||
     pathname.includes('.') // static files
   ) {
     return NextResponse.next()
