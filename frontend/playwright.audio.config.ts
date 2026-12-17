@@ -49,8 +49,6 @@ export default defineConfig({
    * See rerun7-engineering/report.md §2A for full timing analysis. */
   timeout: 300000,
 
-  reporter: process.env.CI ? 'github' : 'html',
-
   use: {
     baseURL:     baseUrl,
     trace:       'on-first-retry',

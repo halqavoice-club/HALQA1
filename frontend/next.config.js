@@ -25,6 +25,14 @@ const nextConfig = {
         source: '/uploads/:path*',
         destination: `${backendUrl}/uploads/:path*`,
       },
+      // DR9-F8/F9 fix: proxy Socket.IO polling and upgrade handshake through
+      // the same-origin Next.js server so the production CSP 'self' covers it.
+      // Without this rewrite, socket.ts connects directly to NEXT_PUBLIC_SOCKET_URL
+      // (http://localhost:5001) which is blocked by connect-src 'self' in production.
+      {
+        source: '/socket.io/:path*',
+        destination: `${backendUrl}/socket.io/:path*`,
+      },
     ]
   },
   images: {
