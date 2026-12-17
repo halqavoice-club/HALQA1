@@ -279,8 +279,19 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
         .toBeVisible({ timeout: 45000 }),
     ]);
 
-    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
-    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    // AUTH-R10-001: locator-expect guards before each mic-menu interaction.
+    // Rerun9 forensics (TA-014) showed the host seat can be lost from the client
+    // store between the seat-assert and this click; a raw page.click() timeout
+    // attaches NO aria snapshot to error-context.md, leaving the failure
+    // undiagnosable. An expect(locator).toBeVisible() failure embeds the page
+    // aria snapshot in the error details, so the seat-loss instant becomes
+    // observable on the next occurrence (closes investigation gap F-12).
+    const hostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
+    await expect(hostMicButton).toBeVisible({ timeout: 15000 });
+    await hostMicButton.click();
+    const hostMicToggle = hostBrowser.page.locator('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(hostMicToggle).toBeVisible({ timeout: 10000 });
+    await hostMicToggle.click();
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
       .toBeVisible({ timeout: 15000 });
 
@@ -298,8 +309,12 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
       FLOOR_THRESHOLDS, 3000
     );
 
-    // Participant leaves via Leave button
-    await partBrowser.page.click('button.leave, [aria-label="Leave"], .vc-bar-btn.leave', { timeout: 10000 });
+    // Participant leaves via Leave button.
+    // AUTH-R10-001: expect-first guard so a missing Leave control fails with an
+    // attached aria snapshot instead of a bare page.click() timeout call log.
+    const leaveButton = partBrowser.page.locator('button.leave, [aria-label="Leave"], .vc-bar-btn.leave');
+    await expect(leaveButton).toBeVisible({ timeout: 10000 });
+    await leaveButton.click({ timeout: 10000 });
     // Verify no remote element during leave window (AC-13 zero-element-window)
     await partBrowser.page.waitForTimeout(2000);
     const elementsAfterLeave = await partBrowser.page.locator(
@@ -350,6 +365,16 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
     );
 
   } finally {
+    // AUTH-R10-001: teardown reordered — room end/delete (DB teardown) and the
+    // API-context dispose run BEFORE the browser processes are closed. The
+    // earlier ordering closed the pages first, so any failure-artifact capture
+    // still pending at finalization found the pages already torn down and could
+    // not materialize the TA-014 snapshot evidence. DB teardown semantics are
+    // unchanged (same PATCH /:id/end + DELETE /:id + GET verification, same
+    // cleanup leave via cleanupTrackedSessions afterEach) — only the ordering
+    // of browser close relative to it moved later.
+    await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
+    await ctx.dispose();
     const hostCleanup = await closeBrowserProcess(hostBrowser);
     if (hostCleanup.status === 'CLEANUP_FAILED') {
       console.error(`[teardown] CLEANUP_FAILED: ${hostCleanup.path}`);
@@ -358,7 +383,5 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
     if (partCleanup.status === 'CLEANUP_FAILED') {
       console.error(`[teardown] CLEANUP_FAILED: ${partCleanup.path}`);
     }
-    await deleteRoomAndVerify404(ctx, hostLogin.accessToken, roomId);
-    await ctx.dispose();
   }
 });

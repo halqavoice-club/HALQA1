@@ -27,7 +27,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { validateAllFixtures } from './helpers/fixture-validator';
 import { getHostAccount, getParticipantAccount, loginViaApi, loginViaBrowser, waitForAuthReady } from './helpers/auth.helper';
-import { createRoom, joinRoom, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
+import { createRoom, joinRoom, enableOpenMic, deleteRoomAndVerify404, cleanupTrackedSessions } from './helpers/room.helper';
 import { launchBrowserProcess, closeBrowserProcess } from './helpers/process-lifecycle.helper';
 import { runLayer1Analysis, FLOOR_THRESHOLDS, LAYER3_NOT_COLLECTED } from './helpers/audio-analysis.helper';
 import { verifyPlayback } from './helpers/playback-verify.helper';
@@ -61,6 +61,20 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
 
     const { roomId } = await createRoom(ctx, hostLogin.accessToken);
     // createRoom already created host as active participant — no pre-join needed.
+
+    // AUTH-R10-002 (branch 2): enable Free Stage (open mic) as the room HOST via
+    // the existing endpoint PATCH /voice/:id/open-mic { enabled: true }
+    // (voice.routes.js:372-377 — checkVoiceRole([HOST, MODERATOR]); controller
+    // voice.controller.js:2281-2306 toggleOpenMic persists voice_rooms.isOpenMic).
+    // Branch 1 (isOpenMic in the POST /voice create payload) is unavailable:
+    // createRoom destructures only title/description/privacy/topic/coverEmoji/
+    // maxSpeakers/scheduledAt (voice.controller.js:332-339), so the room would
+    // stay isOpenMic=0 and the participant could never take a stage seat without
+    // host queue approval. With Free Stage ON, a participant's grabMic assigns a
+    // seat directly (voice.controller.js:2541-2633) and the participant bottom
+    // bar renders the 'Take Mic' control (VoiceRoomView.tsx Free-Stage-ON branch),
+    // never 'Go Live' — that label is HOST/MOD-only (VoiceRoomView.tsx:1967).
+    await enableOpenMic(ctx, hostLogin.accessToken, roomId);
 
     const hostBrowser = await launchBrowserProcess(
       path.join(FIXTURES_DIR, 'host-440hz-10s.wav'), 'flag-permissive');
@@ -112,8 +126,13 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
 
       // R6-002: Participant must also take a stage seat before voice-mic-button renders.
       // TA-008 (PARTICIPANT→HOST) requires the participant to publish audio (660 Hz).
-      // Participants join as AUDIENCE (canPublish=false) until they grab a stage seat.
-      await partBrowser.page.getByRole('button', { name: 'Go Live' }).click({ timeout: 15000 });
+      // AUTH-R10-002: with Free Stage ON (enableOpenMic above) and seats free, the
+      // participant control that actually renders is 'Take Mic', not 'Go Live' —
+      // 'Go Live' is the HOST/MOD-only audience branch (VoiceRoomView.tsx:1952-1967);
+      // participants with open mic OFF render 'Raise Hand' (:1969-1998). grabMic on a
+      // Free-Stage-ON room assigns the participant a stage seat atomically
+      // (voice.controller.js:2541-2633), so voice-mic-button then renders for them.
+      await partBrowser.page.getByRole('button', { name: 'Take Mic' }).click({ timeout: 15000 });
       await expect(partBrowser.page.locator('[data-testid="voice-mic-button"]'))
         .toBeVisible({ timeout: 15000 });
 

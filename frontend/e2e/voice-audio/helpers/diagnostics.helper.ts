@@ -1,0 +1,197 @@
+/**
+ * diagnostics.helper.ts — AUTH-R10-001 (suite diagnostics instrumentation)
+ *
+ * Per-page capture attached to EVERY browser/context the audio E2E suite's
+ * helpers launch (launchBrowserProcess / loginViaBrowser temp pages included):
+ *   - console messages at ALL levels (debug/info/warning/error + timestamped
+ *     serialization) — closes rerun9 investigation gap F-11/F-15: every early
+ *     return in enableMic logs console.warn only, which the AUTH-R8-002
+ *     error-level capture could not see.
+ *   - pageerror events (unhandled page exceptions).
+ *   - request/response events filtered to the voice-audio control-plane URL
+ *     patterns /voice/, /livekit-token, /mic-status, /mute — method, status,
+ *     and the parseable response-body fields canPublishAudio, sfuEnforced,
+ *     sfuEnforcementReason (voice.controller.js unmute/mic-status responses).
+ *
+ * Security contract:
+ *   - No Authorization headers, cookie values, or request bodies are recorded.
+ *   - Only the response-body whitelist above is parsed out of response JSON —
+ *     the raw body (which carries LiveKit JWTs on /livekit-token) is never kept.
+ *   - URLs are recorded as pathname only (query strings dropped) and console
+ *     text is scrubbed of Bearer/JWT-looking substrings before serialization.
+ *
+ * Artifacts follow the suite convention (AUDIO_E2E_ARTIFACTS_DIR override with
+ * frontend/e2e/voice-audio/artifacts fallback) and are flushed per browser
+ * process by closeBrowserProcess, so each test yields one JSON artifact per
+ * launched browser (host/participant). No new npm dependencies.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import type { BrowserContext, Page } from '@playwright/test';
+
+const ARTIFACTS_DIR =
+  process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(__dirname, '..', 'artifacts');
+
+// Control-plane URL pathname substrings worth recording for mic-enable triage.
+const URL_PATTERNS = ['/voice', '/livekit-token', '/mic-status', '/mute'];
+
+// Response-body fields recorded when present (whitelist — nothing else is kept).
+const RESPONSE_BODY_FIELDS = ['canPublishAudio', 'sfuEnforced', 'sfuEnforcementReason'] as const;
+
+export type AudioDiagnosticEvent =
+  | { kind: 'console'; ts: string; level: string; text: string; location?: { url?: string; lineNumber?: number; columnNumber?: number } }
+  | { kind: 'pageerror'; ts: string; message: string }
+  | { kind: 'request'; ts: string; method: string; path: string }
+  | { kind: 'response'; ts: string; method: string; path: string; status: number; bodyFields?: Record<string, unknown> };
+
+interface ContextCapture {
+  label:     string;
+  startedAt: number;
+  events:    AudioDiagnosticEvent[];
+}
+
+// WeakMap so captures never block context GC even when a flush is missed.
+const captures = new WeakMap<BrowserContext, ContextCapture>();
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function pathnameOf(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).pathname;
+  } catch {
+    return '[unparseable-url]';
+  }
+}
+
+function urlMatchesPath(pathname: string): boolean {
+  return URL_PATTERNS.some((p) => pathname.includes(p));
+}
+
+/** Strip credentials-looking substrings from any captured free text. */
+function scrub(text: string): string {
+  return text
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [REDACTED]')
+    .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_JWT]');
+}
+
+function pushEvent(context: BrowserContext, event: AudioDiagnosticEvent): void {
+  const capture = captures.get(context);
+  if (capture) capture.events.push(event);
+}
+
+function attachPage(context: BrowserContext, page: Page): void {
+  page.on('console', (msg) => {
+    const loc = msg.location() as { url?: string; lineNumber?: number; columnNumber?: number } | undefined;
+    pushEvent(context, {
+      kind:   'console',
+      ts:     nowIso(),
+      level:  msg.type(),
+      text:   scrub(msg.text()),
+      location: loc
+        ? {
+            url: loc.url ? pathnameOf(loc.url) : undefined,
+            lineNumber: loc.lineNumber,
+            columnNumber: loc.columnNumber,
+          }
+        : undefined,
+    });
+  });
+
+  page.on('pageerror', (err: Error) => {
+    pushEvent(context, {
+      kind:    'pageerror',
+      ts:      nowIso(),
+      message: scrub(err.message),
+    });
+  });
+
+  page.on('request', (req) => {
+    const pathname = pathnameOf(req.url());
+    if (!urlMatchesPath(pathname)) return;
+    pushEvent(context, {
+      kind:   'request',
+      ts:     nowIso(),
+      method: req.method(),
+      path:   pathname,
+    });
+  });
+
+  page.on('response', async (res) => {
+    const pathname = pathnameOf(res.url());
+    if (!urlMatchesPath(pathname)) return;
+    const request = res.request();
+    const event: AudioDiagnosticEvent = {
+      kind:   'response',
+      ts:     nowIso(),
+      method: request.method(),
+      path:   pathname,
+      status: res.status(),
+    };
+    pushEvent(context, event);
+
+    // Parse only the whitelisted diagnostic fields from the response body.
+    // Raw bodies (LiveKit JWTs on /livekit-token) are never retained.
+    try {
+      const body = await res.json();
+      const source = (body?.data ?? body ?? {}) as Record<string, unknown>;
+      const fields: Record<string, unknown> = {};
+      for (const key of RESPONSE_BODY_FIELDS) {
+        if (source[key] !== undefined) fields[key] = source[key];
+      }
+      if (Object.keys(fields).length > 0) {
+        (event as { bodyFields?: Record<string, unknown> }).bodyFields = fields;
+      }
+    } catch {
+      // Non-JSON body (or body already gone) — method/status are still recorded.
+    }
+  });
+}
+
+/**
+ * Attach per-page diagnostics capture to a context. Every page opened inside the
+ * context (including loginViaBrowser's temporary login page) is instrumented.
+ */
+export function attachContextDiagnostics(context: BrowserContext, label: string): void {
+  if (!captures.has(context)) {
+    captures.set(context, { label, startedAt: Date.now(), events: [] });
+    context.on('page', (page) => attachPage(context, page));
+    // Pages that already exist (persistent context's initial page) are attached too.
+    for (const page of context.pages()) attachPage(context, page);
+  }
+}
+
+/**
+ * Persist the captured diagnostics for one browser process as a JSON artifact in
+ * the suite's artifacts directory. Always writes (even when empty) so a rerun can
+ * prove the listeners ran, mirroring the AUTH-R8-002 artifact convention.
+ */
+export async function flushContextDiagnostics(context: BrowserContext): Promise<string | null> {
+  const capture = captures.get(context);
+  if (!capture) return null;
+  try {
+    fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+    const artifactPath = path.join(
+      ARTIFACTS_DIR,
+      `audio-diagnostics-${capture.label}-${capture.startedAt}.json`
+    );
+    fs.writeFileSync(artifactPath, JSON.stringify({
+      capturedAt: new Date().toISOString(),
+      label: capture.label,
+      eventCount: capture.events.length,
+      countsByKind: capture.events.reduce<Record<string, number>>((acc, e) => {
+        acc[e.kind] = (acc[e.kind] ?? 0) + 1;
+        return acc;
+      }, {}),
+      events: capture.events,
+    }, null, 2));
+    console.log(`[AUTH-R10-001] diagnostics artifact written: ${artifactPath} (${capture.events.length} events)`);
+    return artifactPath;
+  } catch (err) {
+    // Diagnostics must never fail or mask a test result.
+    console.warn(`[AUTH-R10-001] diagnostics artifact write failed: ${(err as Error).message}`);
+    return null;
+  }
+}

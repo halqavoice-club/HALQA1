@@ -29,6 +29,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { chromium, type BrowserContext, type Page } from '@playwright/test';
+import { attachContextDiagnostics, flushContextDiagnostics } from './diagnostics.helper';
 
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
@@ -84,6 +85,12 @@ export async function launchBrowserProcess(
 
   const page = await context.newPage();
 
+  // AUTH-R10-001: attach per-page diagnostics capture (console at ALL levels,
+  // pageerror, and /voice|/livekit-token|/mic-status|/mute request/response
+  // events) to every context this helper launches. The label derives from the
+  // per-process fixture so artifacts identify the host/participant browser.
+  attachContextDiagnostics(context, path.basename(fixtureAbsPath).replace(/\.wav$/i, ''));
+
   return { browser: context, context, page, profileDir };
 }
 
@@ -111,6 +118,11 @@ export async function closeBrowserProcess(
   try {
     // Capture PID before closing so the artifact has it even after context teardown.
     const browserPid = (handle.context as any)._browser?._process?.pid ?? 'unknown';
+
+    // AUTH-R10-001: persist the captured diagnostics BEFORE closing the page
+    // and context — after close, the page listeners are gone and any late
+    // console/network events would be lost. Best-effort: never fails a test.
+    await flushContextDiagnostics(handle.context).catch(() => {});
 
     // Close page and context first; give the OS time to release file handles.
     await handle.page.close().catch(() => {});

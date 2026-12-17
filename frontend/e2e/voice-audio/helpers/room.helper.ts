@@ -193,6 +193,39 @@ export async function createRoom(
   );
 }
 
+/**
+ * enableOpenMic — AUTH-R10-002 branch (2)
+ *
+ * Turns Free Stage (open mic) ON for a room via the existing HOST/MOD endpoint
+ * PATCH /voice/:id/open-mic { enabled: true } (voice.routes.js:372-377 guard
+ * checkVoiceRole([HOST, MODERATOR]); controller voice.controller.js:2281-2306
+ * toggleOpenMic persists voice_rooms.isOpenMic and broadcasts voice:open_mic_changed).
+ *
+ * Branch (1) — passing isOpenMic in the POST /voice create payload — is NOT
+ * available: createRoom destructures only title/description/privacy/topic/
+ * coverEmoji/maxSpeakers/scheduledAt (voice.controller.js:332-339), so the
+ * field is never persisted and the room stays isOpenMic=0.
+ *
+ * With Free Stage ON, a non-privileged participant's grabMic skips the
+ * OPEN_MIC_OFF queue branch (voice.controller.js:2541-2633) and assigns a
+ * stage seat atomically, which is what the bidirectional TA-008 leg requires.
+ */
+export async function enableOpenMic(
+  ctx: APIRequestContext,
+  token: string,
+  roomId: string
+): Promise<void> {
+  const res = await ctx.patch(`${API_BASE}/voice/${roomId}/open-mic`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data:    { enabled: true },
+  });
+
+  if (res.status() !== 200 && res.status() !== 201) {
+    const body = await res.text();
+    throw new Error(`[room.helper] enableOpenMic failed: HTTP ${res.status()} — ${body}`);
+  }
+}
+
 export async function joinRoom(
   ctx: APIRequestContext,
   token: string,
