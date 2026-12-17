@@ -91,6 +91,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // Justification: Pure unit tests. All Redis, Prisma, and logger calls are mocked.
   // No DB, no network, no external services.
   'src/tests/voice-sec30-reaction-hardening.test.js',
+  // AUTH-R9-002: getRoomWithParticipants guarded retry + stale-cache fallback — SAFE
+  // Justification: Pure unit tests. Prisma, Redis, storage, sockets, queue
+  // services, LiveKit service, lifecycle service, and logger are all mocked;
+  // only the controller's internal read/retry/fallback control flow executes.
+  // No DB, no network, no external services.
+  'src/tests/voice-room-read-retry.test.js',
   'src/tests/ph19-002-mobile-token-refresh.test.js',
   'src/tests/ph24a-livekit-security.test.js',
   'src/tests/ph24c-voice-concurrency-hardening.test.js',

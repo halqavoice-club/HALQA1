@@ -71,6 +71,24 @@ const STATUS = {
 const ROOM_CACHE_TTL = 60; // seconds (Phase 14: 60s - better for poor networks)
 
 function roomCacheKey(roomId)  { return `voice:room:${roomId}`; }
+// AUTH-R9-002: the exact room query used by getRoomWithParticipants, factored out
+// so the primary attempt and the single retry provably execute an identical read.
+async function fetchRoomWithParticipants(roomId) {
+  return prisma.voiceRoom.findUnique({
+    where: { id: roomId },
+    include: {
+      host: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
+      participants: {
+        where: { isActive: true },
+        include: {
+          user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } }
+        },
+        orderBy: [{ role: 'asc' }, { joinedAt: 'asc' }]
+      },
+      _count: { select: { participants: { where: { isActive: true } } } }
+    }
+  });
+}
 // roomListCacheKey is defined below with full signature (BE-008)
 
 async function getRoomWithParticipants(roomId, opts = {}) {
@@ -86,20 +104,41 @@ async function getRoomWithParticipants(roomId, opts = {}) {
     }
   }
 
-  const room = await prisma.voiceRoom.findUnique({
-    where: { id: roomId },
-    include: {
-      host: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
-      participants: {
-        where: { isActive: true },
-        include: {
-          user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } }
-        },
-        orderBy: [{ role: 'asc' }, { joinedAt: 'asc' }]
-      },
-      _count: { select: { participants: { where: { isActive: true } } } }
+  // AUTH-R9-002: single guarded read with one retry and stale-cache fallback.
+  // Root cause (rerun8/rerun9 evidence): this was the only unguarded Prisma call
+  // on the GET /api/v1/voice/:id path — a transient pool hiccup surfaced as
+  // HTTP 500 via the Prisma P-code mapping in errorHandler and failed the room
+  // load in the audio E2E specs. Stale-cache fallback is the operative defense
+  // (pool_timeout can reach 10 s per utils/prisma.js); the short delay only
+  // covers independent transient errors.
+  let room;
+  try {
+    room = await fetchRoomWithParticipants(roomId);
+  } catch (firstErr) {
+    logger.warn(
+      `[voice] getRoomWithParticipants primary query failed for ${roomId}: ` +
+      `${firstErr.message} — retrying`
+    );
+    try {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      // RETRY-COPY: must stay identical to the primary query above.
+      room = await fetchRoomWithParticipants(roomId);
+    } catch (retryErr) {
+      logger.warn(
+        `[voice] getRoomWithParticipants retry failed for ${roomId}: ` +
+        `${retryErr.message} — checking stale cache`
+      );
+      let stale;
+      try { stale = await getCache(roomCacheKey(roomId)); } catch { /* fall through */ }
+      if (stale) {
+        logger.warn(`[voice] Serving stale cache for room ${roomId} after two DB failures`);
+        return stale;
+      }
+      // No stale cache — re-throw the original error so errorHandler still maps
+      // it to HTTP 500. Auth/privacy checks downstream never run in that case.
+      throw firstErr;
     }
-  });
+  }
 
   // Augment participants with seatNumber via raw SQL
   // (Prisma client may not be regenerated with the new column yet)
@@ -3382,6 +3421,7 @@ async function getStageState(req, res, next) {
 
 // ─── MODULE EXPORTS ──────────────────────────────────────────────────────────
 module.exports = {
+  getRoomWithParticipants,
   listRooms,
   getRoom,
   searchRooms,
