@@ -98,8 +98,14 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
     ]);
 
     // Host enables mic
-    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
-    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    // AUTH-R10-004: expect-guarded mic-menu interactions for the TA-012 leg too
+    // (same pattern as TA-014) so the mic-on failure carries an aria snapshot.
+    const muteHostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
+    await expect(muteHostMicButton).toBeVisible({ timeout: 15000 });
+    await muteHostMicButton.click();
+    const muteHostMicToggle = hostBrowser.page.locator('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(muteHostMicToggle).toBeVisible({ timeout: 10000 });
+    await muteHostMicToggle.click();
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
       .toBeVisible({ timeout: 15000 });
 

@@ -34,16 +34,35 @@ const ARTIFACTS_DIR =
   process.env.AUDIO_E2E_ARTIFACTS_DIR || path.join(__dirname, '..', 'artifacts');
 
 // Control-plane URL pathname substrings worth recording for mic-enable triage.
+// AUTH-R10-003: the '/voice' substring already covers every per-room control
+// endpoint — including POST /:id/join, POST /:id/grab-mic, PATCH /:id/open-mic,
+// and GET /:id/stage-state — so join/grab-mic statuses are captured alongside
+// the mic-enable chain without widening the URL surface.
 const URL_PATTERNS = ['/voice', '/livekit-token', '/mic-status', '/mute'];
 
 // Response-body fields recorded when present (whitelist — nothing else is kept).
-const RESPONSE_BODY_FIELDS = ['canPublishAudio', 'sfuEnforced', 'sfuEnforcementReason'] as const;
+// AUTH-R10-003 additions: 'message', 'reason', 'error', 'code' are the SAFE error
+// fields present in backend error responses ({ success:false, message, code }) —
+// capturing them pins the escaping throw behind a grab-mic 500 or a join failure
+// without ever retaining an Authorization header, cookie, token, query string,
+// or raw body. Authorization headers/cookies/tokens are never recorded anywhere.
+const RESPONSE_BODY_FIELDS = [
+  'canPublishAudio', 'sfuEnforced', 'sfuEnforcementReason',
+  'message', 'reason', 'error', 'code',
+] as const;
+
+// AUTH-R10-003 item 4: console text that marks the mic-enable media-capture
+// failure (NotSupportedError path in useLiveKit enableMic). When observed, a
+// one-shot media-device probe is captured into the same artifact.
+const MEDIA_FAILURE_RE = /NotSupportedError|Failed to enable microphone/i;
 
 export type AudioDiagnosticEvent =
   | { kind: 'console'; ts: string; level: string; text: string; location?: { url?: string; lineNumber?: number; columnNumber?: number } }
   | { kind: 'pageerror'; ts: string; message: string }
   | { kind: 'request'; ts: string; method: string; path: string }
-  | { kind: 'response'; ts: string; method: string; path: string; status: number; bodyFields?: Record<string, unknown> };
+  | { kind: 'response'; ts: string; method: string; path: string; status: number; bodyFields?: Record<string, unknown> }
+  // Labels only — never track data, device descriptors, or stream contents.
+  | { kind: 'mediadevices'; ts: string; ok: boolean; deviceCount?: number; audioInputs?: Array<{ kind: string; label: string }>; errorName?: string; errorMessage?: string };
 
 interface ContextCapture {
   label:     string;
@@ -82,14 +101,48 @@ function pushEvent(context: BrowserContext, event: AudioDiagnosticEvent): void {
   if (capture) capture.events.push(event);
 }
 
+/**
+ * AUTH-R10-003 item 4: probe the browser context's media-device surface at the
+ * moment a mic-enable media failure is observed. Records enumerateDevices()
+ * output reduced to audioinput device LABELS (plus the total device count) so a
+ * later review can see whether a fake audio input exists in that context. Never
+ * records device descriptors, stream/track data, or raw capture payloads.
+ */
+async function captureMediaDeviceLabels(page: Page, context: BrowserContext): Promise<void> {
+  try {
+    const probe = await page.evaluate(async () => {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        return {
+          ok: true,
+          deviceCount: devices.length,
+          audioInputs: devices
+            .filter((d) => d.kind === 'audioinput')
+            .map((d) => ({ kind: d.kind, label: d.label })),
+        };
+      } catch (err) {
+        const e = err as Error;
+        return { ok: false, errorName: e?.name, errorMessage: e?.message };
+      }
+    });
+    pushEvent(context, { kind: 'mediadevices', ts: nowIso(), ...probe } as AudioDiagnosticEvent);
+  } catch {
+    // Page/context already closing — the console evidence alone still stands.
+  }
+}
+
 function attachPage(context: BrowserContext, page: Page): void {
+  // One-shot flag: a single media-device probe per page is sufficient evidence.
+  let mediaProbeDone = false;
+
   page.on('console', (msg) => {
+    const text = msg.text();
     const loc = msg.location() as { url?: string; lineNumber?: number; columnNumber?: number } | undefined;
     pushEvent(context, {
       kind:   'console',
       ts:     nowIso(),
       level:  msg.type(),
-      text:   scrub(msg.text()),
+      text:   scrub(text),
       location: loc
         ? {
             url: loc.url ? pathnameOf(loc.url) : undefined,
@@ -98,6 +151,12 @@ function attachPage(context: BrowserContext, page: Page): void {
           }
         : undefined,
     });
+    // AUTH-R10-003: on the mic-enable NotSupportedError warn, capture the
+    // context's audioinput device labels into the same diagnostics artifact.
+    if (!mediaProbeDone && MEDIA_FAILURE_RE.test(text)) {
+      mediaProbeDone = true;
+      void captureMediaDeviceLabels(page, context);
+    }
   });
 
   page.on('pageerror', (err: Error) => {

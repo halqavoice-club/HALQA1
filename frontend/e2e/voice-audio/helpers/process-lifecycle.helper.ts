@@ -76,6 +76,16 @@ export async function launchBrowserProcess(
 ): Promise<BrowserHandle> {
   const { args, profileDir } = buildArgs(fixtureAbsPath, group);
 
+  // AUTH-R10-003 launch-path audit (recorded, no behavioral change needed):
+  // every voice-room-loading browser in this suite is launched through THIS
+  // function — the bidirectional/autoplay/mute-rejoin/network/sfu/turn/output
+  // specs all call launchBrowserProcess, which carries both
+  // --use-fake-device-for-media-stream and the per-process
+  // --use-file-for-fake-audio-capture fixture flag, plus the launch-context
+  // microphone permission grant below (the same profile the passing SFU/host
+  // legs use). The auth-restoration acceptance spec's independent
+  // chromium.launch/browser.newContext paths never enable a mic and were
+  // brought up to the same flags/permissions in that spec directly.
   const context = await chromium.launchPersistentContext(profileDir, {
     args,
     ignoreDefaultArgs: ['--mute-audio'],

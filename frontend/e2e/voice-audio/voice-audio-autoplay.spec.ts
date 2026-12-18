@@ -84,13 +84,22 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
     // R6-002: Host must take a stage seat before voice-mic-button renders.
     // createRoom creates host with seatNumber=NULL; iCanSpeak=false until seat is taken.
     // Click the "Go Live" control.
-    await hostBrowser.page.getByRole('button', { name: 'Go Live' }).click({ timeout: 15000 });
+    // AUTH-R10-004 (2): expect-guarded host staging steps so a missing control
+    // fails with an attached aria snapshot (same pattern as the bidirectional
+    // spec and the TA-014 leg) instead of a bare click/locator call log.
+    const hostGoLive = hostBrowser.page.getByRole('button', { name: 'Go Live' });
+    await expect(hostGoLive).toBeVisible({ timeout: 15000 });
+    await hostGoLive.click({ timeout: 15000 });
     // Wait for voice-mic-button to appear (seatNumber is now assigned by backend)
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
       .toBeVisible({ timeout: 15000 });
 
-    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
-    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    const autoplayHostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
+    await expect(autoplayHostMicButton).toBeVisible({ timeout: 15000 });
+    await autoplayHostMicButton.click();
+    const autoplayHostMicToggle = hostBrowser.page.locator('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(autoplayHostMicToggle).toBeVisible({ timeout: 10000 });
+    await autoplayHostMicToggle.click();
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
       .toBeVisible({ timeout: 15000 });
 

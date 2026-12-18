@@ -108,13 +108,20 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
       // R6-002: Host must take a stage seat before voice-mic-button renders.
       // createRoom creates host with seatNumber=NULL; iCanSpeak=false until seat is taken.
       // Click the "Go Live" control.
-      await hostBrowser.page.getByRole('button', { name: 'Go Live' }).click({ timeout: 15000 });
+      // AUTH-R10-004: expect-guard before clicking so a disappearance fails with an
+      // attached aria snapshot instead of a bare locator-click call log.
+      const hostGoLive = hostBrowser.page.getByRole('button', { name: 'Go Live' });
+      await expect(hostGoLive).toBeVisible({ timeout: 15000 });
+      await hostGoLive.click({ timeout: 15000 });
       // Wait for voice-mic-button to appear (seatNumber is now assigned by backend)
       await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
         .toBeVisible({ timeout: 15000 });
 
       // Participant has no active record → join button renders enabled.
-      await partBrowser.page.click('[data-testid="voice-join-button"]', { timeout: 30000 });
+      // AUTH-R10-004: expect-guard before the raw join click (snapshot on failure).
+      const partJoinButton = partBrowser.page.locator('[data-testid="voice-join-button"]');
+      await expect(partJoinButton).toBeVisible({ timeout: 30000 });
+      await partJoinButton.click({ timeout: 30000 });
 
       // Wait for connected state
       await Promise.all([
@@ -132,8 +139,20 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
       // participants with open mic OFF render 'Raise Hand' (:1969-1998). grabMic on a
       // Free-Stage-ON room assigns the participant a stage seat atomically
       // (voice.controller.js:2541-2633), so voice-mic-button then renders for them.
-      await partBrowser.page.getByRole('button', { name: 'Take Mic' }).click({ timeout: 15000 });
+      // AUTH-R10-004: expect-guard before the participant 'Take Mic' click.
+      const partTakeMic = partBrowser.page.getByRole('button', { name: 'Take Mic' });
+      await expect(partTakeMic).toBeVisible({ timeout: 15000 });
+      await partTakeMic.click({ timeout: 15000 });
       await expect(partBrowser.page.locator('[data-testid="voice-mic-button"]'))
+        .toBeVisible({ timeout: 15000 });
+
+      // AUTH-R10-004 (1): mid-test host-seat persistence assertion. Rerun9/R10
+      // forensics show the composite host losing its seat/control roughly 30 s
+      // after join, between this staging point and the mic-enable/audio-analysis
+      // steps below. Asserting the host mic button (seat-bearing control) is
+      // STILL attached here makes any recurrence fail at this exact step with an
+      // aria snapshot, instead of silently nulling later interactions.
+      await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
         .toBeVisible({ timeout: 15000 });
 
       // TA-001 (AC-01): HOST microphone capture and publication
@@ -142,8 +161,15 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
       // Verified at lines 138/162: layer1Host2Part.pass and layer1Host2Part.marginDb — confirms host 440 Hz signal is decoded by participant
 
       // TA-001/TA-002: Enable HOST mic
-      await hostBrowser.page.click('[data-testid="voice-mic-button"]');
-      await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+      // AUTH-R10-004: expect-guarded mic-menu interactions (same pattern as the
+      // TA-014 leg in voice-audio-mute-rejoin.spec.ts) so a host seat/control
+      // loss attaches an aria snapshot rather than a raw page.click() call log.
+      const hostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
+      await expect(hostMicButton).toBeVisible({ timeout: 15000 });
+      await hostMicButton.click();
+      const hostMicToggle = hostBrowser.page.locator('[data-testid="voice-mic-menu-toggle-mic"]');
+      await expect(hostMicToggle).toBeVisible({ timeout: 10000 });
+      await hostMicToggle.click();
       await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
         .toBeVisible({ timeout: 15000 });
 
@@ -188,8 +214,13 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
 
       // TA-008: PARTICIPANT→HOST (participant enables mic via stage flow)
       // For this test: participant enables mic through the UI mic button
-      await partBrowser.page.click('[data-testid="voice-mic-button"]');
-      await partBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+      // AUTH-R10-004: same expect-guard pattern on the participant leg.
+      const partMicButton = partBrowser.page.locator('[data-testid="voice-mic-button"]');
+      await expect(partMicButton).toBeVisible({ timeout: 15000 });
+      await partMicButton.click();
+      const partMicToggle = partBrowser.page.locator('[data-testid="voice-mic-menu-toggle-mic"]');
+      await expect(partMicToggle).toBeVisible({ timeout: 10000 });
+      await partMicToggle.click();
       await expect(partBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
         .toBeVisible({ timeout: 15000 });
 

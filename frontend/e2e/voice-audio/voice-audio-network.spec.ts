@@ -151,8 +151,14 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
     ]);
 
     // Host enables mic
-    await hostBrowser.page.click('[data-testid="voice-mic-button"]');
-    await hostBrowser.page.click('[data-testid="voice-mic-menu-toggle-mic"]');
+    // AUTH-R10-004: expect-guarded mic-menu interactions (TA-015 mic-on leg of
+    // the trio) so a seat/control loss or mic-on failure attaches an aria snapshot.
+    const networkHostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
+    await expect(networkHostMicButton).toBeVisible({ timeout: 15000 });
+    await networkHostMicButton.click();
+    const networkHostMicToggle = hostBrowser.page.locator('[data-testid="voice-mic-menu-toggle-mic"]');
+    await expect(networkHostMicToggle).toBeVisible({ timeout: 10000 });
+    await networkHostMicToggle.click();
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"][data-mic-state="on"]'))
       .toBeVisible({ timeout: 15000 });
 
