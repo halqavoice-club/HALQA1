@@ -161,6 +161,13 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
       // Verified at lines 138/162: layer1Host2Part.pass and layer1Host2Part.marginDb — confirms host 440 Hz signal is decoded by participant
 
       // TA-001/TA-002: Enable HOST mic
+      // AUTH-R11-001 (connect gating, Mechanism B): require the host's LiveKit
+      // room connect to be LIVE immediately before the mic-menu interaction —
+      // enableMic's connected-state pre-check aborts with "Room not connected"
+      // whenever the enable lands before connect completes. Additive guard on
+      // the suite's existing conn-state badge with the suite's 45 s room budget.
+      await expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 });
       // AUTH-R10-004: expect-guarded mic-menu interactions (same pattern as the
       // TA-014 leg in voice-audio-mute-rejoin.spec.ts) so a host seat/control
       // loss attaches an aria snapshot rather than a raw page.click() call log.
@@ -214,6 +221,11 @@ test.describe('Bidirectional audio — HOST↔PARTICIPANT', () => {
 
       // TA-008: PARTICIPANT→HOST (participant enables mic via stage flow)
       // For this test: participant enables mic through the UI mic button
+      // AUTH-R11-001 (connect gating, Mechanism B): same connect gate on the
+      // participant leg — enableMic's connected-state pre-check must not be
+      // reachable before the participant's LiveKit connect completes.
+      await expect(partBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+        .toBeVisible({ timeout: 45000 });
       // AUTH-R10-004: same expect-guard pattern on the participant leg.
       const partMicButton = partBrowser.page.locator('[data-testid="voice-mic-button"]');
       await expect(partMicButton).toBeVisible({ timeout: 15000 });

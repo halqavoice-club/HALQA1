@@ -94,6 +94,15 @@ test('TA-011 — autoplay-blocked banner appears then Enable Audio gesture unloc
     await expect(hostBrowser.page.locator('[data-testid="voice-mic-button"]'))
       .toBeVisible({ timeout: 15000 });
 
+    // AUTH-R11-001 (connect gating, Mechanism B): the host's LiveKit room
+    // connect must be LIVE before the first mic-menu interaction — enableMic's
+    // connected-state pre-check aborted with "Room not connected" in the TA-011
+    // locus while the bare voice-connected badge (any conn state) was visible.
+    // Gate on the same conn-state badge the suite already uses, same 45 s room
+    // wait budget as the join/connected expects above.
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+      .toBeVisible({ timeout: 45000 });
+
     const autoplayHostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
     await expect(autoplayHostMicButton).toBeVisible({ timeout: 15000 });
     await autoplayHostMicButton.click();

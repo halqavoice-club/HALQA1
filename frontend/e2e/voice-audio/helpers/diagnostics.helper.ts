@@ -59,8 +59,17 @@ const RESPONSE_BODY_FIELDS = [
 // probe is captured into the same artifact.
 const MEDIA_FAILURE_RE = /NotSupportedError|enable microphone/i;
 
+// AUTH-R11-001 item 1: console warn/error text classes that mark a mic/LiveKit
+// failure path whose THROW SITE must be visible from the artifact alone. Both
+// observed mic-on classes are covered — useLiveKit's setMicrophoneEnabled
+// failure warn ("Failed to enable microphone" + NotSupportedError/NotAllowedError)
+// and its connected-state pre-check warn ("Cannot enable microphone:
+// Room not connected", the TA-011 Mechanism B locus).
+const STACK_CAPTURE_RE =
+  /Failed to enable microphone|Cannot enable microphone|NotSupportedError|NotAllowedError|Room not connected/i;
+
 export type AudioDiagnosticEvent =
-  | { kind: 'console'; ts: string; level: string; text: string; location?: { url?: string; lineNumber?: number; columnNumber?: number } }
+  | { kind: 'console'; ts: string; level: string; text: string; stack?: string; location?: { url?: string; lineNumber?: number; columnNumber?: number } }
   | { kind: 'pageerror'; ts: string; message: string }
   | { kind: 'request'; ts: string; method: string; path: string }
   | { kind: 'response'; ts: string; method: string; path: string; status: number; bodyFields?: Record<string, unknown> }
@@ -90,6 +99,59 @@ function pathnameOf(rawUrl: string): string {
 
 function urlMatchesPath(pathname: string): boolean {
   return URL_PATTERNS.some((p) => pathname.includes(p));
+}
+
+/**
+ * AUTH-R11-001 item 1: reduce a serialized error stack to file:line entries
+ * only. Each stack frame line keeps just its script location reduced to the
+ * last two path segments plus the line number — query strings, origins, full
+ * local paths, and function-name free text are dropped, so no env value,
+ * token, or credential-looking substring can ride along inside a frame line.
+ */
+function scrubStack(stack: string): string {
+  const lines: string[] = [];
+  for (const rawLine of stack.split('\n')) {
+    // Frame lines look like "  at fn (https://host/_next/static/chunks/x.js:1:2345)".
+    const m = rawLine.match(/([^\s()]+):(\d+):(\d+)\)?\s*$/);
+    if (!m) continue; // header/function-only lines carry no file:line evidence
+    const filePart = m[1].split('?')[0]; // defense-in-depth query strip
+    const segments = filePart.split('/').filter(Boolean);
+    const file = segments.length >= 2
+      ? `${segments[segments.length - 2]}/${segments[segments.length - 1]}`
+      : segments[0] ?? filePart;
+    lines.push(`${file}:${m[2]}`);
+  }
+  return scrub(lines.join('\n'));
+}
+
+/**
+ * AUTH-R11-001 item 1: serialize the error objects behind a mic/LiveKit
+ * failure console message into a scrubbed stack, attached to the already
+ * recorded console event. Console args are page-side JSHandles; evaluating
+ * each handle in page context reads `error.stack` without ever retaining the
+ * object itself. Best-effort — stack capture must never fail or mask a test.
+ */
+async function attachConsoleStack(
+  event: AudioDiagnosticEvent,
+  msg: { args(): Array<{ evaluate(fn: (obj: unknown) => unknown): Promise<unknown> }> }
+): Promise<void> {
+  try {
+    const stacks: string[] = [];
+    for (const arg of msg.args()) {
+      let stack: unknown;
+      try {
+        stack = await arg.evaluate((obj: unknown) =>
+          obj instanceof Error ? (obj.stack ?? `${obj.name}: ${obj.message}`) : undefined);
+      } catch {
+        continue; // handle already disposed (page navigating/closing)
+      }
+      if (typeof stack === 'string' && stack.trim().length > 0) stacks.push(stack);
+    }
+    const scrubbed = scrubStack(stacks.join('\n'));
+    if (scrubbed) (event as { stack?: string }).stack = scrubbed;
+  } catch {
+    // Never let diagnostics capture alter the test outcome.
+  }
 }
 
 /** Strip credentials-looking substrings from any captured free text. */
@@ -148,7 +210,7 @@ function attachPage(context: BrowserContext, page: Page): void {
   page.on('console', (msg) => {
     const text = msg.text();
     const loc = msg.location() as { url?: string; lineNumber?: number; columnNumber?: number } | undefined;
-    pushEvent(context, {
+    const event: AudioDiagnosticEvent = {
       kind:   'console',
       ts:     nowIso(),
       level:  msg.type(),
@@ -160,7 +222,18 @@ function attachPage(context: BrowserContext, page: Page): void {
             columnNumber: loc.columnNumber,
           }
         : undefined,
-    });
+    };
+    pushEvent(context, event);
+    // AUTH-R11-001 item 1: warn/error entries on a mic/LiveKit failure path
+    // additionally carry the serialized, scrubbed error stack so the throw
+    // site of Mechanism A's NotSupportedError (getUserMedia vs SDK publish vs
+    // permission) is visible from the artifact alone.
+    if (
+      (msg.type() === 'warning' || msg.type() === 'error') &&
+      STACK_CAPTURE_RE.test(text)
+    ) {
+      void attachConsoleStack(event, msg);
+    }
     // AUTH-R10-003: on the mic-enable NotSupportedError warn, capture the
     // context's audioinput device labels into the same diagnostics artifact.
     if (!mediaProbeDone && MEDIA_FAILURE_RE.test(text)) {

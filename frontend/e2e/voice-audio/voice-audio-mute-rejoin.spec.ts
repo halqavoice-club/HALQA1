@@ -98,6 +98,13 @@ test('TA-012 — mute silences remote audio; unmute restores it', async () => {
     ]);
 
     // Host enables mic
+    // AUTH-R11-001 (connect gating, Mechanism B): require the host's LiveKit
+    // room connect to be LIVE immediately before the mic-menu interaction —
+    // the TA-011 locus aborted in enableMic's connected-state pre-check while
+    // the bare voice-connected badge (any conn state) was already visible.
+    // Additive guard; every existing assertion below is unchanged.
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+      .toBeVisible({ timeout: 45000 });
     // AUTH-R10-004: expect-guarded mic-menu interactions for the TA-012 leg too
     // (same pattern as TA-014) so the mic-on failure carries an aria snapshot.
     const muteHostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
@@ -285,6 +292,13 @@ test('TA-014 — leave and rejoin restores remote audio', async () => {
         .toBeVisible({ timeout: 45000 }),
     ]);
 
+    // AUTH-R11-001 (connect gating, Mechanism B): require the host's LiveKit
+    // room connect to be LIVE immediately before the mic-menu interaction —
+    // the mic-on trio aborts inside enableMic whenever the connected-state
+    // pre-check fires ("Room not connected"), which must not be reachable
+    // before connect. Additive guard; every existing assertion below stands.
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+      .toBeVisible({ timeout: 45000 });
     // AUTH-R10-001: locator-expect guards before each mic-menu interaction.
     // Rerun9 forensics (TA-014) showed the host seat can be lost from the client
     // store between the seat-assert and this click; a raw page.click() timeout
