@@ -51,10 +51,13 @@ const RESPONSE_BODY_FIELDS = [
   'message', 'reason', 'error', 'code',
 ] as const;
 
-// AUTH-R10-003 item 4: console text that marks the mic-enable media-capture
-// failure (NotSupportedError path in useLiveKit enableMic). When observed, a
-// one-shot media-device probe is captured into the same artifact.
-const MEDIA_FAILURE_RE = /NotSupportedError|Failed to enable microphone/i;
+// AUTH-R10-003 item 4 (+ review remediation): console text that marks a
+// mic-enable failure — BOTH observed classes: the NotSupportedError throw from
+// setMicrophoneEnabled ("NotSupportedError"/"Failed to enable microphone") and
+// useLiveKit's connected-state pre-check warn ("Cannot enable microphone:
+// Room not connected", the TA-011 locus). When observed, a one-shot media-device
+// probe is captured into the same artifact.
+const MEDIA_FAILURE_RE = /NotSupportedError|enable microphone/i;
 
 export type AudioDiagnosticEvent =
   | { kind: 'console'; ts: string; level: string; text: string; location?: { url?: string; lineNumber?: number; columnNumber?: number } }
@@ -125,6 +128,13 @@ async function captureMediaDeviceLabels(page: Page, context: BrowserContext): Pr
         return { ok: false, errorName: e?.name, errorMessage: e?.message };
       }
     });
+    // Review remediation: the probe's free-text error fields pass through the
+    // same scrubber as console/pageerror text, keeping the credential-scrubbing
+    // invariant uniform across every captured field.
+    if (probe && probe.ok === false) {
+      probe.errorName = probe.errorName !== undefined ? scrub(String(probe.errorName)) : undefined;
+      probe.errorMessage = probe.errorMessage !== undefined ? scrub(String(probe.errorMessage)) : undefined;
+    }
     pushEvent(context, { kind: 'mediadevices', ts: nowIso(), ...probe } as AudioDiagnosticEvent);
   } catch {
     // Page/context already closing — the console evidence alone still stands.

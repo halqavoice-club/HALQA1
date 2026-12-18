@@ -21,14 +21,20 @@ const API_BASE = process.env.API_BASE_URL
 const TEST_ROOM_ID = process.env.AUDIO_E2E_ROOM_ID || ''
 
 // ─── AUTH-R10-003: voice-room-capable launch profile parity ─────────────────
-// Every launch path below that can ever load a /voice-club/:roomId page now
-// carries the same fake-media flags and microphone permission grant as the
-// audio specs' launchBrowserProcess (process-lifecycle.helper.ts):
+// Every launch path below that can ever load a /voice-club/:roomId page carries
+// the same fake-media flags and microphone permission grant as the audio specs'
+// launchBrowserProcess (process-lifecycle.helper.ts):
 //   --use-fake-device-for-media-stream
 //   --use-file-for-fake-audio-capture=<host fixture>
-// plus a context-level permissions: ['microphone'] grant. No previously present
-// flag or permission is removed — these additions only strengthen parity so a
-// room page opened by any acceptance context behaves like the mic-capable legs.
+// plus a context-level permissions: ['microphone'] grant. The four room-navigating
+// scenarios (S3, S4, S5a, and the F5 socket-metadata test) each launch their own
+// Chromium process with VOICE_ROOM_MEDIA_ARGS instead of taking a context from
+// the shared Playwright browser fixture — that fixture's process carries no
+// fake-media launch args, so a context carved from it would only ever have the
+// microphone permission and would hit the real default capture device. S5c/S6
+// use the same standalone launch for symmetry. S1/S2/S5b never load a room
+// page and are intentionally untouched. No previously present flag or permission
+// is removed anywhere.
 const FIXTURES_DIR = path.join(__dirname, 'fixtures')
 const HOST_FIXTURE = path.join(FIXTURES_DIR, 'host-440hz-10s.wav')
 const VOICE_ROOM_MEDIA_ARGS = [
@@ -166,10 +172,13 @@ test('S2: cross-page login then goto /feed → shell visible within 45s, no 401 
 })
 
 // ─── Scenario 3: Full navigation to voice room ───────────────────────────────
-test('S3: full navigation to /voice-club/:roomId → room loads, join clickable, Authorization header present', async ({ browser }) => {
+test('S3: full navigation to /voice-club/:roomId → room loads, join clickable, Authorization header present', async () => {
   test.skip(!TEST_ROOM_ID, 'AUDIO_E2E_ROOM_ID not set — skipping voice room navigation test')
 
-  const context = await browser.newContext(MIC_PERMISSIONS)
+  // AUTH-R10-003 remediation: standalone launch with the full fake-media profile
+  // (the shared browser fixture's process has no fake-media launch args).
+  const browserInstance = await chromium.launch({ args: VOICE_ROOM_MEDIA_ARGS })
+  const context = await browserInstance.newContext(MIC_PERMISSIONS)
   const page = await context.newPage()
 
   try {
@@ -226,14 +235,17 @@ test('S3: full navigation to /voice-club/:roomId → room loads, join clickable,
     expect(socketReady, 'socket.io connection (200 handshake or 101 upgrade) within 10s of room load').toBe(true)
   } finally {
     await context.close()
+    await browserInstance.close()
   }
 })
 
 // ─── Scenario 4: Browser refresh on room URL ─────────────────────────────────
-test('S4: browser refresh on room URL → rejoins without /login, one refresh round-trip', async ({ browser }) => {
+test('S4: browser refresh on room URL → rejoins without /login, one refresh round-trip', async () => {
   test.skip(!TEST_ROOM_ID, 'AUDIO_E2E_ROOM_ID not set — skipping')
 
-  const context = await browser.newContext(MIC_PERMISSIONS)
+  // AUTH-R10-003 remediation: standalone launch with the full fake-media profile.
+  const browserInstance = await chromium.launch({ args: VOICE_ROOM_MEDIA_ARGS })
+  const context = await browserInstance.newContext(MIC_PERMISSIONS)
   const page = await context.newPage()
 
   try {
@@ -272,16 +284,19 @@ test('S4: browser refresh on room URL → rejoins without /login, one refresh ro
     expect(refreshCount).toBe(1)
   } finally {
     await context.close()
+    await browserInstance.close()
   }
 })
 
 // ─── Scenario 5: Direct room link across independent Chromium contexts ────────
 
 // 5a: cookie-without-flag (login, clear localStorage, reload direct link)
-test('S5a: cookie present but localStorage cleared → session restored via cookie', async ({ browser }) => {
+test('S5a: cookie present but localStorage cleared → session restored via cookie', async () => {
   test.skip(!TEST_ROOM_ID, 'AUDIO_E2E_ROOM_ID not set — skipping')
 
-  const context = await browser.newContext(MIC_PERMISSIONS)
+  // AUTH-R10-003 remediation: standalone launch with the full fake-media profile.
+  const browserInstance = await chromium.launch({ args: VOICE_ROOM_MEDIA_ARGS })
+  const context = await browserInstance.newContext(MIC_PERMISSIONS)
   const page = await context.newPage()
 
   try {
@@ -304,6 +319,7 @@ test('S5a: cookie present but localStorage cleared → session restored via cook
     expect(page.url()).not.toMatch(/\/login/)
   } finally {
     await context.close()
+    await browserInstance.close()
   }
 })
 
@@ -454,10 +470,12 @@ test('S6 (F2): no cookie + empty storage → server-side 3xx to /login, ZERO /au
 })
 
 // ─── AUTH-R8-A2-002 socket metadata + readiness (F5, standalone) ─────────────
-test('AUTH-R8-A2-002 F5: socket.io metadata captured and connection succeeds within 10s', async ({ browser }) => {
+test('AUTH-R8-A2-002 F5: socket.io metadata captured and connection succeeds within 10s', async () => {
   test.skip(!TEST_ROOM_ID, 'AUDIO_E2E_ROOM_ID not set — skipping socket metadata test')
 
-  const context = await browser.newContext(MIC_PERMISSIONS)
+  // AUTH-R10-003 remediation: standalone launch with the full fake-media profile.
+  const browserInstance = await chromium.launch({ args: VOICE_ROOM_MEDIA_ARGS })
+  const context = await browserInstance.newContext(MIC_PERMISSIONS)
   const page = await context.newPage()
 
   try {
@@ -500,5 +518,6 @@ test('AUTH-R8-A2-002 F5: socket.io metadata captured and connection succeeds wit
     }
   } finally {
     await context.close()
+    await browserInstance.close()
   }
 })
