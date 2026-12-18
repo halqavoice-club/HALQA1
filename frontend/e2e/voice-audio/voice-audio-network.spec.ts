@@ -150,7 +150,18 @@ test('TA-015 — network disruption recovery: audio resumes within 45 s', async 
         .toBeVisible({ timeout: 45000 }),
     ]);
 
+    // AUTH-R11-001 connect gate: standalone host conn-state guard before mic-menu
+    // interaction (additive; mirrors the pattern in autoplay/bidirectional/mute-rejoin
+    // so Mechanism B 'Room not connected' cannot fire before connect on this leg too).
+    await expect(hostBrowser.page.locator('[data-testid="voice-connected"][data-conn-state="live"]'))
+      .toBeVisible({ timeout: 45000 });
+
     // Host enables mic
+    // AUTH-R11-001 (connect gating, Mechanism B): require the host's LiveKit
+    // room connect to be LIVE immediately before the mic-menu interaction —
+    // enableMic's connected-state pre-check aborts with "Room not connected"
+    // whenever the enable lands before connect completes. Additive guard on
+    // the suite's existing conn-state badge with the suite's 45 s room budget.
     // AUTH-R10-004: expect-guarded mic-menu interactions (TA-015 mic-on leg of
     // the trio) so a seat/control loss or mic-on failure attaches an aria snapshot.
     const networkHostMicButton = hostBrowser.page.locator('[data-testid="voice-mic-button"]');
