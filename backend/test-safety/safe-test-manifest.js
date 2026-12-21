@@ -429,6 +429,28 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // even when Redis dequeue fails.
   // No real DB, no network, no external services.
   'src/tests/voice-cancelhand-atomicity.test.js',
+  // PHASE 6 — XSS remediation unit tests (scope §1.1 entry 8): sendMessage
+  // 422 validation rejections plus empty-whitelist sanitization/preservation,
+  // fully mocked Prisma/Redis/sockets. No DB, no network.
+  'src/tests/voice-xss-sanitization.test.js',
+  // PHASE 6 — queue limiter unit tests (scope §1.1 entry 9): queueRateLimiter
+  // config/shared-budget/Retry-After/window-reset/fail-closed contracts against
+  // EVAL-branch mocks. No real Redis, no DB, no network.
+  'src/tests/voice-queue-ratelimit.test.js',
+  // PHASE 6 — microphone authorization unit tests (scope §1.1 entry 10;
+  // MIC-I identifiers retired): kicked/banned seat blocking, mute seat
+  // retention, and LiveKit token canPublish gating. Mocked — verifies
+  // existing production behavior; no production change.
+  'src/tests/voice-mic-auth.test.js',
+  // PHASE 6 — voice message regression tests (scope §1.1 entry 11): room
+  // lifecycle/participant gates, persistence, and voice:message broadcast.
+  'src/tests/regression/voice-message-regression.test.js',
+  // PHASE 6 — voice queue regression tests (scope §1.1 entry 12): raise/cancel
+  // DB-first ordering and HOST/MODERATOR approve gates.
+  'src/tests/regression/voice-queue-regression.test.js',
+  // PHASE 6 — voice mute regression tests (scope §1.1 entry 13): HOST mute
+  // protection, moderator-mute writes, moderator-mute self-unmute block.
+  'src/tests/regression/voice-mute-regression.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
@@ -506,6 +528,14 @@ const DESTRUCTIVE_TESTS = Object.freeze([
   'src/tests/integration/redis-integration.integration.test.js',
   'src/tests/integration/socketio-integration.integration.test.js',
   'src/tests/integration/bullmq-integration.integration.test.js',
+  // PHASE 6 — Voice sendMessage sanitization integration tests (scope §1.1
+  // entry 14): require DATABASE_URL + MySQL + Redis via app.startServer();
+  // self-skip without DATABASE_URL per the established destructive pattern.
+  'src/tests/integration/voice-xss-sanitization.integration.test.js',
+  // PHASE 6 — Voice queue raise/cancel rate-limit integration tests (scope
+  // §1.1 entry 15): require DATABASE_URL + MySQL + Redis; self-skip without
+  // DATABASE_URL per the established destructive pattern.
+  'src/tests/integration/voice-queue-ratelimit.integration.test.js',
 ]);
 
 module.exports = { SAFE_UNIT_TESTS, DESTRUCTIVE_TESTS };

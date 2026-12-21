@@ -1,6 +1,7 @@
 // @ts-nocheck
 const { v4: uuidv4 } = require('uuid');
 const path    = require('path');
+const xss    = require('xss');
 const prisma  = require('../utils/prisma');
 const { setCache, getCache, deleteCache, isRedisReady } = require('../utils/redis');
 const { saveFile, deleteFile } = require('../utils/storage');
@@ -2198,6 +2199,35 @@ async function sendMessage(req, res, next) {
     const userId = req.user.id;
     const { body } = req.body;
 
+    // PHASE 6 (scope §1.1 entry 1): explicit input validation BEFORE sanitization.
+    // Non-string and empty bodies are rejected with 422 — they must never reach
+    // the sanitizer or the persistence layer.
+    if (typeof body !== 'string' || body.trim() === '') {
+      return errorResponse(res, 'Message body must be a non-empty string', 422);
+    }
+    // Length cap measured on the RAW body BEFORE sanitization, so a payload of
+    // wrapping markup cannot smuggle extra content past the cap.
+    if (body.length > 2000) {
+      return errorResponse(res, 'Message body must be at most 2000 characters', 422);
+    }
+
+    // PHASE 6: sanitize with an EMPTY whitelist — every tag, script, event
+    // handler attribute, javascript:/data: URI and style payload is stripped;
+    // plain text (including Unicode, emoji and Arabic-RTL content) is preserved.
+    const sanitizedBody = xss(body, {
+      whiteList: {},
+      stripIgnoreTag: true,
+      stripIgnoreTagBody: ['script', 'style'],
+    });
+
+    logger.warn('[voice:sendMessage] xss_sanitized', {
+      event: 'xss_sanitized',
+      userId,
+      roomId,
+      originalLength: body.length,
+      sanitizedLength: sanitizedBody.length,
+    });
+
     const room = await prisma.voiceRoom.findUnique({ where: { id: roomId }, select: { status: true, deletedAt: true, commentsEnabled: true, slowMode: true, messageType: true } });
     if (!room || room.deletedAt) return errorResponse(res, 'Room not found', 404);
     if (room.status === 'ENDED') return errorResponse(res, 'Room has ended', 400);
@@ -2212,7 +2242,7 @@ async function sendMessage(req, res, next) {
       data: {
         id: uuidv4(),
         roomId, userId,
-        body: body.trim(),
+        body: sanitizedBody.trim(),
       },
       include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
     });

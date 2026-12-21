@@ -180,6 +180,9 @@ router.post('/:id/cover', coverUpload.single('cover'), validateCoverImage, uploa
 const joinRateLimiter = createCachedUserRateLimiter('joinRateLimiter', {
   windowMs: 60 * 1000,
   max: 10,
+  // PHASE 6: join is an abuse-critical control — during Redis unavailability it
+  // fails closed with 503 instead of granting a second (per-process) budget.
+  failClosedOnRedisError: true,
   message: 'Too many join attempts, please slow down'
 });
 const livekitTokenRateLimiter = createCachedUserRateLimiter('livekitTokenRateLimiter', {
@@ -255,6 +258,18 @@ const muteRateLimiter = createCachedUserRateLimiter('muteRateLimiter', {
   max: 30,
   message: 'Too many mute requests, please slow down'
 });
+// PHASE 6 (scope §1.1 entry 2): queue abuse limiter — ONE shared instance wired
+// onto BOTH POST /:id/queue/raise and DELETE /:id/queue/cancel, so raise and
+// cancel draw from a single per-user budget of at most 30 combined operations
+// in ANY rolling 60-second period (SCRIPT B sliding-window log). Fail-closed:
+// during Redis unavailability the queue endpoints return 503 rather than
+// falling back to a per-process memory allowance.
+const queueRateLimiter = createCachedUserRateLimiter('queueRateLimiter', {
+  windowMs: 60 * 1000,
+  max: 30,
+  failClosedOnRedisError: true,
+  algorithm: 'slidingWindowLog'
+});
 router.patch('/:id/mute',
   muteRateLimiter,
   [
@@ -308,8 +323,8 @@ router.delete('/:id/kick/:userId/unkick',
 );
 
 // ─── FIFO SPEAKER QUEUE ───────────────────────────────────────────────────────
-router.post('/:id/queue/raise',              queueRaiseHand);
-router.delete('/:id/queue/cancel',           cancelHand);
+router.post('/:id/queue/raise',              queueRateLimiter, queueRaiseHand);
+router.delete('/:id/queue/cancel',           queueRateLimiter, cancelHand);
 // Queue approve/reject — HOST or MODERATOR (route-level guard, defence-in-depth)
 router.post('/:id/queue/approve',
   checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
