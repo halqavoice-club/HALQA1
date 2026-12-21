@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 /**
  * Voice Club — VC-F-002 / SEC-01: P1 batch fix regression tests
  *
@@ -105,31 +105,34 @@ describe('VC-F-002 — validator source caps at 12 (not 50)', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 // SEC-01 — GET /:id/queue guarded by requireVoiceParticipant()
 // ═══════════════════════════════════════════════════════════════════════════
-describe('SEC-01 — GET /:id/queue has requireVoiceParticipant() guard', () => {
-  test('routes file registers requireVoiceParticipant on the queue route', () => {
-    // Find the queue route registration line
+// SA-FIX-09: SEC-01 updated — queueAudienceGate replaces requireVoiceParticipant
+// Three-case logic: participant → next(); SUPER_ADMIN non-participant → 200 audience
+// view (empty queue, no real data); ordinary non-participant → 403.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('SEC-01 — GET /:id/queue has participant gate (SA-FIX-09 queueAudienceGate)', () => {
+  // SA-FIX-09: queueAudienceGate replaced requireVoiceParticipant on this single route.
+  // requireVoiceParticipant() is still imported and guards all other participant-only routes.
+  test('queue route registers queueAudienceGate before getQueueHandler', () => {
     const queueRouteIdx = routesSrc.indexOf("'/:id/queue'");
     expect(queueRouteIdx).toBeGreaterThan(-1);
-    // Within 200 chars of the route definition, requireVoiceParticipant must appear
     const routeSnippet = routesSrc.slice(queueRouteIdx, queueRouteIdx + 200);
-    expect(routeSnippet).toMatch(/requireVoiceParticipant\s*\(\s*\)/);
+    // SA-FIX-09: queueAudienceGate is the narrow three-case gate for this route
+    expect(routeSnippet).toMatch(/queueAudienceGate/);
   });
-
   test('routes file has requireVoiceParticipant imported from voiceRole.middleware', () => {
+    // requireVoiceParticipant is still imported and used on other routes
     expect(routesSrc).toMatch(/requireVoiceParticipant/);
     expect(routesSrc).toMatch(/voiceRole\.middleware/);
   });
-
-  test('queue route uses requireVoiceParticipant before getQueueHandler', () => {
-    // requireVoiceParticipant must appear before getQueueHandler in the route
-    const participantIdx = routesSrc.indexOf('requireVoiceParticipant', routesSrc.indexOf("'/:id/queue'"));
-    const handlerIdx     = routesSrc.indexOf('getQueueHandler',          routesSrc.indexOf("'/:id/queue'"));
-    expect(participantIdx).toBeGreaterThan(-1);
+  test('queueAudienceGate appears before getQueueHandler in the queue route', () => {
+    const queueIdx    = routesSrc.indexOf("'/:id/queue'");
+    const gateIdx     = routesSrc.indexOf('queueAudienceGate', queueIdx);
+    const handlerIdx  = routesSrc.indexOf('getQueueHandler',   queueIdx);
+    expect(gateIdx).toBeGreaterThan(-1);
     expect(handlerIdx).toBeGreaterThan(-1);
-    expect(participantIdx).toBeLessThan(handlerIdx);
+    expect(gateIdx).toBeLessThan(handlerIdx);
   });
-
-  test('SEC-01 fix comment is present in routes', () => {
-    expect(routesSrc).toMatch(/SEC-01/);
+  test('SA-FIX-09 comment is present in routes', () => {
+    expect(routesSrc).toMatch(/SA-FIX-09/);
   });
 });

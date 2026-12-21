@@ -482,6 +482,46 @@ describe('SA-FIX-09: getQueueHandler — SUPER_ADMIN gets audience view, not ful
     expect(data.queue).toEqual([]);
   });
 
+  test('SUPER_ADMIN (non-participant) audience view has position: null', async () => {
+    asUser(SA_ID, 'SUPER_ADMIN', 'ACTIVE');
+    const res = await request(voiceApp)
+      .get(`/api/v1/voice/${ROOM_ID}/queue`)
+      .set('Authorization', tok(SA_ID));
+    expect(res.status).toBe(200);
+    expect(res.body.data.position).toBeNull();
+  });
+
+  test('ordinary non-participant gets 403 on GET /voice/:id/queue', async () => {
+    // A regular MEMBER who is not an active participant must be blocked.
+    asUser('regular-user-id', 'MEMBER', 'ACTIVE');
+    prisma.voiceParticipant.findUnique.mockResolvedValue(null); // not a participant
+    const res = await request(voiceApp)
+      .get(`/api/v1/voice/${ROOM_ID}/queue`)
+      .set('Authorization', tok('regular-user-id'));
+    expect(res.status).toBe(403);
+  });
+
+  test('SUPER_ADMIN audience view does not trigger any queue write (no mutation)', async () => {
+    asUser(SA_ID, 'SUPER_ADMIN', 'ACTIVE');
+    // Reset write mocks so we can verify they are never called
+    if (prisma.voiceParticipant.update) prisma.voiceParticipant.update.mockClear();
+    if (prisma.voiceParticipant.create) {
+      if (!prisma.voiceParticipant.create.mock) prisma.voiceParticipant.create = jest.fn();
+      prisma.voiceParticipant.create.mockClear();
+    }
+    const res = await request(voiceApp)
+      .get(`/api/v1/voice/${ROOM_ID}/queue`)
+      .set('Authorization', tok(SA_ID));
+    expect(res.status).toBe(200);
+    // The audience gate must not write to the participant table
+    if (prisma.voiceParticipant.update?.mock) {
+      expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
+    }
+    if (prisma.voiceParticipant.create?.mock) {
+      expect(prisma.voiceParticipant.create).not.toHaveBeenCalled();
+    }
+  });
+
   test('HOST gets full queue (unchanged behavior)', async () => {
     asUser(HOST_ID, 'MEMBER', 'ACTIVE');
     prisma.voiceParticipant.findUnique.mockResolvedValue({
