@@ -2222,13 +2222,15 @@ async function sendMessage(req, res, next) {
 
     if (!sanitizedBody.trim()) return errorResponse(res, 'Message contains no valid content after sanitization', 422);
 
-    logger.warn('[voice:sendMessage] xss_sanitized', {
-      event: 'xss_sanitized',
-      userId,
-      roomId,
-      originalLength: body.length,
-      sanitizedLength: sanitizedBody.length,
-    });
+    if (sanitizedBody !== body) {
+      logger.warn('[voice:sendMessage] xss_sanitized', {
+        event: 'xss_sanitized',
+        userId,
+        roomId,
+        originalLength: body.length,
+        sanitizedLength: sanitizedBody.length,
+      });
+    }
 
     const room = await prisma.voiceRoom.findUnique({ where: { id: roomId }, select: { status: true, deletedAt: true, commentsEnabled: true, slowMode: true, messageType: true } });
     if (!room || room.deletedAt) return errorResponse(res, 'Room not found', 404);
