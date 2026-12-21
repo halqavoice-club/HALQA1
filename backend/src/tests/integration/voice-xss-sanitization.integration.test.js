@@ -179,12 +179,21 @@ describeIntegration('PHASE 6 — XSS-I: voice message sanitization (integration)
     });
   });
 
-  test('XSS-I-07 — pure-script body is rejected with 422 and no DB row is created', async function () {
+  test('XSS-I-07 — pure-script body is rejected with 400 at the global sanitization middleware', async function () {
     const before = await prisma.voiceMessage.findMany({ where: { roomId } });
     const res = await postMessage(host, '<script>alert(1)</script>');
-    expect(res.status).toBe(422);
+    // The global sanitize middleware (src/middleware/sanitize.js) strips HTML tags
+    // from req.body before validators run. For markup-only input '<script>alert(1)</script>',
+    // stripHtml() returns '' (empty string). The Zod validator then rejects with HTTP 400
+    // "Message body is required" before the controller's post-sanitization guard ever executes.
+    // This is defense-in-depth: the middleware catches the attack before it reaches the controller.
+    // The controller-level guard (voice.controller.js:2223) is verified by XSS-U-11 and XSS-U-12.
+    expect(res.status).toBe(400);
     expect(res.body.success).toBe(false);
-    expect(res.body.message).toMatch(/valid content/i);
+    expect(res.body.message).toBe('Validation failed');
+    expect(res.body.errors).toBeDefined();
+    expect(res.body.errors[0].field).toBe('body');
+    expect(res.body.errors[0].message).toMatch(/body.*required/i);
     const after = await prisma.voiceMessage.findMany({ where: { roomId } });
     expect(after.length).toBe(before.length);
   });
