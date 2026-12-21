@@ -2220,6 +2220,8 @@ async function sendMessage(req, res, next) {
       stripIgnoreTagBody: ['script', 'style'],
     });
 
+    if (!sanitizedBody.trim()) return errorResponse(res, 'Message contains no valid content after sanitization', 422);
+
     logger.warn('[voice:sendMessage] xss_sanitized', {
       event: 'xss_sanitized',
       userId,

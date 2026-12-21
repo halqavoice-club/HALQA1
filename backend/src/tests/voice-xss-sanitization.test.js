@@ -224,4 +224,24 @@ describe('PHASE 6 — XSS-U: voice sendMessage validation and sanitization', () 
     expect(persisted).not.toContain('<');
     expect(persisted).not.toContain('<b>');
   });
+
+  test('XSS-U-11 — pure script body (no visible text) is rejected with 422 after sanitization', async () => {
+    const { req, res, next } = reqRes('<script>alert(1)</script>');
+    await voice.sendMessage(req, res, next);
+    expect(res.statusCode).toBe(422);
+    expect(res.body.success).toBe(false);
+    expect(res.body.message).toMatch(/valid content/i);
+    expect(prisma.voiceMessage.create).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  test('XSS-U-12 — pure-tag body with no text content is rejected with 422 after sanitization', async () => {
+    const { req, res, next } = reqRes('<b></b><i></i>');
+    await voice.sendMessage(req, res, next);
+    expect(res.statusCode).toBe(422);
+    expect(res.body.success).toBe(false);
+    expect(res.body.message).toMatch(/valid content/i);
+    expect(prisma.voiceMessage.create).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
 });

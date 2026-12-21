@@ -178,4 +178,14 @@ describeIntegration('PHASE 6 — XSS-I: voice message sanitization (integration)
       expect(row.body).not.toContain('script');
     });
   });
+
+  test('XSS-I-07 — pure-script body is rejected with 422 and no DB row is created', async function () {
+    const before = await prisma.voiceMessage.findMany({ where: { roomId } });
+    const res = await postMessage(host, '<script>alert(1)</script>');
+    expect(res.status).toBe(422);
+    expect(res.body.success).toBe(false);
+    expect(res.body.message).toMatch(/valid content/i);
+    const after = await prisma.voiceMessage.findMany({ where: { roomId } });
+    expect(after.length).toBe(before.length);
+  });
 });
