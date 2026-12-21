@@ -85,6 +85,10 @@
     "xss": "^1.0.17",
     "zod": "^4.6.6"
   },
+  "overrides": {
+    "qs": "6.17.2",
+    "glob": "14.0.9"
+  },
   "devDependencies": {
     "jest": "29.7.0",
     "nodemon": "^3.0.3",
