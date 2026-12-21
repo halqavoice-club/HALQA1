@@ -120,6 +120,11 @@ function requireVoiceParticipant(options = {}) {
       const roomId = req.params.id;
       const userId = req.user.id;
 
+      // SUPER_ADMIN can access for administrative inspection
+      if (req.user.role === 'SUPER_ADMIN') {
+        return next();
+      }
+
       // SEC-25 Option B: for PUBLIC rooms, skip the participation check entirely.
       if (allowPublicRooms) {
         const room = await prisma.voiceRoom.findUnique({
