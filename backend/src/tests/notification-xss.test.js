@@ -2,13 +2,14 @@
 /**
  * Notification HTML Injection — Security Regression Tests
  * ─────────────────────────────────────────────────────────────────────────────
- * 23 acceptance criteria across five groups:
+ * 26 acceptance criteria across six groups:
  *
  *   Group A (XSS-S-01 … XSS-S-08) — Story reaction allowlist
  *   Group B (XSS-P-01 … XSS-P-02) — Post reaction existing allowlist regression
  *   Group C (XSS-E-01 … XSS-E-10) — escapeHtml unit tests
  *   Group D (XSS-N-01 … XSS-N-05) — Email template encoding
  *   Group E (XSS-C-01 … XSS-C-03) — Channel isolation
+ *   Group F (XSS-T-01 … XSS-T-03) — authenticate() token validation on the harness
  *
  * Pure unit tests. All Prisma, sendEmail, Socket.IO, Redis, and logger calls
  * are mocked. No DB, no network, no external services.
@@ -46,7 +47,6 @@ jest.mock('../utils/email', () => ({
 // ─── Imports ─────────────────────────────────────────────────────────────────
 const request      = require('supertest');
 const express      = require('express');
-const cookieParser = require('cookie-parser');
 const prisma       = require('../utils/prisma');
 const { verifyAccessToken } = require('../utils/jwt');
 const { sendEmail } = require('../utils/email');
@@ -56,7 +56,6 @@ const { escapeHtml, notify } = require('../services/notification.service');
 function buildStoryApp() {
   const app = express();
   app.use(express.json());
-  app.use(cookieParser());
   app.use('/api/v1/stories', require('../routes/story.routes'));
   app.use((err, req, res, _next) => {
     res.status(err.status || err.statusCode || 500).json({ success: false, message: err.message });
@@ -67,7 +66,6 @@ function buildStoryApp() {
 function buildPostApp() {
   const app = express();
   app.use(express.json());
-  app.use(cookieParser());
   app.use('/api/v1/posts', require('../routes/post.routes'));
   app.use((err, req, res, _next) => {
     res.status(err.status || err.statusCode || 500).json({ success: false, message: err.message });
@@ -440,5 +438,59 @@ describe('Group E — Channel isolation', () => {
       channels: ['push', 'socket'],
     });
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// GROUP F — Token validation on the harness barrier (XSS-T-01 … XSS-T-03)
+// ═════════════════════════════════════════════════════════════════════════════
+describe('Group F — Token validation on the harness barrier', () => {
+  const VIEWER_ID = 'user-viewer-f';
+  const AUTHOR_ID = 'user-author-f';
+  const STORY_ID  = 'story-f-001';
+  let app;
+
+  beforeEach(() => {
+    app = buildStoryApp();
+    asUser(VIEWER_ID);
+    prisma.story.findFirst.mockResolvedValue(makeActiveStory(STORY_ID, AUTHOR_ID));
+    prisma.storyReaction.findUnique.mockResolvedValue(null);
+    prisma.storyReaction.create.mockResolvedValue({});
+    prisma.story.update.mockResolvedValue({});
+    prisma.notification.create.mockResolvedValue({ id: 'n1' });
+  });
+
+  it('XSS-T-01: missing Authorization header → HTTP 401, no DB write', async () => {
+    const res = await request(app)
+      .post(`/api/v1/stories/${STORY_ID}/react`)
+      .send({ type: '\u2764\uFE0F' });
+    expect(res.status).toBe(401);
+    expect(prisma.storyReaction.create).not.toHaveBeenCalled();
+  });
+
+  it('XSS-T-02: invalid Bearer token (JsonWebTokenError) → HTTP 401, no DB write', async () => {
+    verifyAccessToken.mockImplementation(() => {
+      const err = new Error('invalid signature');
+      err.name = 'JsonWebTokenError';
+      throw err;
+    });
+    const res = await request(app)
+      .post(`/api/v1/stories/${STORY_ID}/react`)
+      .set('Authorization', 'Bearer bad-token')
+      .send({ type: '\u2764\uFE0F' });
+    expect(res.status).toBe(401);
+    expect(prisma.storyReaction.create).not.toHaveBeenCalled();
+  });
+
+  it('XSS-T-03: valid Bearer token → HTTP 200, storyReaction.create called exactly once', async () => {
+    const res = await request(app)
+      .post(`/api/v1/stories/${STORY_ID}/react`)
+      .set('Authorization', 'Bearer tok')
+      .send({});
+    expect(res.status).toBe(200);
+    const createCall = prisma.storyReaction.create.mock.calls[0];
+    expect(createCall).toBeDefined();
+    expect(createCall[0].data.type).toBe('\u2764\uFE0F');
+    expect(prisma.storyReaction.create).toHaveBeenCalledTimes(1);
   });
 });
