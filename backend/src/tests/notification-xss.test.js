@@ -225,12 +225,17 @@ describe('Group A — Story reaction allowlist', () => {
     expect(res.status).toBe(200);
   });
 
-  it('XSS-S-08: absent type (no body.type) → defaults to ❤️ → HTTP 200', async () => {
+  it('XSS-S-08: absent type (no body.type) → defaults to ❤️ → HTTP 200, stored type is U+2764 U+FE0F', async () => {
     const res = await request(app)
       .post(`/api/v1/stories/${STORY_ID}/react`)
       .set('Authorization', 'Bearer tok')
       .send({});
     expect(res.status).toBe(200);
+    // Confirm the default value reaches the DB call — if the default were changed
+    // to a non-allowlisted value, this assertion would catch it as a type mismatch.
+    const createCall = prisma.storyReaction.create.mock.calls[0];
+    expect(createCall).toBeDefined();
+    expect(createCall[0].data.type).toBe('\u2764\uFE0F');
   });
 });
 
@@ -324,7 +329,7 @@ describe('Group C — escapeHtml unit tests', () => {
     expect(escapeHtml(undefined)).toBe('');
   });
 
-  it('XSS-E-08: &amp; input → &amp;amp; (no double-encoding)', () => {
+  it('XSS-E-08: &amp; input re-encodes its ampersand to &amp;amp; (each pass through escapeHtml encodes once)', () => {
     expect(escapeHtml('&amp;')).toBe('&amp;amp;');
   });
 

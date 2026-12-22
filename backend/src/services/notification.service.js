@@ -53,7 +53,7 @@ async function notify(userId, { type, title, body, data = {}, schoolId = null, c
       if (user?.email) {
         await sendEmail({
           to: user.email,
-          subject: title,
+          subject: escapeHtml(title),
           html: `
             <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto;">
               <div style="background: #1e40af; padding: 20px; text-align: center;">
