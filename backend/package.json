@@ -87,7 +87,10 @@
   },
   "overrides": {
     "qs": "6.17.2",
-    "glob": "14.0.9"
+    "glob": "14.0.9",
+    "exceljs": {
+      "unzipper": "0.12.5"
+    }
   },
   "devDependencies": {
     "jest": "29.7.0",
