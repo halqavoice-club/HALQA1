@@ -451,6 +451,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // PHASE 6 — voice mute regression tests (scope §1.1 entry 13): HOST mute
   // protection, moderator-mute writes, moderator-mute self-unmute block.
   'src/tests/regression/voice-mute-regression.test.js',
+  // TRACK A (PR #258 email ReDoS): linear htmlToText() regression tests — SAFE
+  // Justification: Pure unit tests for src/utils/email.js. nodemailer is mocked
+  // and SMTP env vars are controlled per test; no SMTP, DB, Redis, or network
+  // connection is made. Covers CodeQL alert #2 (js/polynomial-redos): adversarial
+  // timing, conversion correctness, legacy-regex output parity, the sendEmail
+  // text fallback chain, and the SMTP-unconfigured skip path.
+  'src/tests/email-redos.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

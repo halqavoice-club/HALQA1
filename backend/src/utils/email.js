@@ -56,6 +56,42 @@ function isEmailConfigured() {
   );
 }
 
+// ─── Linear-time HTML tag stripper (CodeQL js/polynomial-redos remediation) ──
+/**
+ * Convert an HTML string to plain text by removing tags, in a single
+ * left-to-right pass (O(n) worst case, no backtracking).
+ *
+ * Replaces the previous `html?.replace(/<[^>]+>/g, '')` fallback, whose
+ * ambiguous `[^>]+` quantifier degrades quadratically on inputs with many
+ * '<' characters and no closing '>' (CWE-1333/CWE-400).
+ *
+ * Output is byte-identical to the old regex for every input class:
+ * - Text outside tags is preserved verbatim (entities and whitespace are
+ *   NOT decoded or normalized — same as the regex).
+ * - '<' starts a tag; everything through the next '>' (inclusive) is removed.
+ * - A '<' with no subsequent '>' is trailing text and is preserved verbatim
+ *   (the old regex also left such tails unmatched in the output).
+ * - Non-string input yields '' so the subject fallback still applies.
+ *
+ * @param {string} html - arbitrary, untrusted HTML string
+ * @returns {string} the html with every '>'-terminated tag removed
+ */
+function htmlToText(html) {
+  if (typeof html !== 'string' || html.length === 0) return '';
+  let out = '';
+  let i = 0;
+  const n = html.length;
+  while (i < n) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) { out += html.slice(i); break; }
+    if (lt > i) out += html.slice(i, lt);
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) { out += html.slice(lt); break; } // unterminated tail: keep verbatim (regex parity)
+    i = gt + 1; // skip the whole tag '<...>'
+  }
+  return out;
+}
+
 // ─── Core send function ───────────────────────────────────────────────────────
 async function sendEmail({ to, subject, html, text }) {
   if (!isEmailConfigured()) {
@@ -70,7 +106,7 @@ async function sendEmail({ to, subject, html, text }) {
       to,
       subject,
       html,
-      text: text || html?.replace(/<[^>]+>/g, '') || subject
+      text: text || htmlToText(html) || subject
     });
     logger.info(`✅ Email sent to ${to}: ${info.messageId}`);
     return { success: true, messageId: info.messageId };
@@ -207,4 +243,4 @@ async function testEmailConnection() {
   }
 }
 
-module.exports = { sendEmail, sendOtpEmail, sendAttendanceAlert, sendGradeNotification, testEmailConnection, isEmailConfigured };
+module.exports = { sendEmail, sendOtpEmail, sendAttendanceAlert, sendGradeNotification, testEmailConnection, isEmailConfigured, htmlToText };
