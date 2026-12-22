@@ -10,6 +10,7 @@ const { getIo }       = require('../sockets');
 const { successResponse, errorResponse } = require('../utils/response');
 const { notify }      = require('../services/notification.service');
 const logger          = require('../utils/logger');
+const { STORY_REACTION_TYPES } = require('../utils/constants');
 
 const AUTHOR_SELECT = {
   id: true, firstName: true, lastName: true, avatarUrl: true
@@ -239,7 +240,11 @@ async function getStoryViewers(req, res, next) {
 // ─── REACT TO STORY ───────────────────────────────────────────────────────────
 async function reactToStory(req, res, next) {
   try {
-    const { type = '❤️' } = req.body;
+    const { type: rawType = '\u2764\uFE0F' } = req.body;
+    if (typeof rawType !== 'string' || !STORY_REACTION_TYPES.includes(rawType)) {
+      return errorResponse(res, 'Invalid reaction type', 400);
+    }
+    const type = rawType;
     const { id: storyId } = req.params;
     const userId = req.user.id;
 

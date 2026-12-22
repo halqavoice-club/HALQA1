@@ -458,6 +458,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // timing, conversion correctness, legacy-regex output parity, the sendEmail
   // text fallback chain, and the SMTP-unconfigured skip path.
   'src/tests/email-redos.test.js',
+  // XSS-NOTIFICATION-REMED: HTML injection security regression tests — SAFE
+  // Justification: Pure unit tests. All Prisma, sendEmail, Socket.IO, and logger
+  // calls are mocked. No DB, no network, no external services. Tests 23 acceptance
+  // criteria across story reaction allowlist, post reaction regression, escapeHtml
+  // unit, email template encoding, and channel isolation.
+  'src/tests/notification-xss.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
