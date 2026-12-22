@@ -535,6 +535,95 @@ describe('SA-FIX-09: getQueueHandler — SUPER_ADMIN gets audience view, not ful
     expect(res.body.data).toHaveProperty('queue');
     expect(res.body.data).toHaveProperty('queueLength');
   });
+
+  // ── Test A: SUPER_ADMIN platform-only isolation ─────────────────────────
+  // SUPER_ADMIN is architecturally prohibited from being a Voice Club
+  // participant in ANY room. These tests verify the audience-view gate
+  // when SUPER_ADMIN has zero VoiceParticipant records anywhere.
+  test('[Test A] SUPER_ADMIN with zero participant records gets audience view (HTTP 200, queue=[], position=null)', async () => {
+    asUser(SA_ID, 'SUPER_ADMIN', 'ACTIVE');
+    // findUnique returns null — no participant record exists in any room
+    prisma.voiceParticipant.findUnique.mockResolvedValue(null);
+    const res = await request(voiceApp)
+      .get(`/api/v1/voice/${ROOM_ID}/queue`)
+      .set('Authorization', tok(SA_ID));
+    expect(res.status).toBe(200);
+    expect(res.body.data.queue).toEqual([]);
+    expect(res.body.data.position).toBeNull();
+  });
+
+  test('[Test A] SUPER_ADMIN audience-view response does not grant participant privileges', async () => {
+    asUser(SA_ID, 'SUPER_ADMIN', 'ACTIVE');
+    prisma.voiceParticipant.findUnique.mockResolvedValue(null);
+    const res = await request(voiceApp)
+      .get(`/api/v1/voice/${ROOM_ID}/queue`)
+      .set('Authorization', tok(SA_ID));
+    expect(res.status).toBe(200);
+    // The response body must only contain the audience-view fields:
+    // it must NOT contain fields that belong to a participant (e.g. seat, micStatus)
+    const data = res.body.data;
+    expect(data).not.toHaveProperty('seat');
+    expect(data).not.toHaveProperty('micStatus');
+    expect(data).not.toHaveProperty('role');
+    // queue is empty and position is null — not a participant view
+    expect(data.queue).toEqual([]);
+    expect(data.position).toBeNull();
+  });
+
+  test('[Test A] SUPER_ADMIN audience-view does not mutate participant, seat, mic, or queue state', async () => {
+    asUser(SA_ID, 'SUPER_ADMIN', 'ACTIVE');
+    prisma.voiceParticipant.findUnique.mockResolvedValue(null);
+    // Ensure write mocks exist and are clean
+    prisma.voiceParticipant.update  = jest.fn();
+    prisma.voiceParticipant.create  = jest.fn();
+    prisma.voiceParticipant.upsert  = jest.fn();
+    prisma.voiceRoom.update         = jest.fn();
+    const res = await request(voiceApp)
+      .get(`/api/v1/voice/${ROOM_ID}/queue`)
+      .set('Authorization', tok(SA_ID));
+    expect(res.status).toBe(200);
+    expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
+    expect(prisma.voiceParticipant.create).not.toHaveBeenCalled();
+    expect(prisma.voiceParticipant.upsert).not.toHaveBeenCalled();
+    expect(prisma.voiceRoom.update).not.toHaveBeenCalled();
+  });
+
+  // ── Test B: Cross-room isolation using an ordinary (non-SUPER_ADMIN) user ─
+  // Verifies queueAudienceGate scopes the participant lookup to the requested
+  // roomId (roomId_userId compound key), not globally across all rooms.
+  test('[Test B] ordinary user who is a participant in Room B is blocked from Room A queue (HTTP 403)', async () => {
+    const ROOM_A = 'room-alpha-111';
+    const ROOM_B = 'room-beta-222';
+    const ordinaryUserId = 'ordinary-user-456';
+
+    asUser(ordinaryUserId, 'MEMBER', 'ACTIVE');
+
+    // The gate queries findUnique with { where: { roomId_userId: { roomId, userId } } }
+    // For Room A the user has no record; for Room B they are active.
+    // We simulate the gate's actual query: it will be called with ROOM_A.
+    prisma.voiceParticipant.findUnique.mockImplementation(({ where }) => {
+      // Only return a record when the query is for Room B
+      if (where && where.roomId_userId && where.roomId_userId.roomId === ROOM_B) {
+        return Promise.resolve({ userId: ordinaryUserId, role: 'AUDIENCE', isActive: true });
+      }
+      return Promise.resolve(null); // Room A — not a participant
+    });
+
+    // Room A has real queue entries (should NOT be disclosed to this user)
+    prisma.voiceParticipant.findMany = jest.fn().mockResolvedValue([
+      { userId: 'speaker-1', role: 'SPEAKER', isActive: true, queuePosition: 1 },
+    ]);
+    prisma.voiceRoom.findUnique.mockResolvedValue({ ...LIVE_ROOM, id: ROOM_A });
+
+    const res = await request(voiceApp)
+      .get(`/api/v1/voice/${ROOM_A}/queue`)
+      .set('Authorization', tok(ordinaryUserId));
+
+    // Must be blocked — not a participant in Room A
+    expect(res.status).toBe(403);
+    // No queue data disclosed
+    expect(res.body.data).toBeUndefined();
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
