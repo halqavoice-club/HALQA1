@@ -30,11 +30,6 @@ jest.mock('nodemailer', () => {
 
 const { sendEmail, htmlToText } = require('../utils/email');
 
-// Legacy reference implementation — LOCAL TEST FIXTURE ONLY. It must never ship
-// in production code (that regex was the CodeQL sink); adversarial fixtures fed
-// to it are capped at 2000 chars so this suite itself can never hang CI.
-const legacy = (h) => (typeof h === 'string' ? h.replace(/<[^>]+>/g, '') : '');
-
 const SMTP_ENV_KEYS = ['SMTP_USER', 'SMTP_PASS', 'SMTP_HOST', 'SMTP_PORT', 'EMAIL_FROM'];
 let savedEnv;
 
@@ -87,17 +82,14 @@ describe('htmlToText adversarial timing (CodeQL js/polynomial-redos)', () => {
     }
   );
 
-  test('legacy fixture and helper both finish at safe size with identical output', () => {
+  test('helper finishes at safe size with correct output for 4000 open brackets', () => {
     const input = '<'.repeat(4000);
-    const legacyStarted = Date.now();
-    const legacyOut = legacy(input);
-    const legacyElapsed = Date.now() - legacyStarted;
-    const helperStarted = Date.now();
-    const helperOut = htmlToText(input);
-    const helperElapsed = Date.now() - helperStarted;
-    expect(legacyElapsed).toBeLessThan(2000);
-    expect(helperElapsed).toBeLessThan(2000);
-    expect(helperOut).toBe(legacyOut);
+    const started = Date.now();
+    const out = htmlToText(input);
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeLessThan(2000);
+    // No '>' present: no tag closes, entire input is preserved verbatim.
+    expect(out).toBe('<'.repeat(4000));
   });
 });
 
@@ -121,50 +113,64 @@ describe('htmlToText conversion correctness', () => {
 
 describe('htmlToText entities and whitespace parity with the legacy regex', () => {
   test('preserves entities verbatim — no decoding', () => {
-    const inputs = ['&amp; &lt; kept', '&copy; 2024 &amp; more'];
-    for (const h of inputs) expect(htmlToText(h)).toBe(legacy(h));
     expect(htmlToText('&amp; &lt; kept')).toBe('&amp; &lt; kept');
+    expect(htmlToText('&copy; 2024 &amp; more')).toBe('&copy; 2024 &amp; more');
   });
 
   test('preserves whitespace — no trimming, no normalization', () => {
-    const inputs = ['Line1<br>Line2', '  spaced  ', 'a\n\n<b>b</b>\tc'];
-    for (const h of inputs) expect(htmlToText(h)).toBe(legacy(h));
-    expect(htmlToText('  spaced  ')).toBe('  spaced  ');
     expect(htmlToText('Line1<br>Line2')).toBe('Line1Line2');
+    expect(htmlToText('  spaced  ')).toBe('  spaced  ');
+    expect(htmlToText('a\n\n<b>b</b>\tc')).toBe('a\n\nb\tc');
   });
 });
 
 describe('htmlToText output parity with the legacy regex fixture', () => {
+  // Hardcoded expected strings computed from the former legacy regex
+  // h.replace(/<[^>]+>/g, '') run offline — deterministic, no regex in test.
   const corpus = [
+    // [input, expected]
     // Normal templates resembling sendOtpEmail / sendAttendanceAlert /
     // sendGradeNotification output.
-    '<p>Dear Parent/Guardian,</p><p>This is to inform you that <strong>Ahmad</strong> was marked <strong>ABSENT</strong>.</p>',
-    '<div>Your verification code is <strong>123456</strong>. It expires in 10 minutes.</div>',
-    '<h2>Attendance Alert</h2><div><p>A new grade has been posted for <strong>Siti</strong>: 88/100 (A)</p></div>',
+    [
+      '<p>Dear Parent/Guardian,</p><p>This is to inform you that <strong>Ahmad</strong> was marked <strong>ABSENT</strong>.</p>',
+      'Dear Parent/Guardian,This is to inform you that Ahmad was marked ABSENT.'
+    ],
+    [
+      '<div>Your verification code is <strong>123456</strong>. It expires in 10 minutes.</div>',
+      'Your verification code is 123456. It expires in 10 minutes.'
+    ],
+    [
+      '<h2>Attendance Alert</h2><div><p>A new grade has been posted for <strong>Siti</strong>: 88/100 (A)</p></div>',
+      'Attendance AlertA new grade has been posted for Siti: 88/100 (A)'
+    ],
     // Plain markup shapes.
-    '<p>Hello</p><b>World</b>',
-    '<a href="x">link</a>',
+    ['<p>Hello</p><b>World</b>', 'HelloWorld'],
+    ['<a href="x">link</a>', 'link'],
     // Nested / malformed tag shapes.
-    '<a<b>', // regex removes through the first '>'
-    '<p <b>text</p>',
-    'text<em>more</em>tail',
-    // Unterminated '<' tails (regex non-match → preserved verbatim).
-    '<abc',
-    'ok text <not a tag',
-    'a < b and c > d',
-    // Adversarial shapes capped at 2000 chars for the legacy fixture.
-    '<'.repeat(2000),
-    '<' + 'x'.repeat(1999) + '<',
-    '<a'.repeat(1000),
-    '<' + 'a'.repeat(1998) + '>trailing text',
+    // '<a<b>' — the regex matches '<a<b>' (first '<' to first '>'), leaving ''.
+    ['<a<b>', ''],
+    // '<p <b>text</p>' — '<p <b>' matched as one tag, leaving 'text'.
+    ['<p <b>text</p>', 'text'],
+    ['text<em>more</em>tail', 'textmoretail'],
+    // Unterminated '<' tails — no closing '>' so regex finds no match; preserved verbatim.
+    ['<abc', '<abc'],
+    ['ok text <not a tag', 'ok text <not a tag'],
+    // 'a < b and c > d' — '<space>b and c>' is matched as a tag, leaving 'a  d'.
+    ['a < b and c > d', 'a  d'],
+    // Adversarial shapes — no closing '>': entire input preserved verbatim.
+    ['<'.repeat(2000), '<'.repeat(2000)],
+    ['<' + 'x'.repeat(1999) + '<', '<' + 'x'.repeat(1999) + '<'],
+    ['<a'.repeat(1000), '<a'.repeat(1000)],
+    // One terminated tag '<aaa...>': tag stripped, 'trailing text' preserved.
+    ['<' + 'a'.repeat(1998) + '>trailing text', 'trailing text'],
     // Mixed content.
-    'Hello <b>bold</b> &amp; <i>italic</i> <unterminated'
+    ['Hello <b>bold</b> &amp; <i>italic</i> <unterminated', 'Hello bold &amp; italic <unterminated'],
   ];
 
-  test.each(corpus.map((h, idx) => [`corpus entry #${idx + 1}`, h]))(
-    'matches legacy output for %s',
-    (_label, h) => {
-      expect(htmlToText(h)).toBe(legacy(h));
+  test.each(corpus.map(([h, expected], idx) => [`corpus entry #${idx + 1}`, h, expected]))(
+    'correct output for %s',
+    (_label, h, expected) => {
+      expect(htmlToText(h)).toBe(expected);
     }
   );
 });
