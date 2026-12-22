@@ -2198,6 +2198,7 @@ async function sendMessage(req, res, next) {
     const { id: roomId } = req.params;
     const userId = req.user.id;
     const { body } = req.body;
+    const rawBody = req.rawBody?.body ?? body;  // original before sanitize middleware
 
     // PHASE 6 (scope §1.1 entry 1): explicit input validation BEFORE sanitization.
     // Non-string and empty bodies are rejected with 422 — they must never reach
@@ -2222,14 +2223,16 @@ async function sendMessage(req, res, next) {
 
     if (!sanitizedBody.trim()) return errorResponse(res, 'Message contains no valid content after sanitization', 422);
 
-    if (sanitizedBody !== body) {
+    if (sanitizedBody !== rawBody) {
       logger.warn('[voice:sendMessage] xss_sanitized', {
         event: 'xss_sanitized',
         userId,
         roomId,
-        originalLength: body.length,
+        originalLength: rawBody.length,
         sanitizedLength: sanitizedBody.length,
       });
+    } else {
+      logger.debug('[voice:sendMessage] message_body_clean', { userId, roomId });
     }
 
     const room = await prisma.voiceRoom.findUnique({ where: { id: roomId }, select: { status: true, deletedAt: true, commentsEnabled: true, slowMode: true, messageType: true } });

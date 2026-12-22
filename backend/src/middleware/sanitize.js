@@ -35,7 +35,10 @@ function sanitize(req, res, next) {
   // The Stripe route uses express.raw() — body is a Buffer, not an object.
   if (req.path.includes('/stripe/webhook')) return next();
 
-  if (req.body) req.body = sanitizeObject(req.body);
+  if (req.body) {
+    req.rawBody = { ...req.body };  // shallow copy before mutation
+    req.body = sanitizeObject(req.body);
+  }
   if (req.query) req.query = sanitizeObject(req.query);
   next();
 }
