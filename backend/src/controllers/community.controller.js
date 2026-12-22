@@ -29,7 +29,9 @@ const COMMUNITY_SELECT = {
 
 // ─── Helper: slugify ──────────────────────────────────────────────────────────
 function slugify(name) {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').substring(0, 80);
+  if (typeof name !== 'string') return '';
+  const bounded = name.slice(0, 200);
+  return bounded.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').substring(0, 80);
 }
 
 // ─── Helper: get caller's role in a community ─────────────────────────────────

@@ -338,9 +338,33 @@ router.delete('/:id/queue/reject/:userId',
   checkVoiceRole([VOICE_ROLES.HOST, VOICE_ROLES.MODERATOR]),
   rejectUser
 );
-// SEC-01 FIX: requireVoiceParticipant() gates queue PII behind active participation.
-// Mirrors the same guard used on GET /:id/hand-queue and GET /:id/participants.
-router.get('/:id/queue', requireVoiceParticipant(), getQueueHandler);
+// SA-FIX-09: Three-case authorization for GET /:id/queue — narrow inline middleware.
+//   1. Active participant → pass through to getQueueHandler (unchanged behavior).
+//   2. SUPER_ADMIN non-participant → HTTP 200 audience view: { queue: [], position: null }.
+//   3. Ordinary non-participant → HTTP 403 (same as requireVoiceParticipant).
+// requireVoiceParticipant() is NOT modified — this logic is scoped to this single route.
+// SUPER_ADMIN receives no real queue data and gains no participant privileges.
+async function queueAudienceGate(req, res, next) {
+  try {
+    const roomId = req.params.id;
+    const userId = req.user.id;
+    // require inline — prisma const is declared later in this file (bottom of module)
+    const _prisma = require('../utils/prisma');
+    const { successResponse: ok, errorResponse: err } = require('../utils/response');
+    const participant = await _prisma.voiceParticipant.findUnique({
+      where: { roomId_userId: { roomId, userId } }
+    });
+    if (participant && participant.isActive) {
+      req.voiceParticipant = participant;
+      return next();
+    }
+    if (req.user.role === 'SUPER_ADMIN') {
+      return ok(res, { queue: [], position: null }, 'Queue (audience view)');
+    }
+    return err(res, 'You are not an active participant in this room', 403);
+  } catch (e) { next(e); }
+}
+router.get('/:id/queue', queueAudienceGate, getQueueHandler);
 
 // ─── ROLE MANAGEMENT ──────────────────────────────────────────────────────────
 // HOST assigns/removes MODERATOR
