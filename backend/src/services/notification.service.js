@@ -4,6 +4,20 @@ const { sendEmail } = require('../utils/email');
 const logger = require('../utils/logger');
 
 /**
+ * Encode special HTML characters to prevent injection in email templates.
+ * Encodes & first to prevent double-encoding. Returns '' for null/undefined.
+ */
+function escapeHtml(str) {
+  if (str == null) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;');
+}
+
+/**
  * Create and deliver a notification to a user
  */
 async function notify(userId, { type, title, body, data = {}, schoolId = null, channels = ['push'] }) {
@@ -39,15 +53,15 @@ async function notify(userId, { type, title, body, data = {}, schoolId = null, c
       if (user?.email) {
         await sendEmail({
           to: user.email,
-          subject: title,
+          subject: escapeHtml(title),
           html: `
             <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto;">
               <div style="background: #1e40af; padding: 20px; text-align: center;">
                 <h2 style="color: white; margin: 0;">Halqa Management System</h2>
               </div>
               <div style="padding: 20px; background: white;">
-                <p>Dear ${user.firstName},</p>
-                <p>${body}</p>
+                <p>Dear ${escapeHtml(user.firstName)},</p>
+                <p>${escapeHtml(body)}</p>
               </div>
             </div>
           `
@@ -117,4 +131,4 @@ async function notifyClass(classId, notification) {
   return results.filter(r => r.status === 'fulfilled').length;
 }
 
-module.exports = { notify, notifyGuardians, notifySchool, notifyClass };
+module.exports = { notify, notifyGuardians, notifySchool, notifyClass, escapeHtml };
