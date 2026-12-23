@@ -59,7 +59,7 @@ async function authorizeRoomMemberAdmin(roomId, userId, allowedRoles) {
   return { caller: member, room };
 }
 
-// ── Audit helper (fire-and-forget, never throws) ──────────────────────────────
+// ── Audit helper (awaited at request-path call sites; audit failure is non-fatal) ──
 async function _memberAudit(actorId, action, roomId, meta = {}) {
   try {
     await prisma.auditLog.create({
@@ -230,7 +230,7 @@ async function approveRequest(req, res, next) {
         role: updated.role, memberLevel: updated.memberLevel,
       });
     }
-    _memberAudit(callerId, 'JOIN_REQUEST_APPROVED', roomId, { targetUserId: targetId });
+    await _memberAudit(callerId, 'JOIN_REQUEST_APPROVED', roomId, { targetUserId: targetId });
     return successResponse(res, enrichMember(updated), 'Join request approved');
   } catch (error) { next(error); }
 }
@@ -248,7 +248,7 @@ async function rejectRequest(req, res, next) {
 
     const io = getIo();
     if (io) io.to(`user:${targetId}`).emit('voice:join_rejected', { roomId });
-    _memberAudit(callerId, 'JOIN_REQUEST_REJECTED', roomId, { targetUserId: targetId });
+    await _memberAudit(callerId, 'JOIN_REQUEST_REJECTED', roomId, { targetUserId: targetId });
     return successResponse(res, null, 'Request rejected');
   } catch (error) { next(error); }
 }
@@ -410,7 +410,7 @@ async function setMemberRole(req, res, next) {
       io.to(`voice:${roomId}`).emit('voice:member_role_changed', { roomId, userId: targetId, role, changedBy: callerId });
       io.to(`user:${targetId}`).emit('voice:your_member_role', { roomId, role });
     }
-    _memberAudit(callerId, 'MEMBER_ROLE_SET', roomId, { targetUserId: targetId, role });
+    await _memberAudit(callerId, 'MEMBER_ROLE_SET', roomId, { targetUserId: targetId, role });
     return successResponse(res, enrichMember(updated), `Role updated to ${role}`);
   } catch (error) { next(error); }
 }
@@ -480,7 +480,7 @@ async function removeMember(req, res, next) {
       // VC-GAP-004 FIX: socketsLeave() covers multi-tab and multi-server
       io.in(`user:${targetId}`).socketsLeave(`voice:${roomId}`);
     }
-    _memberAudit(callerId, 'MEMBER_REMOVED', roomId, { targetUserId: targetId });
+    await _memberAudit(callerId, 'MEMBER_REMOVED', roomId, { targetUserId: targetId });
     return successResponse(res, null, 'Member removed');
   } catch (error) { next(error); }
 }
@@ -560,7 +560,7 @@ async function blockMember(req, res, next) {
       io.in(`user:${targetId}`).socketsLeave(`voice:${roomId}`);
     }
 
-    _memberAudit(callerId, 'MEMBER_BLOCKED', roomId, { targetUserId: targetId });
+    await _memberAudit(callerId, 'MEMBER_BLOCKED', roomId, { targetUserId: targetId });
     return successResponse(res, null, 'Member blocked');
   } catch (error) { next(error); }
 }
@@ -586,7 +586,7 @@ async function unblockMember(req, res, next) {
       data: { role: 'MEMBER', status: 'ACTIVE', isBanned: false }
     });
 
-    _memberAudit(callerId, 'MEMBER_UNBLOCKED', roomId, { targetUserId: targetId });
+    await _memberAudit(callerId, 'MEMBER_UNBLOCKED', roomId, { targetUserId: targetId });
     return successResponse(res, null, 'Member unblocked');
   } catch (error) { next(error); }
 }
