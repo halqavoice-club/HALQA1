@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(243); // 241 base + email-redos (Track A via main) + notification-xss (Track B) // +1 Track A email ReDoS append (email-redos) — prev 241
-    expect(DESTRUCTIVE_TESTS).toHaveLength(33); // +2 Phase 6 integration appends (voice-xss-sanitization.integration, voice-queue-ratelimit.integration) — prev 31
-    expect(discovered).toHaveLength(276); // 243 safe + 33 destructive // 242 safe + 33 destructive
+    expect(SAFE_UNIT_TESTS).toHaveLength(244); // 241 base + email-redos + notification-xss + sanitize-redos (V1 sanitize linearization)
+    expect(DESTRUCTIVE_TESTS).toHaveLength(33); // unchanged by V1 sanitize linearization
+    expect(discovered).toHaveLength(277); // 244 safe + 33 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );

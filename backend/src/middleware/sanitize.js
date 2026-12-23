@@ -1,15 +1,9 @@
 /**
  * Input sanitization middleware
- * Strips HTML tags and trims strings from req.body, req.query, req.params
+ * Strips HTML tags and trims strings from req.body, req.query
  */
 
-function stripHtml(str) {
-  if (typeof str !== 'string') return str;
-  return str
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<[^>]+>/g, '')
-    .trim();
-}
+const { stripHtml } = require('../utils/htmlToText');
 
 function sanitizeObject(obj) {
   if (!obj || typeof obj !== 'object') return obj;

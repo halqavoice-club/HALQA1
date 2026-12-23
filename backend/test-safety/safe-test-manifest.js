@@ -464,6 +464,12 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // criteria across story reaction allowlist, post reaction regression, escapeHtml
   // unit, email template encoding, and channel isolation.
   'src/tests/notification-xss.test.js',
+  // V1 sanitize middleware linearization: pure unit tests for
+  // src/utils/htmlToText.js and src/middleware/sanitize.js. No DB, no SMTP,
+  // no network. Covers CodeQL alerts #151/#155/#156: adversarial timing,
+  // legacy-regex output parity, rawBody-before-mutation ordering, and
+  // Stripe-webhook skip.
+  'src/tests/sanitize-redos.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([
