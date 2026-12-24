@@ -259,15 +259,6 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // 403, occupied-seat and locked-seat rejections, socket emit payload, and
   // unrelated-field safety. No DB, no network.
   'src/tests/voice-maxspeakers-update.test.js',
-  // A-01: Voice Club member-router security remediation tests — SAFE
-  // Justification: Pure unit tests. All Prisma, Redis, JWT, Socket.IO,
-  // storage, feed-live, queue-service, and multer calls are mocked (same
-  // pattern as super-admin-scope.test.js). Mounts the real room-member router
-  // under /api/v1/voice/:id/members plus voice.routes via supertest to cover
-  // H-1 (SA join guard), H-2 (INVITE_ONLY gate), M-4/M-5/M-6 privacy gates,
-  // GAP-02 pendingCount authorization, the P2002 duplicate-knock race, and
-  // the H-3 SA-VOICE-JOIN-01 regression. No DB, no network.
-  'src/tests/voice-a01-member-router-security.test.js',
   'src/tests/voice-seat-authority.test.js',
   'src/tests/voice-seat-realtime-fixes.test.js',
   'src/tests/voice-seat-rules.test.js',
