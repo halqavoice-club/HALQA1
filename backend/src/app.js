@@ -1,4 +1,8 @@
-require('dotenv').config();
+// S3-03: guarded environment load. Integration/unit test modes must not backfill
+// development .env credentials into process.env; dev/prod startup loads .env
+// exactly as before. See src/utils/loadEnv.js.
+const { loadAppEnv } = require('./utils/loadEnv');
+loadAppEnv();
 
 // ─── Optional Infisical integration — only active when INFISICAL_CLIENT_ID is set ──
 // Non-breaking: existing process.env usage continues unchanged.

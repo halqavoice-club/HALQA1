@@ -74,7 +74,7 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(245); // 244 (main) + 2 (HARDENING-PHASE6) - 1 (undeclared) + 1 (A-01 suite re-added as SAFE)
+    expect(SAFE_UNIT_TESTS).toHaveLength(245); // 244 (main) + 2 (HARDENING-PHASE6) - 1 (undeclared) + 1 (A-01) + load-env-guard
     expect(DESTRUCTIVE_TESTS).toHaveLength(33); // unchanged
     expect(discovered).toHaveLength(278); // 245 safe + 33 destructive
     expect(SAFE_UNIT_TESTS).toContain(
