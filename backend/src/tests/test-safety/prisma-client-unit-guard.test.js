@@ -74,7 +74,7 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(245); // 244 (main) + 2 (HARDENING-PHASE6) - 1 (remove undeclared A-01 entry)
+    expect(SAFE_UNIT_TESTS).toHaveLength(245); // 244 (main) + 2 (HARDENING-PHASE6) - 1 (undeclared) + 1 (A-01 suite re-added as SAFE)
     expect(DESTRUCTIVE_TESTS).toHaveLength(33); // unchanged
     expect(discovered).toHaveLength(278); // 245 safe + 33 destructive
     expect(SAFE_UNIT_TESTS).toContain(
@@ -83,20 +83,20 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     expect(SAFE_UNIT_TESTS).not.toEqual(expect.arrayContaining(DESTRUCTIVE_TESTS));
   });
 
-  test('manifest no longer depends on the uncommitted A-01 suite and hardening registrations persist', () => {
+  test('A-01 suite is classified as SAFE and hardening registrations persist', () => {
     const A01_SUITE = 'src/tests/voice-a01-member-router-security.test.js';
     const allClassified = [...SAFE_UNIT_TESTS, ...DESTRUCTIVE_TESTS];
 
-    // S6-01: no classified entry may reference the untracked A-01 suite.
-    expect(allClassified).not.toContain(A01_SUITE);
-    expect(allClassified.filter((file) => file.includes('voice-a01-member-router-security'))).toEqual([]);
+    // A-01 suite is now classified as SAFE.
+    expect(SAFE_UNIT_TESTS).toContain(A01_SUITE);
+    expect(allClassified.filter(f => f.includes('voice-a01-member-router-security'))).toHaveLength(1);
 
     // Both integration-hardening suites stay registered.
     expect(SAFE_UNIT_TESTS).toContain('src/tests/test-safety/run-integration.test.js');
     expect(SAFE_UNIT_TESTS).toContain('src/tests/test-safety/integration-preflight.test.js');
 
     // Count consistency for the corrected lineage.
-    expect(SAFE_UNIT_TESTS).toHaveLength(243);
+    expect(SAFE_UNIT_TESTS).toHaveLength(245);
     expect(DESTRUCTIVE_TESTS).toHaveLength(33);
     expect(new Set(allClassified).size).toBe(allClassified.length); // exactly-once listing
   });
