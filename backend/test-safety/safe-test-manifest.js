@@ -259,6 +259,15 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // 403, occupied-seat and locked-seat rejections, socket emit payload, and
   // unrelated-field safety. No DB, no network.
   'src/tests/voice-maxspeakers-update.test.js',
+  // A-01: Voice Club member-router security remediation tests — SAFE
+  // Justification: Pure unit tests. All Prisma, Redis, JWT, Socket.IO,
+  // storage, feed-live, queue-service, and multer calls are mocked (same
+  // pattern as super-admin-scope.test.js). Mounts the real room-member router
+  // under /api/v1/voice/:id/members plus voice.routes via supertest to cover
+  // H-1 (SA join guard), H-2 (INVITE_ONLY gate), M-4/M-5/M-6 privacy gates,
+  // GAP-02 pendingCount authorization, the P2002 duplicate-knock race, and
+  // the H-3 SA-VOICE-JOIN-01 regression. No DB, no network.
+  'src/tests/voice-a01-member-router-security.test.js',
   'src/tests/voice-seat-authority.test.js',
   'src/tests/voice-seat-realtime-fixes.test.js',
   'src/tests/voice-seat-rules.test.js',
@@ -470,6 +479,20 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // legacy-regex output parity, rawBody-before-mutation ordering, and
   // Stripe-webhook skip.
   'src/tests/sanitize-redos.test.js',
+  // HARDENING-PHASE6: Integration launcher unit tests — SAFE
+  // Justification: Pure unit tests. Tests the exported buildChildEnv and
+  // loadOverrideFile functions from run-integration.js. No database, no Redis,
+  // no network connections. Uses tmp files in os.tmpdir() for override-file
+  // parsing tests (cleaned up in finally blocks). Guards the require.main
+  // === module fence to verify no side effects on import.
+  'src/tests/test-safety/run-integration.test.js',
+  // HARDENING-PHASE6: Integration preflight unit tests — SAFE
+  // Justification: Pure unit tests. Tests all exported check functions from
+  // integration-preflight.js using fixture inputs. Live probe functions
+  // (probeDatabaseIdentity, probeGrantScoping, probeSchemaVisibility,
+  // probeNegativeCapability, probeRedis, assertMigrationsApplied) are mocked
+  // via jest.spyOn — no real database, no Redis, no network connections.
+  'src/tests/test-safety/integration-preflight.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

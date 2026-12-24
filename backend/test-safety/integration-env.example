@@ -1,0 +1,84 @@
+# backend/test-safety/integration-env.example
+#
+# TEMPLATE ONLY — contains placeholder values, never real credentials.
+#
+# HOW TO USE:
+#   1. Copy this file to backend/.env.integration-local
+#      (cp backend/test-safety/integration-env.example backend/.env.integration-local)
+#   2. Replace every CHANGE_ME / INERT_PLACEHOLDER value with real throwaway values
+#      for your local disposable integration-test database and JWT secrets.
+#   3. NEVER commit backend/.env.integration-local to the repository.
+#      It is already covered by .gitignore (rule: .env.*).
+#   4. NEVER use production, staging, or shared-dev credentials here.
+#      All values must be throwaway / test-only.
+#
+# TOTP_ENCRYPTION_KEY and PAYOUT_ENCRYPTION_KEY placeholders here are
+# inert dev-blocker values. They prevent dotenv from backfilling the
+# corresponding dev .env values into the test process. Replace them with
+# any >=32-character random string — they are never used by integration tests
+# to perform real cryptographic operations.
+#
+# VARIABLE CLASSIFICATION (from integration-isolation-design.md §3):
+#   REQUIRED   — app/suite execution fails without it.
+#   UNLOCK     — optional; omitting it only narrows test coverage.
+#   PLACEHOLDER — included to block dotenv dev backfill.
+
+# ── REQUIRED vars ────────────────────────────────────────────────────────────
+
+# [SECRET] Real test DB connection — must point at the disposable local schema only.
+# Host must be 127.0.0.1 or localhost, port 3306, db halqa_a01_int_test, user contains int_test.
+DATABASE_URL=mysql://halqa_a01_int_test:CHANGE_ME_BEFORE_USE@127.0.0.1:3306/halqa_a01_int_test
+
+# [SECRET] Social suites use this URL; set same as DATABASE_URL for local runs.
+SOCIAL_TEST_DATABASE_URL=mysql://halqa_a01_int_test:CHANGE_ME_BEFORE_USE@127.0.0.1:3306/halqa_a01_int_test
+
+# Redis DB index 15 — REQUIRED. Must NOT use a password (local Memurai/Redis
+# runs without requirepass). Path /15 is mandatory; /0 or missing path will
+# fail preflight check 4.
+REDIS_URL=redis://127.0.0.1:6379/15
+
+# [SECRET] JWT signing secrets — throwaway random strings, test-only.
+# Use at least 32 characters. Never reuse production values.
+JWT_SECRET=CHANGE_ME_USE_32_PLUS_RANDOM_CHARS_THROWAWAY_ONLY
+JWT_REFRESH_SECRET=CHANGE_ME_USE_32_PLUS_RANDOM_CHARS_THROWAWAY_ONLY_REFRESH
+
+# App port — suites override with 0 (ephemeral) before startServer().
+PORT=5002
+
+# ── PLACEHOLDER vars (block dotenv dev backfill) ─────────────────────────────
+
+# Observability metadata — no real value required.
+SERVICE_NAME=halqa-integration-test
+
+# [SECRET] Health and metrics endpoint auth tokens — throwaway.
+HEALTH_TOKEN=CHANGE_ME_THROWAWAY_HEALTH_TOKEN
+METRICS_TOKEN=CHANGE_ME_THROWAWAY_METRICS_TOKEN
+
+# [SECRET] Payout encryption key placeholder (>=32 chars).
+# This inert value prevents the real dev key from being loaded via dotenv.
+PAYOUT_ENCRYPTION_KEY=INERT_PLACEHOLDER_32_CHARS_MINIMUM_BLOCKER00
+
+# [SECRET] TOTP encryption key placeholder (>=32 chars).
+# This inert value prevents the real dev key from being loaded via dotenv.
+# AUTH-002 warns if this equals JWT_SECRET; use a distinct throwaway value.
+TOTP_ENCRYPTION_KEY=INERT_PLACEHOLDER_32_CHARS_MINIMUM_BLOCKER00000
+
+# ── UNLOCK vars (optional — omit to narrow coverage) ─────────────────────────
+
+# [SECRET] Alternate test DB for dm-transaction, stripe-webhook, school-isolation suites.
+# Optional. Same schema as DATABASE_URL unless you have a separate 3307 instance.
+# TEST_DATABASE_URL=(optional) mysql://halqa_a01_int_test:CHANGE_ME@127.0.0.1:3306/halqa_a01_int_test
+
+# [SECRET] Alternate test DB for attendance-grades and twoFactor-backup-concurrency suites.
+# Optional. Requires a MariaDB instance on port 3307.
+# AUTH021_TEST_DATABASE_URL=(optional) mysql://halqa_a01_int_test:CHANGE_ME@127.0.0.1:3307/halqa_a01_int_test
+
+# Isolated Redis for redis/socketio/bullmq isolation suites. Optional.
+# Default when absent: redis://127.0.0.1:6390 (unreachable on most local setups).
+# ISOLATED_REDIS_URL=(optional) redis://127.0.0.1:6390/15
+
+# Fault injection flag for voice.integration suite (optional, any truthy string).
+# HALQA_AUDIT_FAULT_INJECTION=(optional) true
+
+# DB host override for autoPromote suite (optional).
+# DB_HOST=(optional) 127.0.0.1
