@@ -264,6 +264,88 @@ async function approveRequest(req, res, next) {
   } catch (error) { next(error); }
 }
 
+// ── INVITE member directly (GAP-01) ──────────────────────────────────────────
+// Creates an ACTIVE VoiceRoomMember for a target user without requiring a prior
+// knock. This is the only membership-formation path for INVITE_ONLY rooms.
+//
+// Authorization: host or ACTIVE member with admin role (same chain as approveRequest).
+// Guards:
+//   - Target cannot be SUPER_ADMIN (SA-RM-JOIN-01 symmetry).
+//   - Target must not already be ACTIVE, PENDING, or BLOCKED; re-invite after
+//     REMOVED is allowed (upsert semantics: REMOVED row → flipped to ACTIVE).
+//   - Capacity is enforced (same as requestJoin).
+async function inviteMember(req, res, next) {
+  try {
+    const { id: roomId, userId: targetId } = req.params;
+    const callerId = req.user.id;
+
+    // Authorization: same admin chain as approveRequest
+    const { caller, room } = await authorizeRoomMemberAdmin(roomId, callerId, ['OWNER','CO_OWNER','ADMIN','MODERATOR']);
+    if (!caller) return errorResponse(res, 'Permission denied', 403);
+    if (!room) return errorResponse(res, 'Room not found', 404);
+
+    // Resolve the target user and enforce SA exclusion
+    const targetUser = await prisma.user.findUnique({
+      where: { id: targetId },
+      select: { id: true, firstName: true, lastName: true, avatarUrl: true, role: true }
+    });
+    if (!targetUser) return errorResponse(res, 'User not found', 404);
+    if (targetUser.role === 'SUPER_ADMIN') {
+      return errorResponse(res, 'Platform administrators cannot be invited to voice rooms as members.', 403);
+    }
+
+    // Check existing membership
+    const existing = await prisma.voiceRoomMember.findUnique({
+      where: { roomId_userId: { roomId, userId: targetId } }
+    });
+    if (existing) {
+      if (existing.status === 'ACTIVE')   return errorResponse(res, 'User is already a member', 409);
+      if (existing.status === 'PENDING')  return errorResponse(res, 'User already has a pending request — use approve instead', 409);
+      if (existing.isBanned)              return errorResponse(res, 'User is blocked from this room', 403);
+    }
+
+    // Capacity check
+    const currentCount = await prisma.voiceRoomMember.count({ where: { roomId, status: 'ACTIVE' } });
+    const maxMembers = maxMembersForLevel(room.roomLevel ?? 1);
+    if (currentCount >= maxMembers) {
+      return errorResponse(res, `Room is at capacity (${maxMembers} members)`, 400);
+    }
+
+    // Create or restore the ACTIVE record
+    let invited;
+    if (existing) {
+      // REMOVED record — restore to ACTIVE
+      invited = await prisma.voiceRoomMember.update({
+        where: { roomId_userId: { roomId, userId: targetId } },
+        data: { status: 'ACTIVE', lastActiveAt: new Date() },
+        include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
+      });
+    } else {
+      invited = await prisma.voiceRoomMember.create({
+        data: {
+          id: crypto.randomUUID(), roomId, userId: targetId,
+          role: 'MEMBER', status: 'ACTIVE', memberLevel: 1,
+          lastActiveAt: new Date(),
+        },
+        include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
+      });
+    }
+
+    const io = getIo();
+    if (io) {
+      io.to(`user:${targetId}`).emit('voice:join_approved', { roomId, title: room?.title });
+      io.to(`voice:${roomId}`).emit('voice:member_joined', {
+        roomId, userId: targetId,
+        firstName: invited.user.firstName, lastName: invited.user.lastName,
+        avatarUrl: invited.user.avatarUrl, role: invited.role,
+        memberLevel: invited.memberLevel,
+      });
+    }
+    await _memberAudit(callerId, 'MEMBER_INVITED', roomId, { targetUserId: targetId });
+    return successResponse(res, enrichMember(invited), 'User invited successfully', 201);
+  } catch (error) { next(error); }
+}
+
 // ── REJECT join request ───────────────────────────────────────────────────────
 async function rejectRequest(req, res, next) {
   try {
@@ -793,7 +875,7 @@ async function getRoomLevelStats(req, res, next) {
 }
 
 module.exports = {
-  requestJoin, approveRequest, rejectRequest, leaveRoom,
+  requestJoin, approveRequest, inviteMember, rejectRequest, leaveRoom,
   getMembershipStatus, getPendingRequests, listMembers,
   setMemberRole, removeMember, blockMember, unblockMember,
   upgradeMember, upgradeRoomLevel, heartbeat, getRoomLevelStats,
