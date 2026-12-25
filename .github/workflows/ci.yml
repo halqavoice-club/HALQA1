@@ -216,9 +216,9 @@ jobs:
         image: mariadb:10.11
         env:
           MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: halqa_test
-          MYSQL_USER: halqa
-          MYSQL_PASSWORD: halqa_test_pw
+          MYSQL_DATABASE: halqa_a01_int_test
+          MYSQL_USER: halqa_a01_int_test
+          MYSQL_PASSWORD: ci_a01_integration_throwaway_pw_x7Qm!!
         ports:
           - 3306:3306
         options: >-
@@ -276,7 +276,7 @@ jobs:
         run: npx prisma migrate deploy
         working-directory: backend
         env:
-          DATABASE_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
+          DATABASE_URL: 'mysql://halqa_a01_int_test:ci_a01_integration_throwaway_pw_x7Qm!!@localhost:3306/halqa_a01_int_test'
 
       - name: Verify no pending migrations (drift detection)
         run: |
@@ -289,41 +289,41 @@ jobs:
           echo "Migration drift check passed -- database schema is up to date."
         working-directory: backend
         env:
-          DATABASE_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
+          DATABASE_URL: 'mysql://halqa_a01_int_test:ci_a01_integration_throwaway_pw_x7Qm!!@localhost:3306/halqa_a01_int_test'
 
       - name: Rehearse migration-20261115 partial-failure recovery (Issue #163)
         run: bash scripts/rehearse-migration-20261115.sh
         working-directory: backend
         env:
-          DATABASE_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
+          DATABASE_URL: 'mysql://halqa_a01_int_test:ci_a01_integration_throwaway_pw_x7Qm!!@localhost:3306/halqa_a01_int_test'
           MYSQL_HOST: '127.0.0.1'
           MYSQL_PORT: '3306'
-          MYSQL_USER: 'halqa'
-          MYSQL_PASSWORD: 'halqa_test_pw'
+          MYSQL_USER: 'halqa_a01_int_test'
+          MYSQL_PASSWORD: 'ci_a01_integration_throwaway_pw_x7Qm!!'
           NODE_ENV: test
 
       - name: Cleanup rehearsal throwaway schemas
         if: always()
         run: |
           for schema in halqa_rehearsal_a halqa_rehearsal_b halqa_rehearsal_c halqa_rehearsal_d halqa_rehearsal_n; do
-            mysql -h 127.0.0.1 -P 3306 -u halqa -phalqa_test_pw -e "DROP DATABASE IF EXISTS $schema;" 2>/dev/null || true
+            mysql -h 127.0.0.1 -P 3306 -u halqa_a01_int_test -pci_a01_integration_throwaway_pw_x7Qm!! -e "DROP DATABASE IF EXISTS $schema;" 2>/dev/null || true
           done
           # Also restore migration SQL in case the rehearsal script crashed before its trap ran
           echo "Cleanup complete"
         working-directory: backend
         env:
-          MYSQL_PWD: halqa_test_pw
+          MYSQL_PWD: ci_a01_integration_throwaway_pw_x7Qm!!
 
       - name: Run integration tests
         run: npm run test:integration -- --ci
         working-directory: backend
         env:
           NODE_ENV: test
-          DATABASE_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
+          DATABASE_URL: 'mysql://halqa_a01_int_test:ci_a01_integration_throwaway_pw_x7Qm!!@localhost:3306/halqa_a01_int_test'
           # Social graph integration suites (block HTTP, pair-lock race,
           # pagination) skip silently without this variable. Point it at the
           # same disposable MariaDB 10.11 service so they execute in CI.
-          SOCIAL_TEST_DATABASE_URL: 'mysql://halqa:halqa_test_pw@localhost:3306/halqa_test'
+          SOCIAL_TEST_DATABASE_URL: 'mysql://halqa_a01_int_test:ci_a01_integration_throwaway_pw_x7Qm!!@localhost:3306/halqa_a01_int_test'
           REDIS_URL: 'redis://localhost:6379'
           JWT_SECRET: 'ci_integration_jwt_secret_at_least_32_chars!!'
           JWT_REFRESH_SECRET: 'ci_integration_refresh_secret_32_chars!!'
@@ -335,27 +335,27 @@ jobs:
 
       - name: Verify backup and restore procedure
         env:
-          MYSQL_PWD: halqa_test_pw
+          MYSQL_PWD: ci_a01_integration_throwaway_pw_x7Qm!!
         run: |
           echo "=== Step 1: Create backup of test database ==="
-          mysqldump --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa halqa_test > /tmp/halqa_test_backup.sql
-          echo "Backup size: $(wc -c < /tmp/halqa_test_backup.sql) bytes"
+          mysqldump --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa_a01_int_test halqa_a01_int_test > /tmp/halqa_a01_int_test_backup.sql
+          echo "Backup size: $(wc -c < /tmp/halqa_a01_int_test_backup.sql) bytes"
 
           echo "=== Step 2: Verify backup file is non-empty ==="
-          if [ ! -s /tmp/halqa_test_backup.sql ]; then
+          if [ ! -s /tmp/halqa_a01_int_test_backup.sql ]; then
             echo "ERROR: Backup file is empty"
             exit 1
           fi
 
           echo "=== Step 3: Drop and recreate the test database ==="
-          mysql --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa -e "DROP DATABASE halqa_test; CREATE DATABASE halqa_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          mysql --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa_a01_int_test -e "DROP DATABASE halqa_a01_int_test; CREATE DATABASE halqa_a01_int_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 
           echo "=== Step 4: Restore from backup ==="
-          mysql --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa halqa_test < /tmp/halqa_test_backup.sql
+          mysql --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa_a01_int_test halqa_a01_int_test < /tmp/halqa_a01_int_test_backup.sql
 
           echo "=== Step 5: Verify table count is non-zero ==="
-          TABLE_COUNT=$(mysql --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa halqa_test --skip-column-names -e \
-            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='halqa_test' AND table_type='BASE TABLE';")
+          TABLE_COUNT=$(mysql --host=127.0.0.1 --port=3306 --protocol=TCP -u halqa_a01_int_test halqa_a01_int_test --skip-column-names -e \
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='halqa_a01_int_test' AND table_type='BASE TABLE';")
           echo "Tables restored: $TABLE_COUNT"
           if [ "$TABLE_COUNT" -lt "10" ]; then
             echo "ERROR: Restore failed -- too few tables ($TABLE_COUNT)"
@@ -363,7 +363,7 @@ jobs:
           fi
 
           echo "=== Backup/restore verification PASSED -- $TABLE_COUNT tables restored ==="
-          rm -f /tmp/halqa_test_backup.sql
+          rm -f /tmp/halqa_a01_int_test_backup.sql
 
   # --- Docker Build Test ----------------------------------------------------
   # DO-003: Docker build only runs after lint, unit tests, AND integration tests pass.
