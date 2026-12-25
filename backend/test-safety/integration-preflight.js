@@ -386,10 +386,112 @@ async function probeSchemaVisibility(childEnv) {
 }
 
 /**
+ * Check 8 classifier — pure classification of the probe's error outcome.
+ *
+ * Recognizes ONLY verified privilege-denial signatures (MariaDB codes 1142 /
+ * 1044, Prisma P2010-wrapped carriers of those codes, and the
+ * "command denied to user" message signature). Every other shape — missing
+ * table, missing database, authentication failure, connection failure,
+ * malformed error — maps to a distinct non-PASS kind so the check fails
+ * closed. P2010 is treated as a wrapper marker only, never a terminal
+ * classification; the engine-rendered "Code: `<n>`" / "Message: `<text>`"
+ * segments embedded in err.message are the carrier proven by Stage 1
+ * observation. Bare "access denied" is deliberately NOT a denial signature
+ * (MariaDB 1045 authentication failures share that phrasing).
+ *
+ * @param {unknown} err
+ * @returns {{kind: 'PRIVILEGE_DENIED'|'MISSING_TABLE'|'MISSING_DATABASE'|'AUTH_FAILURE'|'CONNECTION_FAILURE'|'MALFORMED_ERROR'|'UNKNOWN', code: string|null, message: string}}
+ */
+function classifyProbeError(err) {
+  if (err == null) return { kind: 'MALFORMED_ERROR', code: null, message: '' };
+
+  const meta = err.meta || {};
+  const dbError = meta.db_error || {};
+  const cause = err.cause || {};
+
+  // Candidate codes: raw driver code, Prisma meta carriers, cause chain, and
+  // the engine-embedded numeric code inside err.message.
+  const codeCandidates = [];
+  const pushCode = (value) => {
+    if (value !== undefined && value !== null && value !== '') codeCandidates.push(String(value));
+  };
+  pushCode(err.code);
+  pushCode(meta.code);
+  pushCode(dbError.code);
+  pushCode(cause.code);
+  if (typeof err.message === 'string') {
+    const embedded = /Code:\s*`(\d+)`/.exec(err.message);
+    if (embedded) codeCandidates.push(embedded[1]);
+  }
+
+  // Candidate messages, innermost driver carrier first, err.message last.
+  const messageCandidates = [];
+  const pushMessage = (value) => {
+    if (typeof value === 'string' && value) messageCandidates.push(value);
+  };
+  pushMessage(dbError.message);
+  pushMessage(meta.message);
+  pushMessage(cause.message);
+  pushMessage(err.message);
+
+  // Code-first classification, first match wins. P2010 is a wrapper marker
+  // only; P2022 (column missing, unreachable for this constant probe) fails
+  // closed as UNKNOWN.
+  const CODE_KINDS = [
+    [/^(1142|1044)$/, 'PRIVILEGE_DENIED'],
+    [/^(1146|P2021)$/, 'MISSING_TABLE'],
+    [/^(1049|P1003)$/, 'MISSING_DATABASE'],
+    [/^1045$/, 'AUTH_FAILURE'],
+    [/^(P1001|P1002|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)$/, 'CONNECTION_FAILURE'],
+    [/^P2022$/, 'UNKNOWN'],
+  ];
+  for (const candidate of codeCandidates) {
+    if (candidate === 'P2010') continue;
+    for (const [pattern, kind] of CODE_KINDS) {
+      if (pattern.test(candidate)) {
+        return { kind, code: candidate, message: messageCandidates[0] || '' };
+      }
+    }
+  }
+
+  // Message-signature fallback, only when no code matched. Restricted to the
+  // enumerated signatures; "command denied to user" is the only message-only
+  // PASS-eligible signature.
+  const MESSAGE_KINDS = [
+    [/command denied to user/i, 'PRIVILEGE_DENIED'],
+    [/table [^\n]*doesn.t exist/i, 'MISSING_TABLE'],
+    [/does not exist in the current database/i, 'MISSING_TABLE'],
+    [/unknown database/i, 'MISSING_DATABASE'],
+    [/database [^\n]*does not exist/i, 'MISSING_DATABASE'],
+    [/access denied for user .*(using password)/i, 'AUTH_FAILURE'],
+    [/authentication failed against database/i, 'AUTH_FAILURE'],
+    [/can.t reach database server/i, 'CONNECTION_FAILURE'],
+    [/timed out fetching a new connection/i, 'CONNECTION_FAILURE'],
+    [/server has closed the connection/i, 'CONNECTION_FAILURE'],
+    [/getaddrinfo/i, 'CONNECTION_FAILURE'],
+    [/connect econnrefused/i, 'CONNECTION_FAILURE'],
+  ];
+  for (const message of messageCandidates) {
+    for (const [pattern, kind] of MESSAGE_KINDS) {
+      if (pattern.test(message)) {
+        return { kind, code: null, message: messageCandidates[0] };
+      }
+    }
+  }
+
+  // Neither any classifiable code nor any message text was collectible.
+  if (!messageCandidates.length) return { kind: 'MALFORMED_ERROR', code: null, message: '' };
+  return { kind: 'UNKNOWN', code: null, message: messageCandidates[0] };
+}
+
+/**
  * Check 8 — Negative capability probe.
  * Attempt SELECT 1 FROM halqa_db.users LIMIT 1 and expect a privilege error.
- * Receiving rows = FAIL (account has unexpected cross-schema access).
- * Non-privilege error (network, unknown host) = FAIL.
+ * Receiving rows (any array resolution, including an empty array) = FAIL
+ * (account has unexpected cross-schema read access). Errors are classified by
+ * classifyProbeError: only a verified privilege-denial signature passes; every
+ * other kind (missing table/database, auth failure, connection failure,
+ * malformed, unknown) fails closed with a kind-naming reason.
  *
  * @param {Record<string,string>} childEnv
  * @returns {Promise<{pass: boolean, reason?: string}>}
@@ -403,29 +505,30 @@ async function probeNegativeCapability(childEnv) {
 
   try {
     const rows = await prisma.$queryRawUnsafe('SELECT 1 FROM halqa_db.users LIMIT 1');
-    // If we get rows, the account has unexpected read access to the app schema.
-    if (Array.isArray(rows) && rows.length >= 0) {
+    // If the query resolves to an array, the account has unexpected read
+    // access to the app schema — even an empty array proves SELECT capability.
+    if (Array.isArray(rows)) {
       return {
         pass: false,
-        reason: 'Negative capability probe: account can SELECT from halqa_db.users — isolation broken',
+        reason: 'Negative capability probe: account can SELECT from halqa_db.users — isolation broken (cross-schema read; rows returned)',
       };
     }
-    return { pass: false, reason: 'Negative capability probe returned unexpected result' };
-  } catch (err) {
-    // Expected: a privilege error (ER_TABLEACCESS_DENIED_ERROR code 1142 or
-    // ER_DBACCESS_DENIED_ERROR code 1044). This is the PASS condition.
-    const msg = err.message || '';
-    const isPrivilegeError =
-      err.code === 1142 || err.code === 1044 ||
-      /tableaccess_denied|dbaccess_denied|access denied|table doesn.*exist/i.test(msg);
-
-    if (isPrivilegeError) {
-      return { pass: true };
-    }
-    // A non-privilege error (network failure, etc.) is also a FAIL.
     return {
       pass: false,
-      reason: `Negative capability probe: unexpected error (not privilege-denied): ${msg}`,
+      reason: 'Negative capability probe returned unexpected result (non-array resolution)',
+    };
+  } catch (err) {
+    const cls = classifyProbeError(err);
+    if (cls.kind === 'PRIVILEGE_DENIED') {
+      return {
+        pass: true,
+        reason: 'Negative capability probe: privilege denied (code ' + cls.code + ') — account cannot read halqa_db.users',
+      };
+    }
+    const excerpt = String(cls.message || '').slice(0, 400);
+    return {
+      pass: false,
+      reason: 'Negative capability probe: ' + cls.kind + ' (code ' + (cls.code || 'none') + '): ' + excerpt,
     };
   } finally {
     await prisma.$disconnect().catch(() => {});
@@ -595,6 +698,7 @@ module.exports = {
   probeDatabaseIdentity,
   probeGrantScoping,
   probeSchemaVisibility,
+  classifyProbeError,
   probeNegativeCapability,
   probeRedis,
   assertMigrationsApplied,
