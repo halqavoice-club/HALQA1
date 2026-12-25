@@ -54,7 +54,6 @@ jest.mock('multer', () => {
 
 const request      = require('supertest');
 const express      = require('express');
-const cookieParser = require('cookie-parser');
 const prisma       = require('../utils/prisma');
 const { verifyAccessToken } = require('../utils/jwt');
 const fs   = require('fs');
@@ -109,7 +108,6 @@ function vrmRecord({ userId = USER_ID, role = 'MEMBER', status = 'PENDING', memb
 function buildA01App() {
   const app = express();
   app.use(express.json());
-  app.use(cookieParser());
   app.use('/api/v1/voice/:id/members', require('../routes/room-member.routes'));
   app.use('/api/v1/voice', require('../routes/voice.routes'));
   app.use((err, req, res, _next) => {
