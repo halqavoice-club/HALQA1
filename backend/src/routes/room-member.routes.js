@@ -7,7 +7,7 @@ const { body } = require('express-validator');
 const validate = require('../middleware/validate');
 const { authenticate } = require('../middleware/auth.middleware');
 const {
-  requestJoin, approveRequest, rejectRequest, leaveRoom,
+  requestJoin, approveRequest, inviteMember, rejectRequest, leaveRoom,
   getMembershipStatus, getPendingRequests, listMembers,
   setMemberRole, removeMember, blockMember, unblockMember,
   upgradeMember, upgradeRoomLevel, heartbeat, getRoomLevelStats,
@@ -50,7 +50,8 @@ router.get('/pending', getPendingRequests);           // GET  /pending
 
 // ── Per-member management ──────────────────────────────────────────────────────
 router.post('/:userId/approve', approveRequest);      // POST /:userId/approve
-router.delete('/:userId/reject', rejectRequest);      // DEL  /:userId/reject
+router.post('/:userId/invite',  inviteMember);         // POST /:userId/invite  (GAP-01: direct invite)
+router.delete('/:userId/reject', rejectRequest);       // DEL  /:userId/reject
 router.patch('/:userId/role',
   [body('role').isIn(['CO_OWNER','ADMIN','MODERATOR','VIP','OFFICIAL','MEMBER'])],
   validate, setMemberRole                             // PATCH /:userId/role

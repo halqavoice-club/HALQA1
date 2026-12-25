@@ -670,3 +670,209 @@ describe('A01-H3: regression — SA guard on POST /voice/:id/join (voice.routes.
     expect(prisma.voiceParticipant.upsert).not.toHaveBeenCalled();
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GAP-01: inviteMember — POST /members/:userId/invite
+// ─────────────────────────────────────────────────────────────────────────────
+const INVITE_TARGET_ID = 'invite-target-user-id';
+
+function inviteTarget(role) {
+  return {
+    id: INVITE_TARGET_ID, role: role || 'MEMBER', status: 'ACTIVE',
+    firstName: 'Inv', lastName: 'Tee', avatarUrl: null, deletedAt: null
+  };
+}
+
+function vrmInvited() {
+  return {
+    id: `vrm-${INVITE_TARGET_ID}`, roomId: ROOM_ID, userId: INVITE_TARGET_ID,
+    role: 'MEMBER', status: 'ACTIVE', memberLevel: 1,
+    isBanned: false, isOnline: false,
+    lastActiveAt: new Date(), joinedAt: new Date(), nickname: null,
+    user: { id: INVITE_TARGET_ID, firstName: 'Inv', lastName: 'Tee', avatarUrl: null },
+  };
+}
+
+describe('GAP-01: POST /members/:userId/invite (inviteMember)', () => {
+  beforeEach(() => {
+    // Default: MOD_ID is an ACTIVE MODERATOR, INVITE_TARGET_ID is a regular MEMBER with no existing VRM
+    prisma.voiceRoom.findUnique.mockResolvedValue(BASE_ROOM);
+    prisma.voiceRoomMember.findUnique.mockImplementation(({ where }) => {
+      if (where?.roomId_userId?.userId === MOD_ID) {
+        return Promise.resolve({ id: 'vrm-mod', roomId: ROOM_ID, userId: MOD_ID, role: 'MODERATOR', status: 'ACTIVE', isBanned: false });
+      }
+      return Promise.resolve(null); // target has no existing VRM
+    });
+    prisma.user.findUnique.mockResolvedValue(inviteTarget());
+    prisma.voiceRoomMember.count.mockResolvedValue(0);
+    prisma.voiceRoomMember.create.mockResolvedValue(vrmInvited());
+  });
+
+  // ── Authorization ──────────────────────────────────────────────────────────
+  test('GAP01-01: host can invite a user (201 ACTIVE record created)', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(null); // no VRM for target
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(201);
+    expect(res.body.success).toBe(true);
+    expect(res.body.message).toBe('User invited successfully');
+    expect(res.body.data.status).toBe('ACTIVE');
+    expect(res.body.data.role).toBe('MEMBER');
+    expect(prisma.voiceRoomMember.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('GAP01-02: ACTIVE MODERATOR can invite (201)', async () => {
+    asUser(MOD_ID, 'MEMBER', 'ACTIVE');
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(MOD_ID));
+    expect(res.status).toBe(201);
+    expect(res.body.data.status).toBe('ACTIVE');
+  });
+
+  test('GAP01-03: non-member caller gets 403 (no admin role)', async () => {
+    asUser(USER_ID, 'MEMBER', 'ACTIVE');
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(null); // USER_ID has no VRM
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(USER_ID));
+    expect(res.status).toBe(403);
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  test('GAP01-04: plain ACTIVE MEMBER caller gets 403 (insufficient role)', async () => {
+    asUser(USER_ID, 'MEMBER', 'ACTIVE');
+    prisma.voiceRoomMember.findUnique.mockImplementation(({ where }) => {
+      if (where?.roomId_userId?.userId === USER_ID) {
+        return Promise.resolve({ id: 'vrm-user', roomId: ROOM_ID, userId: USER_ID, role: 'MEMBER', status: 'ACTIVE', isBanned: false });
+      }
+      return Promise.resolve(null);
+    });
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(USER_ID));
+    expect(res.status).toBe(403);
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  // ── SA exclusion ───────────────────────────────────────────────────────────
+  test('GAP01-05: cannot invite a SUPER_ADMIN (403 — SA symmetry)', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    // asUser sets user.findUnique → host; override for target lookup (second call)
+    prisma.user.findUnique
+      .mockResolvedValueOnce({ id: HOST_ID, role: 'MEMBER', status: 'ACTIVE', firstName: 'T', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(inviteTarget('SUPER_ADMIN'));
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(null);
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(403);
+    expect(res.body.message).toMatch(/Platform administrators cannot be invited/);
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  // ── Idempotency / conflict guards ──────────────────────────────────────────
+  test('GAP01-06: target already ACTIVE → 409 (no duplicate)', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    prisma.voiceRoomMember.findUnique.mockResolvedValue({ ...vrmInvited(), status: 'ACTIVE', isBanned: false });
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(409);
+    expect(res.body.message).toBe('User is already a member');
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  test('GAP01-07: target has PENDING request → 409 (use approve instead)', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    prisma.voiceRoomMember.findUnique.mockResolvedValue({ ...vrmInvited(), status: 'PENDING', isBanned: false });
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(/pending request/i);
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  test('GAP01-08: target is blocked → 403 (cannot invite banned user)', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    prisma.voiceRoomMember.findUnique.mockResolvedValue({ ...vrmInvited(), status: 'REMOVED', isBanned: true });
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(403);
+    expect(res.body.message).toBe('User is blocked from this room');
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  test('GAP01-09: REMOVED member can be re-invited (201 — update path)', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    const removedVrm = { ...vrmInvited(), status: 'REMOVED', isBanned: false };
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(removedVrm);
+    prisma.voiceRoomMember.update.mockResolvedValue(vrmInvited());
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(201);
+    expect(res.body.data.status).toBe('ACTIVE');
+    expect(prisma.voiceRoomMember.update).toHaveBeenCalledTimes(1);
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  // ── Capacity ───────────────────────────────────────────────────────────────
+  test('GAP01-10: room at capacity returns 400', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    // asUser sets user.findUnique → host; second call in inviteMember is for target
+    prisma.user.findUnique
+      .mockResolvedValueOnce({ id: HOST_ID, role: 'MEMBER', status: 'ACTIVE', firstName: 'T', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(inviteTarget());
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(null);
+    // BASE_ROOM.roomLevel = 2 → capacity 1000; set count to 1000 to trigger capacity guard
+    prisma.voiceRoomMember.count.mockResolvedValue(1000);
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/capacity/i);
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+
+  // ── INVITE_ONLY room — the primary use case ────────────────────────────────
+  test('GAP01-11: host can invite into INVITE_ONLY room (201 — primary use case)', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    prisma.voiceRoom.findUnique.mockResolvedValue(INVITE_ROOM);
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(null);
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(201);
+    expect(res.body.data.status).toBe('ACTIVE');
+    expect(prisma.voiceRoomMember.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('GAP01-12: target user not found returns 404', async () => {
+    asUser(HOST_ID, 'MEMBER', 'ACTIVE');
+    // asUser sets user.findUnique → host; second call in inviteMember is for target → null
+    prisma.user.findUnique
+      .mockResolvedValueOnce({ id: HOST_ID, role: 'MEMBER', status: 'ACTIVE', firstName: 'T', lastName: 'U', avatarUrl: null, deletedAt: null })
+      .mockResolvedValueOnce(null);
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(null);
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(HOST_ID));
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe('User not found');
+  });
+
+  test('GAP01-13: SUPER_ADMIN caller (non-host, non-member) gets 403', async () => {
+    asUser(SA_ID, 'SUPER_ADMIN', 'ACTIVE');
+    prisma.voiceRoomMember.findUnique.mockResolvedValue(null); // SA has no VRM
+    const res = await request(app)
+      .post(`/api/v1/voice/${ROOM_ID}/members/${INVITE_TARGET_ID}/invite`)
+      .set('Authorization', tok(SA_ID));
+    expect(res.status).toBe(403);
+    expect(prisma.voiceRoomMember.create).not.toHaveBeenCalled();
+  });
+});
