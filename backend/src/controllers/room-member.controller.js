@@ -48,7 +48,7 @@ async function authorizeLiveModerator(roomId, userId) {
 async function authorizeRoomMemberAdmin(roomId, userId, allowedRoles) {
   const room = await prisma.voiceRoom.findUnique({
     where: { id: roomId },
-    select: { hostId: true, title: true, roomLevel: true }
+    select: { hostId: true, title: true, roomLevel: true, privacy: true }
   });
   if (!room) return { caller: null, room: null };
   // Room host always has permission for membership admin
@@ -141,7 +141,7 @@ async function requestJoin(req, res, next) {
 
     const room = await prisma.voiceRoom.findUnique({
       where: { id: roomId },
-      select: { id: true, hostId: true, status: true, deletedAt: true, roomLevel: true, title: true }
+      select: { id: true, hostId: true, status: true, deletedAt: true, roomLevel: true, title: true, privacy: true }
     });
     if (!room || room.deletedAt) return errorResponse(res, 'Room not found', 404);
     // PERMANENT ROOMS: Membership requests work on IDLE rooms too.
@@ -157,6 +157,15 @@ async function requestJoin(req, res, next) {
       if (existing.status === 'ACTIVE') return successResponse(res, existing, 'Already a member');
     }
 
+    // H-2: INVITE_ONLY rooms require a pre-existing ACTIVE membership
+    // (admin-issued invitation). PRIVATE rooms allow unsolicited knocks
+    // (settled Decision 1) — no gate. PUBLIC rooms are open (Decision 3).
+    if (room.privacy === 'INVITE_ONLY' && room.hostId !== userId) {
+      if (!existing || existing.status !== 'ACTIVE') {
+        return errorResponse(res, 'This is an invite-only room. You need an invitation to join.', 403);
+      }
+    }
+
     // Check capacity
     const currentCount = await prisma.voiceRoomMember.count({ where: { roomId, status: 'ACTIVE' } });
     const maxMembers = maxMembersForLevel(room.roomLevel ?? 1);
@@ -169,14 +178,34 @@ async function requestJoin(req, res, next) {
     const status = isOwner ? 'ACTIVE' : 'PENDING';
     const role   = isOwner ? 'OWNER'  : 'MEMBER';
 
-    const member = await prisma.voiceRoomMember.create({
-      data: {
-        id: crypto.randomUUID(), roomId, userId,
-        role, status, memberLevel: 1,
-        lastActiveAt: new Date(),
-      },
-      include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
-    });
+    let member;
+    try {
+      member = await prisma.voiceRoomMember.create({
+        data: {
+          id: crypto.randomUUID(), roomId, userId,
+          role, status, memberLevel: 1,
+          lastActiveAt: new Date(),
+        },
+        include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
+      });
+    } catch (err) {
+      // P2002: concurrent duplicate knock raced past the `existing` check —
+      // the @@unique([roomId, userId]) constraint kept exactly one record.
+      if (err && err.code === 'P2002') {
+        const existing2 = await prisma.voiceRoomMember.findUnique({
+          where: { roomId_userId: { roomId, userId } },
+          include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
+        });
+        // Mirror the existing-record response semantics: a concurrent
+        // approval may have flipped the raced row to ACTIVE, and the
+        // re-fetch may find nothing (row since removed) — propagate that
+        // instead of fabricating a success payload.
+        if (!existing2) throw err;
+        if (existing2.status === 'ACTIVE') return successResponse(res, enrichMember(existing2), 'Already a member');
+        return successResponse(res, enrichMember(existing2), 'Join request already pending');
+      }
+      throw err;
+    }
 
     const io = getIo();
     if (isOwner) {
@@ -292,6 +321,16 @@ async function leaveRoom(req, res, next) {
 async function getPendingRequests(req, res, next) {
   try {
     const { id: roomId } = req.params;
+    const callerId = req.user.id;
+
+    // M-5: pending requests expose join-requester identities — same
+    // permanent-membership admin chain as approve/reject.
+    const { caller } = await authorizeRoomMemberAdmin(
+      roomId, callerId,
+      ['OWNER', 'CO_OWNER', 'ADMIN', 'MODERATOR']
+    );
+    if (!caller) return errorResponse(res, 'Permission denied', 403);
+
     const { page = 1, limit = 50 } = req.query;
     const { skip, ...pagination } = getPagination(page, limit);
 
@@ -319,12 +358,26 @@ async function getMembershipStatus(req, res, next) {
         where: { roomId_userId: { roomId, userId } },
         include: { user: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } } }
       }),
-      prisma.voiceRoom.findUnique({ where: { id: roomId }, select: { roomLevel: true, title: true, hostId: true } }),
+      prisma.voiceRoom.findUnique({ where: { id: roomId }, select: { roomLevel: true, title: true, hostId: true, privacy: true } }),
       prisma.voiceRoomMember.count({ where: { roomId, status: 'ACTIVE' } })
     ]);
 
-    const maxMembers = maxMembersForLevel(room?.roomLevel ?? 1);
-    const pendingCount = await prisma.voiceRoomMember.count({ where: { roomId, status: 'PENDING' } });
+    if (!room) return errorResponse(res, 'Room not found', 404);
+    const maxMembers = maxMembersForLevel(room.roomLevel);
+
+    // GAP-02: pendingCount discloses how many people are waiting to join a
+    // private room. Include it for PUBLIC rooms (unchanged) and, for
+    // PRIVATE/INVITE_ONLY rooms, only for the host or an ACTIVE permanent
+    // member holding an admin role — everyone else gets null. All per-user
+    // fields above stay unchanged.
+    const pendingRoles = ['OWNER', 'CO_OWNER', 'ADMIN', 'MODERATOR'];
+    const canSeePendingCount =
+      room.privacy === 'PUBLIC' ||
+      room.hostId === userId ||
+      (member?.status === 'ACTIVE' && pendingRoles.includes(member.role));
+    const pendingCount = canSeePendingCount
+      ? await prisma.voiceRoomMember.count({ where: { roomId, status: 'PENDING' } })
+      : null;
 
     return successResponse(res, {
       isMember: member?.status === 'ACTIVE',
@@ -343,6 +396,28 @@ async function getMembershipStatus(req, res, next) {
 async function listMembers(req, res, next) {
   try {
     const { id: roomId } = req.params;
+    const userId = req.user.id;
+
+    // M-4: PRIVATE/INVITE_ONLY rosters are visible to the host and to ACTIVE
+    // permanent members only (VoiceRoomMember.status — offline ACTIVE members
+    // keep access; VoiceParticipant state is NOT the gate). PUBLIC unchanged.
+    const room = await prisma.voiceRoom.findUnique({
+      where: { id: roomId },
+      select: { privacy: true, hostId: true }
+    });
+    if (!room) return errorResponse(res, 'Room not found', 404);
+    if (room.privacy === 'PRIVATE' || room.privacy === 'INVITE_ONLY') {
+      if (room.hostId !== userId) {
+        const membership = await prisma.voiceRoomMember.findUnique({
+          where: { roomId_userId: { roomId, userId } },
+          select: { status: true }
+        });
+        if (!membership || membership.status !== 'ACTIVE') {
+          return errorResponse(res, 'You do not have access to this room\'s member list', 403);
+        }
+      }
+    }
+
     const { page = 1, limit = 50, search, role, sortBy = 'joinedAt', order = 'asc' } = req.query;
     const { skip, ...pagination } = getPagination(page, limit);
 
@@ -681,8 +756,23 @@ async function cleanupStaleOnline() {
 async function getRoomLevelStats(req, res, next) {
   try {
     const { id: roomId } = req.params;
-    const room = await prisma.voiceRoom.findUnique({ where: { id: roomId }, select: { roomLevel: true, title: true, hostId: true } });
+    const room = await prisma.voiceRoom.findUnique({ where: { id: roomId }, select: { roomLevel: true, title: true, hostId: true, privacy: true } });
     if (!room) return errorResponse(res, 'Room not found', 404);
+
+    // M-6: PRIVATE/INVITE_ONLY membership statistics (incl. pendingCount) are
+    // visible to the host and ACTIVE permanent members only. PUBLIC unchanged.
+    const userId = req.user.id;
+    if (room.privacy === 'PRIVATE' || room.privacy === 'INVITE_ONLY') {
+      if (room.hostId !== userId) {
+        const membership = await prisma.voiceRoomMember.findUnique({
+          where: { roomId_userId: { roomId, userId } },
+          select: { status: true }
+        });
+        if (!membership || membership.status !== 'ACTIVE') {
+          return errorResponse(res, 'Room statistics not available', 403);
+        }
+      }
+    }
 
     const [totalMembers, onlineCount, pendingCount, levelBreakdown] = await Promise.all([
       prisma.voiceRoomMember.count({ where: { roomId, status: 'ACTIVE' } }),

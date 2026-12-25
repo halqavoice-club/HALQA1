@@ -47,6 +47,17 @@ MYSQL_PASSWORD="${MYSQL_PASSWORD:-halqa_test_pw}"
 MYSQL_ROOT_USER="${MYSQL_ROOT_USER:-root}"
 MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-root}"
 
+# Derive the source database name from DATABASE_URL so this script works with
+# any database name (halqa_test locally, halqa_a01_int_test in CI, etc.).
+# DATABASE_URL format: mysql://user:password@host:port/dbname[?params]
+# We extract the last path segment, stripping any query string.
+if [ -n "${DATABASE_URL:-}" ]; then
+  SOURCE_DB="${DATABASE_URL##*/}"   # strip everything up to and including last /
+  SOURCE_DB="${SOURCE_DB%%\?*}"     # strip query string if present
+else
+  SOURCE_DB="${SOURCE_DB:-halqa_test}"
+fi
+
 MIGRATION_NAME="20261115_harden_microphone_trigger_idempotency"
 MIGRATION_FILE="prisma/migrations/${MIGRATION_NAME}/migration.sql"
 
@@ -289,7 +300,7 @@ run_scenario() {
       -u "$MYSQL_ROOT_USER" -p"$MYSQL_ROOT_PASSWORD" \
       --protocol=TCP \
       --no-data --no-tablespaces \
-      halqa_test \
+      "$SOURCE_DB" \
       2>"$dump_stderr_log" \
       | mysql \
           -h "$MYSQL_HOST" -P "$MYSQL_PORT" \
@@ -318,7 +329,7 @@ run_scenario() {
         -u "$MYSQL_ROOT_USER" -p"$MYSQL_ROOT_PASSWORD" \
         --protocol=TCP \
         --no-create-info --skip-triggers \
-        halqa_test _prisma_migrations \
+        "$SOURCE_DB" _prisma_migrations \
         2>"$dump_stderr_log" \
         | mysql \
             -h "$MYSQL_HOST" -P "$MYSQL_PORT" \

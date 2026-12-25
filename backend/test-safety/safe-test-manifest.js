@@ -259,6 +259,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // 403, occupied-seat and locked-seat rejections, socket emit payload, and
   // unrelated-field safety. No DB, no network.
   'src/tests/voice-maxspeakers-update.test.js',
+  // A-01: Voice Club member-router security remediation tests.
+  // Tests the SUPER_ADMIN exclusion guard (H-1), INVITE_ONLY gate (H-2),
+  // listMembers/getPendingRequests/getRoomLevelStats privacy gates (M-4/M-5/M-6),
+  // getMembershipStatus pendingCount authorization (GAP-02), P2002 duplicate-knock
+  // race handling, and SA-VOICE-JOIN-01 regression (H-3). Real routers via supertest,
+  // mocked Prisma/Redis/JWT. No real DB, no SUPER_ADMIN voice fixtures.
+  'src/tests/voice-a01-member-router-security.test.js',
   'src/tests/voice-seat-authority.test.js',
   'src/tests/voice-seat-realtime-fixes.test.js',
   'src/tests/voice-seat-rules.test.js',
@@ -470,6 +477,26 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // legacy-regex output parity, rawBody-before-mutation ordering, and
   // Stripe-webhook skip.
   'src/tests/sanitize-redos.test.js',
+  // HARDENING-PHASE6: Integration launcher unit tests — SAFE
+  // Justification: Pure unit tests. Tests the exported buildChildEnv and
+  // loadOverrideFile functions from run-integration.js. No database, no Redis,
+  // no network connections. Uses tmp files in os.tmpdir() for override-file
+  // parsing tests (cleaned up in finally blocks). Guards the require.main
+  // === module fence to verify no side effects on import.
+  'src/tests/test-safety/run-integration.test.js',
+  // HARDENING-PHASE6: Integration preflight unit tests — SAFE
+  // Justification: Pure unit tests. Tests all exported check functions from
+  // integration-preflight.js using fixture inputs. Live probe functions
+  // (probeDatabaseIdentity, probeGrantScoping, probeSchemaVisibility,
+  // probeNegativeCapability, probeRedis, assertMigrationsApplied) are mocked
+  // via jest.spyOn — no real database, no Redis, no network connections.
+  'src/tests/test-safety/integration-preflight.test.js',
+  // S3-03: integration-mode dotenv credential backfill guard — SAFE
+  // Justification: Pure unit tests. Exercises the real guarded loader
+  // (src/utils/loadEnv.js) and dotenv itself against synthetic tmp fixtures under
+  // os.tmpdir(). No DB, no network, no real credentials; backend/.env is never
+  // read. Source assertions pin app.js wiring and the single-dotenv-site invariant.
+  'src/tests/test-safety/load-env-guard.test.js',
 ]);
 
 const DESTRUCTIVE_TESTS = Object.freeze([

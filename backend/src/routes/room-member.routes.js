@@ -17,7 +17,21 @@ router.use(authenticate);
 
 // ── Membership self-service ───────────────────────────────────────────────────
 router.get('/status',   getMembershipStatus);        // GET  /status
-router.post('/join',    requestJoin);                 // POST /join  (creates PENDING or ACTIVE)
+router.post('/join',
+  // SA-RM-JOIN-01: SUPER_ADMIN = Platform Administration ONLY.
+  // Platform admins cannot join voice rooms as members.
+  // Identical guard pattern to SA-VOICE-JOIN-01 in voice.routes.js.
+  (req, res, next) => {
+    if (req.user?.role === 'SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        message: 'Platform administrators cannot join voice rooms as participants.'
+      });
+    }
+    return next();
+  },
+  requestJoin                                         // POST /join  (creates PENDING or ACTIVE)
+);
 router.delete('/leave', leaveRoom);                   // DEL  /leave
 
 // ── Heartbeat (keep online status alive) ──────────────────────────────────────
