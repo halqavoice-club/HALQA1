@@ -68,50 +68,34 @@ function buildHasActiveSocketConnection(mockIo) {
   };
 }
 
-describe('BEHAV-01/02 — hasActiveSocketConnection mocked-socket behavior', () => {
-  test('BEHAV-01: returns true when a socket with matching s.data.userId exists in the room', async () => {
-    // Simulate a connected socket that has data.userId set (after F-CRIT-01 fix)
-    const mockSocket = { data: { userId: 'user-123' } };
-    const mockIo = {
-      in: () => ({
-        fetchSockets: async () => [mockSocket],
-      }),
-    };
-    const fn = buildHasActiveSocketConnection(mockIo);
-    const result = await fn('room-1', 'user-123');
-    expect(result).toBe(true);
+describe('BEHAV-01/02 — Worker is read-only: hasActiveSocketConnection removed', () => {
+  // Phase 6 Change 1: hasActiveSocketConnection has been removed from the worker.
+  // The worker performs no eviction decisions based on socket connectivity.
+  // These tests assert the new source-contract and zero-write behavior.
+
+  test('BEHAV-01: worker source does not contain hasActiveSocketConnection', () => {
+    expect(workerSrc).not.toMatch(/hasActiveSocketConnection/);
   });
 
-  test('BEHAV-02: returns false when no socket with matching s.data.userId exists', async () => {
-    // Simulate sockets that do NOT have the userId (the pre-fix state where
-    // only s.userId was set, not s.data.userId)
-    const mockSocketNoData = { data: {} }; // no data.userId — the pre-fix bug
-    const mockSocketWrongUser = { data: { userId: 'different-user' } };
-    const mockIo = {
-      in: () => ({
-        fetchSockets: async () => [mockSocketNoData, mockSocketWrongUser],
-      }),
-    };
-    const fn = buildHasActiveSocketConnection(mockIo);
-    const result = await fn('room-1', 'user-123');
-    expect(result).toBe(false);
+  test('BEHAV-02: worker source does not contain getIo or sockets require', () => {
+    expect(workerSrc).not.toMatch(/getIo/);
+    expect(workerSrc).not.toMatch(/require\(['"]\.\.\/sockets['"]\)/);
   });
 
-  test('BEHAV-01b: returns true when fetchSockets throws (conservative — never evict on error)', async () => {
-    const mockIo = {
-      in: () => ({
-        fetchSockets: async () => { throw new Error('Redis timeout'); },
-      }),
-    };
-    const fn = buildHasActiveSocketConnection(mockIo);
-    const result = await fn('room-1', 'user-123');
-    expect(result).toBe(true);
+  test('BEHAV-01b: worker source does not emit voice:user_left', () => {
+    // Match actual emit call, not documentation text in comments
+    expect(workerSrc).not.toMatch(/\.emit\s*\(\s*['"]voice:user_left['"]/);
   });
 
-  test('BEHAV-01c: returns true when io is null (conservative)', async () => {
-    const fn = buildHasActiveSocketConnection(null);
-    const result = await fn('room-1', 'user-123');
-    expect(result).toBe(true);
+  test('BEHAV-01c: app.js still sets socket.data.userId for disconnect handler use', () => {
+    expect(appSrc).toMatch(/socket\.data\.userId\s*=\s*user\.id/);
+  });
+
+  test('BEHAV-02b: sweep produces zero writes for a staged SPEAKER candidate', async () => {
+    // Source-contract: worker never calls update/updateMany on voiceParticipant
+    expect(workerSrc).not.toMatch(/voiceParticipant\.update\b/);
+    expect(workerSrc).not.toMatch(/voiceParticipant\.updateMany\b/);
+    expect(workerSrc).not.toMatch(/voiceParticipant\.delete\b/);
   });
 });
 
@@ -393,26 +377,22 @@ describe('BEHAV-08 — Web 30s poll removeParticipant for departed participants'
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// BEHAV-09 — Worker source confirms s.data.userId is read (not s.userId)
+// BEHAV-09 — Worker source confirms eviction code is fully absent (Phase 6 Change 1)
 // ─────────────────────────────────────────────────────────────────────────────
-describe('BEHAV-09 — Worker reads s.data.userId (F-CRIT-01 fix confirmed in source)', () => {
-  test('hasActiveSocketConnection in worker uses s.data.userId', () => {
-    expect(workerSrc).toMatch(/s\.data\.userId/);
+describe('BEHAV-09 — Worker source: eviction code absent, read-only contract confirmed', () => {
+  test('worker does NOT contain hasActiveSocketConnection', () => {
+    expect(workerSrc).not.toMatch(/hasActiveSocketConnection/);
   });
 
-  test('worker does NOT fall back to s.userId in hasActiveSocketConnection', () => {
-    // The function body should only check s.data.userId — not s.userId
-    // (the disconnect handler uses s.userId, but the worker must use s.data.userId
-    // for adapter-portable multi-node fetchSockets lookups)
-    const fnIdx = workerSrc.indexOf('hasActiveSocketConnection');
-    expect(fnIdx).toBeGreaterThan(-1);
-    const fnBody = workerSrc.slice(fnIdx, fnIdx + 600);
-    expect(fnBody).toMatch(/s\.data\.userId/);
-    // The function body must NOT reference the direct s.userId property
-    expect(fnBody).not.toMatch(/s\.userId(?!\.)/); // s.userId but not s.userId. (allow s.data.userId)
+  test('worker does NOT contain getIo', () => {
+    expect(workerSrc).not.toMatch(/getIo/);
   });
 
-  test('app.js connection middleware sets socket.data.userId (F-CRIT-01 fix)', () => {
+  test('worker does NOT reference s.data.userId (no socket inspection at all)', () => {
+    expect(workerSrc).not.toMatch(/s\.data\.userId/);
+  });
+
+  test('app.js connection middleware sets socket.data.userId (still required for adapter-portable lookups)', () => {
     expect(appSrc).toMatch(/socket\.data\.userId\s*=\s*user\.id/);
   });
 

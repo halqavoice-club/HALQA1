@@ -252,10 +252,10 @@ io.use(async (socket, next) => {
     socket.userId       = user.id;
     socket.userRole     = user.role;
     socket.userSchoolId = user.schoolId ?? null; // for school:join guard
-    // FIX-FCRIT01: mirror identity onto socket.data so adapter-portable
-    // lookups (e.g. voice-stale-session.worker hasActiveSocketConnection via
-    // fetchSockets) can read s.data.userId across multi-node deployments. The
-    // direct properties above are kept — the disconnect handler reads s.userId.
+    // Mirror identity onto socket.data so adapter-portable lookups via
+    // fetchSockets can read s.data.userId across multi-node deployments.
+    // The direct properties above are kept — the disconnect handler reads s.userId.
+    // The stale-session worker is read-only and does not use fetchSockets.
     socket.data.userId       = user.id;
     socket.data.userRole     = user.role;
     socket.data.userSchoolId = user.schoolId ?? null;
@@ -1149,16 +1149,13 @@ io.on('connection', (socket) => {
   socket.on('disconnect', async () => {
     logger.info(`Client disconnected: ${socket.id} (userId: ${userId})`);
 
-    // STEP-6 FIX: Notify room participants immediately when a user's socket
-    // disconnects so ghost participants disappear from the audience list right
-    // away — not after the 90-minute stale-session sweep.
-    //
     // IMPORTANT: We emit voice:user_left for UI cleanup ONLY.
     // We do NOT call leaveRoom() or set isActive=false in the DB here because:
     //   1. Disconnects are often temporary (network blip, app background, refresh)
     //   2. The user will re-emit voice:join_room on reconnect and re-appear
     //   3. Changing DB state here would break the reconnect flow
-    //   4. The stale-session worker handles genuine abandonments (> 90 min)
+    // The stale-session worker is read-only and does NOT modify participant state.
+    // Only explicit actions (POST /leave, kick, ban, end room) change DB state.
     // The beforeunload fetch handler in the web client and the explicit leave
     // button in mobile call POST /leave to set isActive=false in the DB.
     if (!userId) return;

@@ -1,34 +1,30 @@
 'use strict';
 /**
- * VC-SYNC-004 — Stale-session worker: Socket.IO adapter liveness check
+ * VC-SYNC-004 — Stale-session worker: read-only observability contract
  * ─────────────────────────────────────────────────────────────────────────────
- * Verifies that voice-stale-session.worker.js uses io.fetchSockets() to check
- * whether a participant has a live Socket.IO connection before evicting them,
- * replacing the broken Redis presence key that was never written anywhere.
+ * Verifies that voice-stale-session.worker.js is read-only: it performs no
+ * participant lifecycle mutations, emits no socket events, and logs aggregate
+ * counters only (no PII).
  *
  * All tests are pure unit tests — no real DB, Redis, network, or Socket.IO.
  * Prisma and the sockets module are fully mocked.
  *
  * Test matrix:
- *   T1. 89-min active participant, socket connected → NOT evicted (below threshold)
- *   T2. 91-min active participant, NO socket in room → evicted
- *   T3. 91-min active participant, socket IN room with matching userId → NOT evicted
- *   T4. 7-hour active participant (force-stale) → evicted regardless of socket
- *   T5. getIo() returns null → 91-min participant → NOT evicted (conservative)
- *   T6. fetchSockets() throws → 91-min participant → NOT evicted (conservative)
- *   T7. Multiple participants same room: some connected, some not → only disconnected evicted
+ *   T1. 89-min active participant → candidate SELECT runs, zero writes
+ *   T2. 91-min active SPEAKER, socket absent → zero writes, zero emits
+ *   T3. 91-min active participant, socket IN room → still zero writes
+ *   T5. getIo() returns null → zero writes (conservative irrelevant — no eviction)
+ *   T6. fetchSockets() throws → zero writes
+ *   T7. Multiple participants same room → zero writes regardless of socket state
+ *
+ * T4 (force-stale suite) is intentionally absent — the force-stale code path
+ * no longer exists in the worker.
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
 // ─── Mock BullMQ ─────────────────────────────────────────────────────────────
-// The Worker constructor captures the job processor function passed as its 2nd arg.
-// We store it in module-scope so it survives jest.clearAllMocks() between tests.
-// jest.clearAllMocks() only clears mock.calls / mock.results — it does NOT reset
-// mockImplementation, so the Worker factory keeps working after each test.
 jest.mock('bullmq', () => ({
   Worker: jest.fn().mockImplementation((_name, fn) => {
-    // Stash the processor on the mock function itself — a plain property, not a
-    // mock.results entry, so it is never touched by clearAllMocks/resetAllMocks.
     require('bullmq').Worker._lastProcessor = fn;
     return { on: jest.fn() };
   }),
@@ -45,14 +41,30 @@ jest.mock('../utils/logger', () => ({
 // ─── Mock Prisma ─────────────────────────────────────────────────────────────
 jest.mock('../utils/prisma', () => ({
   voiceParticipant: {
-    findMany:   jest.fn(),
-    updateMany: jest.fn(),
-    update:     jest.fn(),
-    count:      jest.fn(),
+    findMany:    jest.fn(),
+    updateMany:  jest.fn(),
+    update:      jest.fn(),
+    create:      jest.fn(),
+    createMany:  jest.fn(),
+    upsert:      jest.fn(),
+    delete:      jest.fn(),
+    deleteMany:  jest.fn(),
+    count:       jest.fn(),
   },
+  voiceRoomMember: {
+    update:      jest.fn(),
+    updateMany:  jest.fn(),
+    create:      jest.fn(),
+  },
+  voiceRoom: {
+    update:      jest.fn(),
+    updateMany:  jest.fn(),
+  },
+  $queryRaw:    jest.fn(),
+  $executeRaw:  jest.fn(),
 }));
 
-// ─── Mock sockets ────────────────────────────────────────────────────────────
+// ─── Mock sockets (must not be required by worker after Change 1) ────────────
 jest.mock('../sockets', () => ({
   getIo: jest.fn(),
 }));
@@ -60,46 +72,31 @@ jest.mock('../sockets', () => ({
 // ─── Resolve mocked modules ──────────────────────────────────────────────────
 const { Worker: BullMQWorker } = require('bullmq');
 const prisma                   = require('../utils/prisma');
-const { getIo }                = require('../sockets');
 const logger                   = require('../utils/logger');
 
 // ─── Load and invoke the worker factory ──────────────────────────────────────
-// createVoiceStaleSessionWorker(connection) is what actually calls new Worker(...)
-// and registers the job processor. We call it once here with a fake connection
-// object — the connection is only passed to the BullMQ Worker constructor, which
-// is mocked, so the value does not matter.
-const { createVoiceStaleSessionWorker } = require('../workers/voice-stale-session.worker');
+const { createVoiceStaleSessionWorker, runStaleSweep } = require('../workers/voice-stale-session.worker');
 createVoiceStaleSessionWorker({ host: 'localhost', port: 6379 });
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-/**
- * Build a fake VoiceParticipant record.
- * @param {object} opts
- * @param {string|number} [opts.userId]
- * @param {string}        [opts.roomId]
- * @param {number}        opts.joinedMsAgo - how long ago the participant joined (ms)
- * @param {string}        [opts.role]
- */
 function makeParticipant({
   userId     = 'user-1',
   roomId     = 'room-abc',
   joinedMsAgo,
   role       = 'AUDIENCE',
+  seatNumber = null,
 } = {}) {
   const joinedAt = new Date(Date.now() - joinedMsAgo);
   return {
     userId,
     role,
+    seatNumber,
     joinedAt,
     room: { id: roomId, hostId: 'host-1', status: 'ACTIVE' },
-    user: { id: userId, firstName: 'Test', lastName: 'User' },
+    user: { id: userId },
   };
 }
 
-/**
- * Build a mock io whose fetchSockets resolves with the given socket list.
- * Exposes _mockTo / _mockEmit for assertions on voice:user_left emissions.
- */
 function makeIo(socketsInRoom = []) {
   const mockEmit = jest.fn();
   const mockTo   = jest.fn().mockReturnValue({ emit: mockEmit });
@@ -114,338 +111,232 @@ function makeIo(socketsInRoom = []) {
   };
 }
 
-/**
- * Invoke the stale sweep via the captured BullMQ job processor.
- * The processor is stored on BullMQWorker._lastProcessor — a plain property
- * that jest.clearAllMocks() never touches.
- */
-async function runStaleSweep() {
-  const processor = BullMQWorker._lastProcessor;
-  if (typeof processor !== 'function') {
-    throw new Error(
-      `BullMQ Worker job processor not captured. ` +
-      `BullMQWorker._lastProcessor=${processor}. ` +
-      `Ensure createVoiceStaleSessionWorker() was called at module level.`
-    );
-  }
-  const fakeJob = { name: 'voice-stale-session', id: 'test-job-1' };
-  await processor(fakeJob);
+// Assert every write method was never called
+function assertZeroWrites() {
+  expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
+  expect(prisma.voiceParticipant.updateMany).not.toHaveBeenCalled();
+  expect(prisma.voiceParticipant.create).not.toHaveBeenCalled();
+  expect(prisma.voiceParticipant.createMany).not.toHaveBeenCalled();
+  expect(prisma.voiceParticipant.upsert).not.toHaveBeenCalled();
+  expect(prisma.voiceParticipant.delete).not.toHaveBeenCalled();
+  expect(prisma.voiceParticipant.deleteMany).not.toHaveBeenCalled();
+  expect(prisma.voiceRoomMember.update).not.toHaveBeenCalled();
+  expect(prisma.voiceRoom.update).not.toHaveBeenCalled();
+  expect(prisma.$queryRaw).not.toHaveBeenCalled();
+  expect(prisma.$executeRaw).not.toHaveBeenCalled();
 }
 
-// Clear call records between tests without resetting implementations.
-// jest.clearAllMocks() is safe here: it does NOT touch mock.mockImplementation
-// or plain properties like BullMQWorker._lastProcessor.
 beforeEach(() => {
   jest.clearAllMocks();
-  // Restore Prisma mock resolved values (clearAllMocks resets mock.results so
-  // mockReturnValue / mockResolvedValue need to be re-applied each time).
-  prisma.voiceParticipant.update.mockResolvedValue({});
-  prisma.voiceParticipant.count.mockResolvedValue(0);
+  prisma.voiceParticipant.findMany.mockResolvedValue([]);
+});
+
+// ─── Source-contract assertions ───────────────────────────────────────────────
+describe('Source-contract — worker has no eviction code', () => {
+  const fs   = require('fs');
+  const path = require('path');
+  const workerSrc = fs.readFileSync(
+    path.resolve(__dirname, '../workers/voice-stale-session.worker.js'), 'utf8'
+  );
+
+  test('worker does not contain hasActiveSocketConnection', () => {
+    expect(workerSrc).not.toMatch(/hasActiveSocketConnection/);
+  });
+
+  test('worker does not require sockets module', () => {
+    expect(workerSrc).not.toMatch(/require\(['"]\.\.\/sockets['"]\)/);
+  });
+
+  test('worker does not call getIo', () => {
+    expect(workerSrc).not.toMatch(/getIo/);
+  });
+
+  test('worker does not emit voice:user_left', () => {
+    // Match actual emit call, not documentation text in comments
+    expect(workerSrc).not.toMatch(/\.emit\s*\(\s*['"]voice:user_left['"]/);
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// T1 — 89-min participant → NOT evicted (below 90-min threshold)
+// T1 — 89-min participant: candidate SELECT may not run (below REPORT_THRESHOLD_MS),
+//      but regardless, zero writes occur
 // ═══════════════════════════════════════════════════════════════════════════════
-describe('T1 — 89-min active participant (below 90-min threshold) is NOT evicted', () => {
-  test('participant joined 89 minutes ago is not touched', async () => {
+describe('T1 — 89-min active participant: zero writes', () => {
+  test('participant joined 89 minutes ago — zero writes', async () => {
     const participant = makeParticipant({ joinedMsAgo: 89 * 60 * 1000 });
     prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
 
-    const io = makeIo([{ data: { userId: participant.userId } }]);
-    getIo.mockReturnValue(io);
-
     await runStaleSweep();
 
-    expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
+    assertZeroWrites();
   });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// T2 — 91-min participant, NO socket in room → evicted
+// T2 — 91-min SPEAKER, socket absent → zero writes, zero emits
 // ═══════════════════════════════════════════════════════════════════════════════
-describe('T2 — 91-min participant with no socket in room IS evicted', () => {
-  test('no matching socket → isActive set to false', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
+describe('T2 — 91-min SPEAKER with no socket: zero writes and zero emits', () => {
+  test('no DB writes regardless of socket absence', async () => {
+    const participant = makeParticipant({
+      joinedMsAgo: 91 * 60 * 1000,
+      role: 'SPEAKER',
+      seatNumber: 3,
+    });
     prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
 
-    const io = makeIo([]); // empty room — nobody connected
+    const io = makeIo([]); // empty room
+    // sockets mock is imported but worker should not call it
+    const { getIo } = require('../sockets');
     getIo.mockReturnValue(io);
 
     await runStaleSweep();
 
-    expect(prisma.voiceParticipant.update).toHaveBeenCalledTimes(1);
-    const call = prisma.voiceParticipant.update.mock.calls[0][0];
-    expect(call.where.roomId_userId).toEqual({
-      roomId: participant.room.id,
-      userId: participant.userId,
-    });
-    expect(call.data.isActive).toBe(false);
-    expect(call.data.seatNumber).toBeNull();
-    expect(call.data.handRaised).toBe(false);
+    assertZeroWrites();
+    // No socket emit
+    expect(io._mockEmit).not.toHaveBeenCalled();
+    expect(io._mockTo).not.toHaveBeenCalled();
   });
 
-  test('voice:user_left socket event is emitted after eviction', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
+  test('logger.info called with Sweep report (not userId)', async () => {
+    const participant = makeParticipant({
+      userId: 'secret-uid-999',
+      joinedMsAgo: 91 * 60 * 1000,
+      role: 'SPEAKER',
+    });
     prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    const io = makeIo([]);
-    getIo.mockReturnValue(io);
 
     await runStaleSweep();
 
-    expect(io._mockTo).toHaveBeenCalledWith(`voice:${participant.room.id}`);
-    expect(io._mockEmit).toHaveBeenCalledWith('voice:user_left', {
-      roomId: participant.room.id,
-      userId: participant.userId,
-    });
+    expect(logger.info).toHaveBeenCalled();
+    const logMsg = logger.info.mock.calls[0][0];
+    expect(logMsg).toMatch(/Sweep report/);
+    expect(logMsg).not.toMatch(/secret-uid-999/);
+    expect(logMsg).not.toMatch(/Test/); // no firstName/lastName
   });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// T3 — 91-min participant, socket IN room with matching userId → NOT evicted
+// T3 — 91-min participant, socket IN room → still zero writes
 // ═══════════════════════════════════════════════════════════════════════════════
-describe('T3 — 91-min participant whose socket IS in the room is NOT evicted', () => {
-  test('socket with matching userId → no update', async () => {
+describe('T3 — 91-min participant with active socket: still zero writes', () => {
+  test('socket present does not change outcome — still no writes', async () => {
     const participant = makeParticipant({ userId: 'user-alive', joinedMsAgo: 91 * 60 * 1000 });
     prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
 
-    const io = makeIo([
-      { data: { userId: 'user-alive' } },
-      { data: { userId: 'user-other' } },
-    ]);
+    const io = makeIo([{ data: { userId: 'user-alive' } }]);
+    const { getIo } = require('../sockets');
     getIo.mockReturnValue(io);
 
     await runStaleSweep();
 
-    expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
+    assertZeroWrites();
   });
+});
 
-  test('userId comparison is string-safe (numeric DB value vs string socket value)', async () => {
-    const participant = makeParticipant({ userId: 42, joinedMsAgo: 91 * 60 * 1000 });
+// ═══════════════════════════════════════════════════════════════════════════════
+// T5 — getIo() returns null → zero writes (socket irrelevant now)
+// ═══════════════════════════════════════════════════════════════════════════════
+describe('T5 — getIo() returns null: zero writes', () => {
+  test('io=null has no effect on outcome — zero writes', async () => {
+    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
     prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
 
-    const io = makeIo([{ data: { userId: '42' } }]); // socket stores string
-    getIo.mockReturnValue(io);
+    const { getIo } = require('../sockets');
+    getIo.mockReturnValue(null);
 
     await runStaleSweep();
 
-    expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
+    assertZeroWrites();
   });
+});
 
-  test('io.in() is called with the correct voice room channel', async () => {
-    const participant = makeParticipant({
-      userId: 'user-room-check',
-      roomId: 'specific-room',
-      joinedMsAgo: 91 * 60 * 1000,
+// ═══════════════════════════════════════════════════════════════════════════════
+// T6 — fetchSockets() throws → zero writes
+// ═══════════════════════════════════════════════════════════════════════════════
+describe('T6 — fetchSockets() throws: zero writes', () => {
+  test('socket error has no effect — zero writes', async () => {
+    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
+    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
+
+    const { getIo } = require('../sockets');
+    getIo.mockReturnValue({
+      in: jest.fn().mockReturnValue({
+        fetchSockets: jest.fn().mockRejectedValue(new Error('Redis adapter timeout')),
+      }),
+      to: jest.fn().mockReturnValue({ emit: jest.fn() }),
     });
-    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    const io = makeIo([{ data: { userId: 'user-room-check' } }]);
-    getIo.mockReturnValue(io);
 
     await runStaleSweep();
 
-    expect(io.in).toHaveBeenCalledWith('voice:specific-room');
+    assertZeroWrites();
   });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// T4 — 7-hour participant (force-stale) → evicted regardless of socket
+// T7 — Multiple participants same room: zero writes regardless of socket state
 // ═══════════════════════════════════════════════════════════════════════════════
-describe('T4 — 7-hour participant is force-evicted regardless of socket connection', () => {
-  test('socket connected but joinedAt > 6h → evicted anyway', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 7 * 60 * 60 * 1000 });
-    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    // Socket IS present — must NOT prevent force-stale eviction
-    const io = makeIo([{ data: { userId: participant.userId } }]);
-    getIo.mockReturnValue(io);
-
-    await runStaleSweep();
-
-    expect(prisma.voiceParticipant.update).toHaveBeenCalledTimes(1);
-    expect(prisma.voiceParticipant.update.mock.calls[0][0].data.isActive).toBe(false);
-  });
-
-  test('force-stale skips fetchSockets entirely (liveness check bypassed)', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 7 * 60 * 60 * 1000 });
-    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    const io = makeIo([]);
-    getIo.mockReturnValue(io);
-
-    await runStaleSweep();
-
-    // io.in() is called inside hasActiveSocketConnection which is NOT invoked
-    // when isForceStale=true (shouldMark skips the liveness check)
-    expect(io.in).not.toHaveBeenCalled();
-    expect(prisma.voiceParticipant.update).toHaveBeenCalledTimes(1);
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// T5 — getIo() returns null → NOT evicted (conservative fallback)
-// ═══════════════════════════════════════════════════════════════════════════════
-describe('T5 — getIo() returns null → conservative: participant NOT evicted', () => {
-  test('io=null → no DB update', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
-    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    getIo.mockReturnValue(null);
-
-    await runStaleSweep();
-
-    expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
-  });
-
-  test('io=null → warning logged', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
-    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    getIo.mockReturnValue(null);
-
-    await runStaleSweep();
-
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('io not available')
-    );
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// T6 — fetchSockets() throws → NOT evicted (conservative fallback)
-// ═══════════════════════════════════════════════════════════════════════════════
-describe('T6 — fetchSockets() throws → conservative: participant NOT evicted', () => {
-  test('fetchSockets rejects → no DB update', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
-    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    const io = {
-      in: jest.fn().mockReturnValue({
-        fetchSockets: jest.fn().mockRejectedValue(new Error('Redis adapter timeout')),
-      }),
-      to: jest.fn().mockReturnValue({ emit: jest.fn() }),
-    };
-    getIo.mockReturnValue(io);
-
-    await runStaleSweep();
-
-    expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
-  });
-
-  test('fetchSockets rejects → warning logged with error message', async () => {
-    const participant = makeParticipant({ joinedMsAgo: 91 * 60 * 1000 });
-    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
-
-    const io = {
-      in: jest.fn().mockReturnValue({
-        fetchSockets: jest.fn().mockRejectedValue(new Error('Redis adapter timeout')),
-      }),
-      to: jest.fn().mockReturnValue({ emit: jest.fn() }),
-    };
-    getIo.mockReturnValue(io);
-
-    await runStaleSweep();
-
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('fetchSockets error'),
-      expect.stringContaining('Redis adapter timeout')
-    );
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// T7 — Multiple participants same room: some connected, some not
-// ═══════════════════════════════════════════════════════════════════════════════
-describe('T7 — Mixed room: only disconnected participants are evicted', () => {
-  test('connected participant kept, disconnected participant evicted', async () => {
+describe('T7 — Mixed room: zero writes for all participants', () => {
+  test('connected and disconnected participants both untouched', async () => {
     const ROOM = 'room-mixed';
     const connected    = makeParticipant({ userId: 'user-conn', roomId: ROOM, joinedMsAgo: 91 * 60 * 1000 });
     const disconnected = makeParticipant({ userId: 'user-gone', roomId: ROOM, joinedMsAgo: 92 * 60 * 1000 });
 
     prisma.voiceParticipant.findMany.mockResolvedValue([connected, disconnected]);
 
-    const io = {
-      in: jest.fn().mockReturnValue({
-        fetchSockets: jest.fn().mockResolvedValue([{ data: { userId: 'user-conn' } }]),
-      }),
-      to: jest.fn().mockReturnValue({ emit: jest.fn() }),
-    };
+    const io = makeIo([{ data: { userId: 'user-conn' } }]);
+    const { getIo } = require('../sockets');
     getIo.mockReturnValue(io);
 
     await runStaleSweep();
 
-    expect(prisma.voiceParticipant.update).toHaveBeenCalledTimes(1);
-    const evictedId = prisma.voiceParticipant.update.mock.calls[0][0].where.roomId_userId.userId;
-    expect(evictedId).toBe('user-gone');
+    assertZeroWrites();
+    // No voice:user_left for anyone
+    expect(io._mockEmit).not.toHaveBeenCalled();
   });
 
-  test('three participants: two connected, one not → one eviction', async () => {
-    const ROOM = 'room-three';
-    const p1 = makeParticipant({ userId: 'u1', roomId: ROOM, joinedMsAgo: 91 * 60 * 1000 });
-    const p2 = makeParticipant({ userId: 'u2', roomId: ROOM, joinedMsAgo: 91 * 60 * 1000 });
-    const p3 = makeParticipant({ userId: 'u3', roomId: ROOM, joinedMsAgo: 91 * 60 * 1000 });
-
-    prisma.voiceParticipant.findMany.mockResolvedValue([p1, p2, p3]);
-
-    const io = {
-      in: jest.fn().mockReturnValue({
-        fetchSockets: jest.fn().mockResolvedValue([
-          { data: { userId: 'u1' } },
-          { data: { userId: 'u3' } },
-        ]),
-      }),
-      to: jest.fn().mockReturnValue({ emit: jest.fn() }),
-    };
-    getIo.mockReturnValue(io);
-
-    await runStaleSweep();
-
-    expect(prisma.voiceParticipant.update).toHaveBeenCalledTimes(1);
-    const evictedId = prisma.voiceParticipant.update.mock.calls[0][0].where.roomId_userId.userId;
-    expect(evictedId).toBe('u2');
-  });
-
-  test('all participants connected → zero evictions', async () => {
-    const ROOM = 'room-all-conn';
-    const participants = ['ua', 'ub', 'uc'].map(uid =>
-      makeParticipant({ userId: uid, roomId: ROOM, joinedMsAgo: 95 * 60 * 1000 })
-    );
-    prisma.voiceParticipant.findMany.mockResolvedValue(participants);
-
-    const io = {
-      in: jest.fn().mockReturnValue({
-        fetchSockets: jest.fn().mockResolvedValue([
-          { data: { userId: 'ua' } },
-          { data: { userId: 'ub' } },
-          { data: { userId: 'uc' } },
-        ]),
-      }),
-      to: jest.fn().mockReturnValue({ emit: jest.fn() }),
-    };
-    getIo.mockReturnValue(io);
-
-    await runStaleSweep();
-
-    expect(prisma.voiceParticipant.update).not.toHaveBeenCalled();
-  });
-
-  test('all participants disconnected → all evicted', async () => {
+  test('all participants disconnected → still zero writes', async () => {
     const ROOM = 'room-all-gone';
     const participants = ['ux', 'uy', 'uz'].map(uid =>
       makeParticipant({ userId: uid, roomId: ROOM, joinedMsAgo: 95 * 60 * 1000 })
     );
     prisma.voiceParticipant.findMany.mockResolvedValue(participants);
 
-    const io = makeIo([]); // nobody connected
+    const io = makeIo([]);
+    const { getIo } = require('../sockets');
     getIo.mockReturnValue(io);
 
     await runStaleSweep();
 
-    expect(prisma.voiceParticipant.update).toHaveBeenCalledTimes(3);
-    const evictedIds = prisma.voiceParticipant.update.mock.calls.map(
-      c => c[0].where.roomId_userId.userId
-    );
-    expect(evictedIds).toEqual(expect.arrayContaining(['ux', 'uy', 'uz']));
+    assertZeroWrites();
+  });
+
+  test('7-hour participants (former force-stale) → zero writes', async () => {
+    const participant = makeParticipant({
+      joinedMsAgo: 7 * 60 * 60 * 1000,
+      role: 'SPEAKER',
+      seatNumber: 2,
+    });
+    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
+
+    await runStaleSweep();
+
+    assertZeroWrites();
+  });
+});
+
+// ─── Log-privacy assertion ────────────────────────────────────────────────────
+describe('Log-privacy — no PII in sweep log output', () => {
+  test('logger.info does not contain userId from fixture', async () => {
+    const participant = makeParticipant({
+      userId: 'pii-user-id-12345',
+      joinedMsAgo: 91 * 60 * 1000,
+    });
+    prisma.voiceParticipant.findMany.mockResolvedValue([participant]);
+
+    await runStaleSweep();
+
+    const allInfoCalls = logger.info.mock.calls.map(c => c[0]).join('\n');
+    expect(allInfoCalls).not.toMatch(/pii-user-id-12345/);
+    expect(allInfoCalls).not.toMatch(/Test/); // no name strings from fixture
   });
 });

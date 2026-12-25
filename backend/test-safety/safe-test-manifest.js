@@ -436,6 +436,13 @@ const SAFE_UNIT_TESTS = Object.freeze([
   // even when Redis dequeue fails.
   // No real DB, no network, no external services.
   'src/tests/voice-cancelhand-atomicity.test.js',
+  // Phase 6 Change 1: Durable membership sweep zero-write proof (Items 1-4 + C4)
+  // Justification: Pure unit tests. BullMQ, Prisma, sockets, and logger are mocked.
+  // No DB, no network, no external services.
+  'src/tests/voice-durable-membership-sweep.test.js',
+  // Phase 6 Change 1: Disconnect/LiveKit/Redis/backgrounding durability (Items 5-8)
+  // Justification: Pure source-contract and mocked unit tests. No DB, no network.
+  'src/tests/voice-disconnect-durability.test.js',
   // PHASE 6 — XSS remediation unit tests (scope §1.1 entry 8): sendMessage
   // 422 validation rejections plus empty-whitelist sanitization/preservation,
   // fully mocked Prisma/Redis/sockets. No DB, no network.

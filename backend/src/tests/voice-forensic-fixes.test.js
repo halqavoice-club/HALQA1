@@ -53,9 +53,11 @@ describe('FIX-FCRIT01 — app.js sets socket.data.userId', () => {
     expect(appSrc).toMatch(/socket\.userId\s*=\s*user\.id/);
   });
 
-  test('worker hasActiveSocketConnection reads s.data.userId (satisfied by the app.js fix)', () => {
-    expect(workerSrc).toMatch(/hasActiveSocketConnection/);
-    expect(workerSrc).toMatch(/s\.data\.userId/);
+  test('worker is read-only and does not contain hasActiveSocketConnection (Phase 6 Change 1)', () => {
+    // The stale-session worker no longer inspects socket state.
+    // hasActiveSocketConnection and getIo have been removed.
+    expect(workerSrc).not.toMatch(/hasActiveSocketConnection/);
+    expect(workerSrc).not.toMatch(/getIo/);
   });
 });
 
