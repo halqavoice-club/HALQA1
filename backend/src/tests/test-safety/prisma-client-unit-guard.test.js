@@ -74,9 +74,9 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     const discovered = discoverTestFiles(process.cwd());
 
     expect(() => auditClassification(discovered)).not.toThrow();
-    expect(SAFE_UNIT_TESTS).toHaveLength(245); // 244 (main) + 2 (HARDENING-PHASE6) - 1 (undeclared) + 1 (A-01) + load-env-guard
+    expect(SAFE_UNIT_TESTS).toHaveLength(248); // 244 (main: email-redos+notification-xss+sanitize-redos) + 2 (HARDENING-PHASE6: run-integration+integration-preflight) - 1 (removed undeclared) + 1 (A-01) + 1 (load-env-guard) + 1 (voice-a01-member-router)
     expect(DESTRUCTIVE_TESTS).toHaveLength(33); // unchanged
-    expect(discovered).toHaveLength(278); // 245 safe + 33 destructive
+    expect(discovered).toHaveLength(281); // 248 safe + 33 destructive
     expect(SAFE_UNIT_TESTS).toContain(
       'src/tests/test-safety/prisma-client-unit-guard.test.js'
     );
@@ -96,7 +96,7 @@ describe('approved unit-mode PrismaClient construction guard', () => {
     expect(SAFE_UNIT_TESTS).toContain('src/tests/test-safety/integration-preflight.test.js');
 
     // Count consistency for the corrected lineage.
-    expect(SAFE_UNIT_TESTS).toHaveLength(245);
+    expect(SAFE_UNIT_TESTS).toHaveLength(248);
     expect(DESTRUCTIVE_TESTS).toHaveLength(33);
     expect(new Set(allClassified).size).toBe(allClassified.length); // exactly-once listing
   });
