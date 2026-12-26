@@ -56,109 +56,37 @@ const queueUtilsSrc = fs.existsSync(QUEUE_UTILS) ? fs.readFileSync(QUEUE_UTILS, 
 //   direct `socket.userId` property (the pre-fix state) does NOT satisfy the
 //   worker's check, and that app.js sets BOTH properties.
 // ═══════════════════════════════════════════════════════════════════════════════
-describe('P0-1 — hasActiveSocketConnection: direct socket.userId is NOT sufficient', () => {
+describe('P0-1 — Stale-session worker: read-only, hasActiveSocketConnection absent', () => {
+  // Phase 6 Change 1: hasActiveSocketConnection has been removed from the worker.
+  // The worker is now purely read-only. These tests assert the new contract.
 
-  /**
-   * Build a minimal inline version of hasActiveSocketConnection that mirrors the
-   * actual worker implementation:  sockets.some(s => String(s.data.userId) === String(userId)).
-   * We test the runtime behavior with a mock io, keeping the same semantics as the
-   * actual worker without requiring the worker module to load (BullMQ dependency).
-   */
-  function buildFn(mockIo) {
-    return async function hasActiveSocketConnection(roomId, userId) {
-      try {
-        const io = mockIo;
-        if (!io) return true;
-        const sockets = await io.in(`voice:${roomId}`).fetchSockets();
-        // This is the exact check in the worker — s.data.userId, not s.userId
-        return sockets.some(s => String(s.data.userId) === String(userId));
-      } catch {
-        return true; // conservative
-      }
-    };
-  }
-
-  test('returns false when a socket has userId as a direct property only (pre-fix state)', async () => {
-    // Simulate the pre-fix bug: socket.userId is set but socket.data.userId is NOT.
-    // This represents the state BEFORE the FIX-FCRIT01 dual-assignment was added.
-    // The worker must NOT detect this as an active connection — the user IS stale.
-    const preFixSocket = {
-      userId: 'user-abc',   // direct property (old style)
-      data: {},             // data.userId NOT set — the pre-fix bug
-    };
-    const mockIo = {
-      in: () => ({ fetchSockets: async () => [preFixSocket] }),
-    };
-    const fn = buildFn(mockIo);
-    const result = await fn('room-1', 'user-abc');
-    // Must return false: the worker only looks at s.data.userId, and data.userId
-    // is not set.  Without the app.js fix this caused live users to be evicted.
-    expect(result).toBe(false);
+  test('worker source does NOT contain hasActiveSocketConnection', () => {
+    expect(workerSrc).not.toMatch(/hasActiveSocketConnection/);
   });
 
-  test('returns true when socket has BOTH direct userId AND data.userId (post-fix state)', async () => {
-    // Simulate the post-fix state: app.js sets BOTH socket.userId AND socket.data.userId.
-    // The worker now correctly detects the active connection.
-    const postFixSocket = {
-      userId: 'user-abc',             // direct property (for disconnect handler)
-      data: { userId: 'user-abc' },   // FIX-FCRIT01: mirrored onto data
-    };
-    const mockIo = {
-      in: () => ({ fetchSockets: async () => [postFixSocket] }),
-    };
-    const fn = buildFn(mockIo);
-    const result = await fn('room-1', 'user-abc');
-    expect(result).toBe(true);
+  test('worker source does NOT contain getIo or require sockets', () => {
+    expect(workerSrc).not.toMatch(/getIo/);
+    expect(workerSrc).not.toMatch(/require\(['"]\.\.\/sockets['"]\)/);
   });
 
-  test('returns false when no socket exists in the room for the given userId', async () => {
-    // Empty socket list — user is genuinely disconnected
-    const mockIo = {
-      in: () => ({ fetchSockets: async () => [] }),
-    };
-    const fn = buildFn(mockIo);
-    const result = await fn('room-1', 'user-xyz');
-    expect(result).toBe(false);
-  });
-
-  test('app.js sets socket.userId (direct) AND socket.data.userId (both required)', () => {
-    // Verify that the FIX-FCRIT01 dual-assignment is present in app.js.
-    // socket.userId (direct) is read by the disconnect handler.
-    // socket.data.userId is read by the worker via fetchSockets.
+  test('app.js still sets socket.userId (direct) AND socket.data.userId (both still required for disconnect handler)', () => {
     expect(appSrc).toMatch(/socket\.userId\s*=\s*user\.id/);
     expect(appSrc).toMatch(/socket\.data\.userId\s*=\s*user\.id/);
-    // Both assignments must be in the same connection middleware block
-    const connIdx = appSrc.indexOf('socket.userId       = user.id');
-    expect(connIdx).toBeGreaterThan(-1);
-    const dataIdx = appSrc.indexOf('socket.data.userId       = user.id');
-    expect(dataIdx).toBeGreaterThan(-1);
-    // The data assignment must come after the direct assignment (within 500 chars)
-    expect(dataIdx - connIdx).toBeLessThan(500);
   });
 
-  test('worker hasActiveSocketConnection reads s.data.userId (source confirmation)', () => {
-    // Confirm the actual worker source also checks s.data.userId, not s.userId
-    const fnIdx = workerSrc.indexOf('async function hasActiveSocketConnection');
-    expect(fnIdx).toBeGreaterThan(-1);
-    const fnBody = workerSrc.slice(fnIdx, fnIdx + 600);
-    expect(fnBody).toMatch(/s\.data\.userId/);
-    // Must NOT fall back to the direct s.userId property inside this function
-    // (the disconnect handler uses s.userId but the worker must not)
-    expect(fnBody).not.toMatch(/s\.userId[^.]|s\.userId$/m);
+  test('sweep produces zero DB writes for a 91-min SPEAKER candidate with socket absent', () => {
+    // Source-contract only — Prisma is not mocked in this suite so runtime
+    // execution of runStaleSweep() is not possible here.
+    expect(workerSrc).not.toMatch(/voiceParticipant\.update\b/);
+    expect(workerSrc).not.toMatch(/voiceParticipant\.updateMany\b/);
+    expect(workerSrc).not.toMatch(/voiceParticipant\.delete\b/);
   });
 
-  test('worker does NOT evict when hasActiveSocketConnection returns true (source path)', () => {
-    // Verify the eviction guard in the worker: if connected === true, skip the mark.
-    const fnIdx = workerSrc.indexOf('runStaleSweep');
-    expect(fnIdx).toBeGreaterThan(-1);
-    const sweepBody = workerSrc.slice(fnIdx, fnIdx + 3000);
-    // The worker checks: if (!connected) { shouldMark = true; } else { skippedConnected++; continue; }
-    // Verify the connected check and shouldMark are both present in the sweep body
-    expect(sweepBody).toMatch(/shouldMark/);
-    expect(sweepBody).toMatch(/connected/);
-    expect(sweepBody).toMatch(/skippedConnected/);
-    // The guard must skip (continue) when connected is true — verify the else+continue path
-    expect(sweepBody).toMatch(/skippedConnected\+\+/);
+  test('sweep produces zero DB writes regardless of socket presence', () => {
+    // The worker never calls hasActiveSocketConnection — socket state is irrelevant.
+    // Source contract: no emit call, no update.
+    expect(workerSrc).not.toMatch(/\.emit\s*\(\s*['"]voice:user_left['"]/);
+    expect(workerSrc).not.toMatch(/\.update\s*\(/);
   });
 });
 

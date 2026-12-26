@@ -113,8 +113,8 @@ function startWorkers() {
   // Economy reconciliation — read-only daily wallet/ledger balance check
   workers.economyReconciliation = createEconomyReconciliationWorker(connection);
 
-  // Voice stale-session worker — marks orphaned voiceParticipant records inactive
-  // every 10 minutes, preventing stale isActive=true records from blocking joins.
+  // Read-only stale-session observability sweep; never modifies participant state.
+  // Runs every 10 minutes and logs aggregate candidate counts for operator visibility.
   workers.voiceStaleSession = createVoiceStaleSessionWorker(connection);
 
   // Voice room sleep worker — durable LIVE→IDLE transition after HOST leaves.
@@ -483,9 +483,9 @@ async function scheduleCleanup() {
     jobId:  'economy-reconciliation',
   });
 
-  // Voice stale-session sweep — marks orphaned voiceParticipant records inactive.
-  // Runs every 10 minutes. Protects against browser crash, force-close, server
-  // restart, and iOS background termination leaving isActive=true permanently.
+  // Read-only stale-session observability sweep; never modifies participant state.
+  // Runs every 10 minutes and logs aggregate candidate counts. Queue name, jobId,
+  // and schedule are unchanged so rollback needs no queue surgery.
   const voiceStaleQueue = createQueue('voice-stale-session');
   await voiceStaleQueue.add('voice-stale-sweep', {}, {
     repeat: { every: 10 * 60 * 1000 }, // every 10 minutes
@@ -659,8 +659,9 @@ async function scheduleRoomSleep(roomId) {
     );
     logger.debug(`[queue] Room sleep scheduled for ${roomId} in 5 min`);
   } catch (err) {
-    // Non-fatal: if scheduling fails, the stale-session worker will catch the
-    // orphaned LIVE room within 90 minutes via its own sweep.
+    // Non-fatal: if scheduling fails, the orphaned LIVE room will remain LIVE
+    // indefinitely until an explicit leave/end/kick action is taken. The
+    // stale-session worker no longer performs eviction — it is read-only.
     logger.warn(`[queue] Failed to schedule room sleep for ${roomId}: ${err.message}`);
   }
 }

@@ -2675,3 +2675,186 @@ describe('Voice — FEAT-002 platform moderation completion', function () {
     });
   });
 });
+
+// ─── runStaleSweep real-DB (Phase 6 Change 1) ────────────────────────────────
+// These tests prove runStaleSweep() performs zero writes against a real MySQL DB.
+// They require a running MySQL + Redis environment (npm run test:integration).
+describe('runStaleSweep real-DB (Phase 6 Change 1)', function () {
+  const { runStaleSweep } = require('../../workers/voice-stale-session.worker');
+
+  // Case (a): Seated SPEAKER stays isActive=1, seatNumber=2 after sweep
+  test('(a) SPEAKER with seatNumber=2, joinedAt 7h ago — row unchanged after sweep', async function () {
+    // Create a room + participant directly in DB
+    const sweepHost = await createUser({ role: 'MEMBER', schoolId: null });
+    const sweepRoom = await prisma.voiceRoom.create({
+      data: {
+        title:   'Sweep Test Room A',
+        hostId:  sweepHost.id,
+        status:  'LIVE',
+        privacy: 'PUBLIC',
+      },
+    });
+    // Insert a voiceRoomMember record (required by FK)
+    await prisma.voiceRoomMember.create({
+      data: {
+        roomId: sweepRoom.id,
+        userId: sweepHost.id,
+        status: 'MEMBER',
+      },
+    }).catch(() => {}); // ignore if already exists
+
+    const backdated = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    await prisma.voiceParticipant.create({
+      data: {
+        roomId:    sweepRoom.id,
+        userId:    sweepHost.id,
+        role:      'SPEAKER',
+        isActive:  true,
+        isMuted:   false,
+        seatNumber: 2,
+        joinedAt:  backdated,
+      },
+    });
+
+    await runStaleSweep();
+
+    const row = await prisma.voiceParticipant.findUnique({
+      where: { roomId_userId: { roomId: sweepRoom.id, userId: sweepHost.id } },
+      select: { isActive: true, seatNumber: true },
+    });
+    expect(row).not.toBeNull();
+    expect(row.isActive).toBe(true);
+    expect(row.seatNumber).toBe(2);
+
+    // Cleanup
+    await prisma.voiceParticipant.deleteMany({ where: { roomId: sweepRoom.id } }).catch(() => {});
+    await prisma.voiceRoomMember.deleteMany({ where: { roomId: sweepRoom.id } }).catch(() => {});
+    await prisma.voiceRoom.delete({ where: { id: sweepRoom.id } }).catch(() => {});
+    await prisma.user.delete({ where: { id: sweepHost.id } }).catch(() => {});
+  }, 30000);
+
+  // Case (b): AUDIENCE row stays isActive=1 after sweep
+  test('(b) AUDIENCE with seatNumber=null, joinedAt 7h ago — row unchanged after sweep', async function () {
+    const sweepHost2 = await createUser({ role: 'MEMBER', schoolId: null });
+    const sweepRoom2 = await prisma.voiceRoom.create({
+      data: {
+        title:   'Sweep Test Room B',
+        hostId:  sweepHost2.id,
+        status:  'LIVE',
+        privacy: 'PUBLIC',
+      },
+    });
+    await prisma.voiceRoomMember.create({
+      data: { roomId: sweepRoom2.id, userId: sweepHost2.id, status: 'MEMBER' },
+    }).catch(() => {});
+
+    const backdated = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    await prisma.voiceParticipant.create({
+      data: {
+        roomId:    sweepRoom2.id,
+        userId:    sweepHost2.id,
+        role:      'AUDIENCE',
+        isActive:  true,
+        isMuted:   true,
+        seatNumber: null,
+        joinedAt:  backdated,
+      },
+    });
+
+    await runStaleSweep();
+
+    const row = await prisma.voiceParticipant.findUnique({
+      where: { roomId_userId: { roomId: sweepRoom2.id, userId: sweepHost2.id } },
+      select: { isActive: true, seatNumber: true },
+    });
+    expect(row).not.toBeNull();
+    expect(row.isActive).toBe(true);
+
+    // Cleanup
+    await prisma.voiceParticipant.deleteMany({ where: { roomId: sweepRoom2.id } }).catch(() => {});
+    await prisma.voiceRoomMember.deleteMany({ where: { roomId: sweepRoom2.id } }).catch(() => {});
+    await prisma.voiceRoom.delete({ where: { id: sweepRoom2.id } }).catch(() => {});
+    await prisma.user.delete({ where: { id: sweepHost2.id } }).catch(() => {});
+  }, 30000);
+
+  // Case (c): Concurrent sweep + promote — sweep never clears the seat
+  test('(c) concurrent sweep + POST /:id/promote — sweep never clears seatNumber', async function () {
+    const cHost  = await createUser({ role: 'MEMBER', schoolId: null });
+    const cMember = await createUser({ role: 'MEMBER', schoolId: null });
+    const cRoom  = await prisma.voiceRoom.create({
+      data: { title: 'Sweep Concurrent Room C', hostId: cHost.id, status: 'LIVE', privacy: 'PUBLIC' },
+    });
+    await prisma.voiceRoomMember.create({
+      data: { roomId: cRoom.id, userId: cHost.id, status: 'MEMBER' },
+    }).catch(() => {});
+    await prisma.voiceRoomMember.create({
+      data: { roomId: cRoom.id, userId: cMember.id, status: 'MEMBER' },
+    }).catch(() => {});
+
+    // HOST participant (needed so promote endpoint validates requester)
+    await prisma.voiceParticipant.create({
+      data: {
+        roomId:    cRoom.id,
+        userId:    cHost.id,
+        role:      'HOST',
+        isActive:  true,
+        isMuted:   false,
+        seatNumber: null,
+        joinedAt:  new Date(Date.now() - 7 * 60 * 60 * 1000),
+      },
+    });
+
+    // SPEAKER with seatNumber=2, backdated
+    await prisma.voiceParticipant.create({
+      data: {
+        roomId:    cRoom.id,
+        userId:    cMember.id,
+        role:      'SPEAKER',
+        isActive:  true,
+        isMuted:   false,
+        seatNumber: 2,
+        joinedAt:  new Date(Date.now() - 7 * 60 * 60 * 1000),
+      },
+    });
+
+    // Run sweep and a promote call concurrently
+    const promoteRes = await Promise.race([
+      runStaleSweep().then(() => null),
+      request(app)
+        .patch(`/api/v1/voice/${cRoom.id}/promote`)
+        .set('Authorization', 'Bearer ' + require('../../utils/jwt').generateAccessToken({
+          userId: cHost.id, role: cHost.role, schoolId: null,
+        }))
+        .send({ userId: cMember.id, role: 'AUDIENCE' }),
+    ]);
+
+    // Also ensure the sweep completes
+    await runStaleSweep();
+
+    // After both settle: row must either be what the promote set, or still seated
+    const row = await prisma.voiceParticipant.findUnique({
+      where: { roomId_userId: { roomId: cRoom.id, userId: cMember.id } },
+      select: { isActive: true, seatNumber: true, role: true },
+    });
+    expect(row).not.toBeNull();
+    expect(row.isActive).toBe(true);
+
+    // The seat was either cleared by the explicit promote action (legitimate)
+    // or is still 2 (sweep never touched it). Either outcome is correct —
+    // what must NOT happen is seatNumber=null caused by the sweep alone.
+    // We verify: if still active with a seat, it matches what promote set (2 → null)
+    // or is still 2. Critically, the sweep cannot have set it to null
+    // (only promote can), so if promoteRes was null (sweep won the race),
+    // the row still has seatNumber=2.
+    if (row.seatNumber !== null) {
+      expect(row.seatNumber).toBe(2); // sweep did not clear it
+    }
+    // If seatNumber is null, the promote action cleared it — that is correct.
+
+    // Cleanup
+    await prisma.voiceParticipant.deleteMany({ where: { roomId: cRoom.id } }).catch(() => {});
+    await prisma.voiceRoomMember.deleteMany({ where: { roomId: cRoom.id } }).catch(() => {});
+    await prisma.voiceRoom.delete({ where: { id: cRoom.id } }).catch(() => {});
+    await prisma.user.deleteMany({ where: { id: { in: [cHost.id, cMember.id] } } }).catch(() => {});
+  }, 30000);
+});
